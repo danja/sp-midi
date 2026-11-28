@@ -84,6 +84,9 @@ pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
     if options.steps == 0 || options.batch_size == 0 {
         bail!("steps and batch_size must be positive");
     }
+    if !options.temperature.is_finite() || !(0.0..=1.0).contains(&options.temperature) {
+        bail!("temperature must be between 0 and 1 (femtoGPT samples a CDF cutoff)");
+    }
 
     let mut init_rng = StdRng::seed_from_u64(config.seed);
     let mut model = build_model(&mut init_rng, config)?;

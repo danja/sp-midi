@@ -63,7 +63,7 @@ This is explicitly a later phase: get the CLI path working first.
 
 ```sh
 cargo run --release -- generate --checkpoint data/dev/model.bin \
-  --count 100 --temperature 0.5 --output data/dev/sample.tok
+  --count 100 --temperature 0.95 --output data/dev/sample.tok
 ```
 
 This writes both `sample.tok` and `sample.mid`. The MIDI is a single track at
@@ -123,10 +123,40 @@ The best checkpoint still collapses to pure rests at temperature 0.3. Grammar
 constraints, a larger model, or a different tokenisation are needed before
 trusting low-temperature output; held-out loss alone does not fix it.
 
+## Temperature is a CDF cutoff, not a softmax divisor
+
+Inspecting femtoGPT's `select` reveals that `--temperature` is the upper bound
+of a uniform draw used against the *cumulative* probability distribution after
+sorting tokens by `(probability * 1000) as usize`. It is not the usual
+logits-dividing temperature. Values below 1 truncate the distribution: at
+`0.3` only the very top token(s) can win, which is why the trained models
+emitted nothing but rests. Values above 1 can exceed the total probability mass
+and trigger an upstream `panic!()`.
+
+`sp-midi generate` and `sp-midi train` now reject temperatures outside
+`0.0..=1.0` with a clear error, and `scripts/train-dev.sh` defaults to
+`0.8 0.95 1.0`.
+
+From the `dev5-7500` best checkpoint (step 7,482), raising temperature fixes
+the rest collapse:
+
+| Temperature | Notes | Rests | Distinct pitches | Distinct durations | Longest exact repeat |
+| --- | --- | --- | --- | --- | --- |
+| 0.3 | 0 | 50 | 0 | 2 | 19 |
+| 0.5 | 35 | 15 | 9 | 5 | 2 |
+| 0.8 | 34 | 16 | 17 | 7 | 2 |
+| 0.9 | 46 | 4 | 26 | 6 | 1 |
+| 1.0 | 45 | 5 | 28 | 9 | 2 |
+
+These are still short, repetitive fragments rather than music, but the low-
+temperature pathology was largely a parameter-interpretation mistake. Proper
+top-k/top-p or grammar-constrained sampling would still require access to
+femtoGPT's logits.
+
 ## Open questions
 
 * Whether multiple tracks/instruments are written to the output file.
 * Stop conditions: `<EOS>`, token count, or both.
-* Acceptable temperature range for musical output, and whether to expose
-  top-k/top-p sampling (femtoGPT currently offers temperature only).
+* Whether to expose top-k/top-p sampling; femtoGPT offers only the CDF-cutoff
+  temperature described above, and logits are not publicly accessible.
 * Grammar-constrained sampling to avoid the repair pass.

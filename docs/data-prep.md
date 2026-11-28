@@ -89,6 +89,11 @@ A reproducible 90/10 split (`SHA256(seed:filename)`, seed 42) divides those
 streams into 4,529 training and 510 validation files; `data/dev/split.txt`
 records every assignment.
 
+A larger 5,000-file subset (`data/dev5-manifest.txt`, same seed) was also
+prepared: 25,349 streams, 17,786,649 notes, 256 strict parse failures, and
+839,936 clamped durations. Its 90/10 split produced 22,810 training and 2,539
+validation streams (`data/dev5/split.txt`); all streams passed `validate`.
+
 ## Open questions
 
 * How to treat drums (channel 10), multiple tracks, and controller/meta events.

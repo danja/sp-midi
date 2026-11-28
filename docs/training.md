@@ -168,6 +168,66 @@ Training loss for this run: first `4.9900975`, last `2.9267802`, mean `3.2758`.
 `best-checkpoint.txt` records the source and its validation summary, and
 `sample-checkpoint.txt` records which weights produced the samples.
 
+## Scaling the data: `dev5-2500` and `dev5-7500`
+
+The 5,000-file subset has 41.9M training tokens versus 8.3M for the 1,000-file
+subset. A first 2,500-step run (`dev5-2500`) was therefore undertrained: it saw
+only about 3% of its tokens, compared with 9% for the 1,500-step 1k run. On its
+own holdout it reached `3.0198`, worse than the 1k run's `2.9349`; cross-eval
+confirmed the gap (`dev5-2500` = `3.0497` on the 1k holdout, `dev1-best` =
+`2.9312` on the 5k holdout). Sample note density at low temperature improved,
+but this was an undertrained model, not a better one.
+
+A longer 7,500-step run (`dev5-7500`) equalised exposure. It was interrupted by
+a tool timeout at step 6,164 and resumed from the step-5,991 checkpoint; the
+two log segments were concatenated into `train.log`. Best-checkpoint results:
+
+| Checkpoint | Held-out mean loss |
+| --- | --- |
+| step 5,991 | 2.9704 |
+| step 6,482 | 2.8831 |
+| step 6,982 | 2.8429 |
+| step 7,482 | **2.7602** |
+| final (step 7,500) | 2.8618 |
+
+Cross-evaluation confirms a real improvement: `dev5-7500` best scored `2.8554`
+on the original 1k holdout (vs `2.9349` for `dev1-best`), and `2.7602` on its
+own holdout (vs `2.9312` for `dev1-best`). More data helps **only when training
+is long enough to use it**. Training loss: first `4.9899564`, last `3.078223`,
+mean `3.0967` over 7,673 logged steps.
+
+## Cost scaling
+
+Measured throughput on this CPU (from logged per-step elapsed times) is
+**~0.27 s/step** for the small model (batch 8, context 64) and **~1.6 s/step**
+for a larger model (batch 4, context 128, embedding 128, 8 heads, 6 layers).
+Step cost is independent of corpus size; corpus size only changes how many
+steps are needed for a given coverage. At ~8.3k tokens per file, ~512 sampled
+tokens/step, and the ~9% coverage that worked for the 1k/5k runs, steps needed
+are roughly `1.5 × file_count`:
+
+| Files | Train tokens | Steps for ~9% coverage | Small model | Larger model |
+| --- | --- | --- | --- | --- |
+| 5k | 42M | 7,500 | ~34 min | ~3.4 h |
+| 10k | 83M | 15,000 | ~1.1 h | ~6.8 h |
+| 25k | 208M | 37,000 | ~2.8 h | ~17 h |
+| 50k | 417M | 74,000 | ~5.5 h | ~33 h |
+| 100k | 835M | 147,000 | ~11 h | ~66 h |
+| 178k | 1.5B | 262,000 | ~20 h | ~5 days |
+
+One-time extraction of the full corpus would add ~2–3 h. Loading 1.5B tokens
+as a single `Vec<usize>` needs ~12 GB, so sharding/iterable training is required
+beyond roughly 25k files. Checkpoint evaluation also adds up: each retained
+checkpoint costs ~25–100 s depending on model size.
+
+A larger-model probe (`dev5-big-3000`, 5k data, context 128, embedding 128,
+8 heads, 6 layers, batch 4) was started but stopped after step 1,130 because
+it was too slow. Its held-out losses at steps 241/491/741/991 were
+`3.7631/3.7083/3.7166/3.7582`, versus `3.1679/3.0505` for the small model at
+steps 491/991. It needs several thousand more steps to converge, so CPU
+scaling of model size is poor value here. More data with the small model, or a
+GPU/sharded-fork route, is the better use of time.
+
 ## Open questions
 
 * How to feed more data than fits in a single `&[usize]`: shard the corpus and

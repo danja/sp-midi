@@ -11,9 +11,10 @@ The full dev path is wired end to end: inventory → seeded manifest → strict 
 extraction → token validation → deterministic train/validation split → femtoGPT
 training/checkpoints → token stream and MIDI generation → held-out evaluation.
 A 1,500-step run reduced loss from `4.99` to a ~`2.16` final training window;
-best-checkpoint held-out loss was `2.93`. Best-checkpoint selection gave only a
-marginal gain, and output remains grammatically valid but rest-heavy and not
-musically convincing.
+best-checkpoint held-out loss was `2.93`. Scaling to 5,000 files with 7,500
+steps improved held-out loss to `2.76`. Output is grammatically valid but still
+short and repetitive rather than musical; much of the earlier "rest collapse"
+was caused by misusing femtoGPT's CDF-cutoff temperature parameter.
 
 ## Setup
 
@@ -47,7 +48,9 @@ STEPS=200 BATCH_SIZE=4 RUN_NAME=quick scripts/train-dev.sh
 
 Everything is overridable by environment variable (`STEPS`, `BATCH_SIZE`,
 `SEED`, `CONTEXT`, `TEMPERATURES`, `MAX_STREAMS`, `VALIDATION_DIR`,
-`SELECT_BEST`, `EVAL_STEPS`, ...). Outputs go to
+`SELECT_BEST`, `EVAL_STEPS`, ...). `TEMPERATURES` defaults to `0.8 0.95 1.0`;
+femtoGPT treats temperature as a CDF cutoff, so values above 1 are rejected.
+Outputs go to
 `data/dev/runs/<RUN_NAME>/`. For a held-out evaluation with best-checkpoint
 selection:
 

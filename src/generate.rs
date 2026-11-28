@@ -23,6 +23,10 @@ pub struct GenerateOptions {
 
 /// Generate a token stream, write it to disk, and render it as a MIDI file.
 pub fn generate(options: &GenerateOptions) -> Result<()> {
+    if !options.temperature.is_finite() || !(0.0..=1.0).contains(&options.temperature) {
+        bail!("temperature must be between 0 and 1 (femtoGPT samples a CDF cutoff)");
+    }
+
     let metadata_path = options.checkpoint.with_extension("json");
     let metadata = fs::read_to_string(&metadata_path)
         .with_context(|| format!("reading {}", metadata_path.display()))?;
