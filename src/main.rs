@@ -2,9 +2,11 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use sp_midi::extract::{extract_manifest, validate_streams};
 use sp_midi::generate::{generate, GenerateOptions};
-use sp_midi::manifest::{read_paths, select_dev, write_dev_manifest, write_inventory};
+use sp_midi::manifest::{
+    read_paths, select_dev, split_validation, write_dev_manifest, write_inventory,
+};
 use sp_midi::model::{LrSchedule, ModelConfig};
-use sp_midi::train::{train, TrainOptions};
+use sp_midi::train::{evaluate_loss, train, EvaluateOptions, TrainOptions};
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
@@ -49,6 +51,32 @@ enum Command {
     Validate {
         #[arg(long, default_value = "data/dev/tokens")]
         output_dir: PathBuf,
+    },
+    /// Split token streams into deterministic train/validation directories.
+    SplitValidation {
+        #[arg(long, default_value = "data/dev/tokens")]
+        tokens_dir: PathBuf,
+        #[arg(long, default_value = "data/dev/train-tokens")]
+        train_dir: PathBuf,
+        #[arg(long, default_value = "data/dev/val-tokens")]
+        val_dir: PathBuf,
+        #[arg(long, default_value_t = 0.1)]
+        val_fraction: f32,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(long, default_value = "data/dev/split.txt")]
+        report: PathBuf,
+    },
+    /// Estimate sampled-window loss on held-out token streams.
+    Evaluate {
+        #[arg(long, default_value = "data/dev/model.bin")]
+        checkpoint: PathBuf,
+        #[arg(long, default_value = "data/dev/val-tokens")]
+        tokens_dir: PathBuf,
+        #[arg(long, default_value_t = 200)]
+        steps: usize,
+        #[arg(long, default_value_t = 1)]
+        batch_size: usize,
     },
     /// Train or resume a femtoGPT model on the extracted token streams.
     Train {
@@ -146,6 +174,42 @@ fn main() -> Result<()> {
         Command::Validate { output_dir } => {
             let (files, notes) = validate_streams(&output_dir)?;
             println!("Validated {files} streams containing {notes} notes");
+        }
+        Command::SplitValidation {
+            tokens_dir,
+            train_dir,
+            val_dir,
+            val_fraction,
+            seed,
+            report,
+        } => {
+            let (train, val) = split_validation(
+                &tokens_dir,
+                &train_dir,
+                &val_dir,
+                val_fraction,
+                seed,
+                &report,
+            )?;
+            println!(
+                "Split {} streams into {train} train and {val} validation (seed {seed})",
+                train + val
+            );
+            println!("Report: {}", report.display());
+        }
+        Command::Evaluate {
+            checkpoint,
+            tokens_dir,
+            steps,
+            batch_size,
+        } => {
+            let options = EvaluateOptions {
+                checkpoint,
+                tokens_dir,
+                steps,
+                batch_size,
+            };
+            evaluate_loss(&options)?;
         }
         Command::Train {
             tokens_dir,

@@ -1,6 +1,6 @@
 //! Deterministic file inventory and dev-subset manifest generation.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use rand::seq::SliceRandom;
 use rand::{rngs::StdRng, SeedableRng};
 use sha2::{Digest, Sha256};
@@ -88,6 +88,97 @@ pub fn write_dev_manifest(
     Ok(())
 }
 
+fn link_or_copy(source: &Path, target: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(source.canonicalize()?, target)?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::copy(source, target)?;
+        Ok(())
+    }
+}
+
+/// Split token streams into train/validation directories by hashed filename.
+///
+/// The assignment depends only on `seed` and each stream's file name, so it is
+/// reproducible and independent of directory iteration order. A report lists
+/// every decision for later inspection.
+pub fn split_validation(
+    tokens_dir: &Path,
+    train_dir: &Path,
+    val_dir: &Path,
+    val_fraction: f32,
+    seed: u64,
+    report_path: &Path,
+) -> Result<(usize, usize)> {
+    if !val_fraction.is_finite() || !(0.0..=1.0).contains(&val_fraction) {
+        bail!("validation fraction must be between 0 and 1");
+    }
+
+    let mut paths: Vec<PathBuf> = fs::read_dir(tokens_dir)
+        .with_context(|| format!("reading token directory {}", tokens_dir.display()))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<_>>()?;
+    paths.retain(|path| {
+        path.is_file()
+            && path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension == "tok")
+    });
+    paths.sort();
+
+    fs::create_dir_all(train_dir)?;
+    fs::create_dir_all(val_dir)?;
+
+    let threshold = (val_fraction * 10_000.0).round() as u64;
+    let mut decisions = String::new();
+    let mut train_count = 0usize;
+    let mut val_count = 0usize;
+
+    for path in &paths {
+        let name = path
+            .file_name()
+            .context("token stream has no file name")?
+            .to_string_lossy();
+        let digest = Sha256::digest(format!("{seed}:{name}").as_bytes());
+        let score = u64::from_le_bytes(
+            digest[..8]
+                .try_into()
+                .expect("SHA-256 digest has at least 8 bytes"),
+        ) % 10_000;
+        let is_validation = score < threshold;
+        let (target_dir, split) = if is_validation {
+            (val_dir, "val")
+        } else {
+            (train_dir, "train")
+        };
+        let target = target_dir.join(name.as_ref());
+        if target.symlink_metadata().is_ok() {
+            fs::remove_file(&target)?;
+        }
+        link_or_copy(path, &target)?;
+        decisions.push_str(&format!("{split}\t{name}\n"));
+        if is_validation {
+            val_count += 1;
+        } else {
+            train_count += 1;
+        }
+    }
+
+    let report = format!(
+        "# sp-midi validation split v1\n# seed={seed}\n# fraction={val_fraction}\n# train={train_count}\n# val={val_count}\n{decisions}"
+    );
+    if let Some(parent) = report_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(report_path, report).with_context(|| format!("writing {}", report_path.display()))?;
+    Ok((train_count, val_count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +190,31 @@ mod tests {
             .collect();
         assert_eq!(select_dev(&inventory, 5, 42), select_dev(&inventory, 5, 42));
         assert_ne!(select_dev(&inventory, 5, 42), select_dev(&inventory, 5, 43));
+    }
+
+    #[test]
+    fn validation_split_is_deterministic() {
+        let base = std::env::temp_dir().join(format!("sp-midi-split-{}", std::process::id()));
+        fs::remove_dir_all(&base).ok();
+        let tokens = base.join("tokens");
+        fs::create_dir_all(&tokens).unwrap();
+        for i in 0..20 {
+            fs::write(tokens.join(format!("f{i:02}.tok")), "<BOS> <EOS>").unwrap();
+        }
+
+        let train_dir = base.join("train");
+        let val_dir = base.join("val");
+        let report = base.join("split.txt");
+        let (train, val) =
+            split_validation(&tokens, &train_dir, &val_dir, 0.25, 42, &report).unwrap();
+        assert_eq!(train + val, 20);
+        assert!(val > 0);
+        let first = fs::read_to_string(&report).unwrap();
+
+        split_validation(&tokens, &train_dir, &val_dir, 0.25, 42, &report).unwrap();
+        assert_eq!(first, fs::read_to_string(&report).unwrap());
+        assert_eq!(fs::read_dir(&train_dir).unwrap().count(), train);
+        assert_eq!(fs::read_dir(&val_dir).unwrap().count(), val);
+        fs::remove_dir_all(&base).ok();
     }
 }

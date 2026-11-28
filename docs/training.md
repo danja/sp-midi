@@ -71,6 +71,82 @@ batch 4) took about 0.17 s/step on CPU and reduced loss from ~4.99 (random
 baseline for a 147-token vocabulary) to ~3.5. Resuming continued at optimizer
 step 101. This is a wiring check, not evidence of musical quality.
 
+## Reusable long run
+
+`scripts/train-dev.sh` wraps the full workflow:
+
+```sh
+scripts/train-dev.sh
+STEPS=200 BATCH_SIZE=4 RUN_NAME=quick scripts/train-dev.sh
+```
+
+Settings are environment variables (`RUN_NAME`, `STEPS`, `BATCH_SIZE`,
+`CONTEXT`, `EMBEDDING`, `LAYERS`, `HEADS`, `DROPOUT`, `SEED`, `LR_BASE`,
+`LR_MIN`, `WARMUP`, `DECAY`, `CHECKPOINT_EVERY`, `SAMPLE_EVERY`,
+`SAMPLE_TOKENS`, `COUNT`, `TEMPERATURES`, `MAX_STREAMS`, `TOKENS_DIR`,
+`VALIDATION_DIR`, `EVAL_STEPS`, `EVAL_BATCH_SIZE`). It builds the binary, trains
+into `data/dev/runs/<RUN_NAME>/`, generates samples at each requested
+temperature, optionally measures held-out loss, validates all `.tok` files in
+the run directory, and writes `train.log`, `loss-summary.txt`, and per-run
+generation/evaluation logs. `LC_ALL=C` is exported so `awk` parses decimal
+points consistently.
+
+A smoke run (`RUN_NAME=script-smoke STEPS=2 ...`) verified the script including
+checkpointing, generation, validation, and the loss summary.
+
+## Dev run: `dev-1500`
+
+The default run (1,500 steps, batch 8, full 1,000-file dev subset, context 64,
+embedding 64, 4 layers/4 heads, seed 42) completed on CPU.
+
+* Loss: first `4.9904137`, last `3.105895`, minimum `2.7710626`,
+  mean `3.4545`.
+* Window averages: `3.4880` (1–250), `3.0040` (251–500), `2.9920` (501–750),
+  `2.8560` (751–1000), `2.7760` (1001–1250), `2.7840` (1251–1500).
+* The sharp early drop ended in a plateau after roughly 1,000 steps; more steps
+  at this configuration are unlikely to help much without a larger model,
+  longer context, or different data.
+* Checkpoints are written every 50 callbacks (i.e. every 500 steps), with a
+  final `model.bin` (2.6 MB) and `model.json`.
+* The six in-training samples show the grammar being learned: early samples are
+  mostly rests, later ones contain repeated pitch/duration pairs.
+
+These are **training** losses, not held-out validation losses. The run is
+evidence that the model learns the token distribution, not that it produces
+good music.
+
+## Held-out run: `dev-1500-holdout`
+
+`sp-midi split-validation` assigns streams by `SHA256(seed:filename)`, so the
+split is reproducible without reading file contents. With seed 42 and a 10%
+validation fraction it produced 4,529 train and 510 validation streams
+(`data/dev/split.txt`). The same 1,500-step configuration was then retrained
+on train-only streams:
+
+```sh
+target/release/sp-midi split-validation
+TOKENS_DIR=data/dev/train-tokens \
+  VALIDATION_DIR=data/dev/val-tokens \
+  RUN_NAME=dev-1500-holdout \
+  scripts/train-dev.sh
+```
+
+* Training loss: first `4.9905643`, last `2.725788`, minimum `2.5427184`,
+  mean `3.1995`.
+* Window averages: `3.4720`, `2.9520`, `2.4680`, `2.2720`, `2.2600`, `2.1600`.
+* Held-out loss: 200 sampled windows, mean `2.9041`, minimum `1.9065437`
+  (`validation-summary.txt`). The gap from the final training window (~2.16)
+  shows a real generalisation gap, though the model is still far better than
+  the ~4.99 random baseline.
+
+`sp-midi evaluate` reuses `train_cpu` with a zero learning rate because femtoGPT
+has no teacher-forced evaluation API. It samples windows, prints their losses,
+and never saves the checkpoint, so no training state is changed. Mean and
+extrema are summarised with `awk`.
+
+Best-checkpoint selection across saved checkpoints is still missing; only the
+final checkpoint is evaluated here.
+
 ## Open questions
 
 * How to feed more data than fits in a single `&[usize]`: shard the corpus and

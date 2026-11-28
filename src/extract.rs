@@ -134,7 +134,12 @@ pub fn validate_streams(dir: &Path) -> Result<(usize, usize)> {
     let mut notes = 0usize;
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let path = entry?.path();
-        if !path.is_file() {
+        let is_token_stream = path.is_file()
+            && path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension == "tok");
+        if !is_token_stream {
             continue;
         }
         let stream =

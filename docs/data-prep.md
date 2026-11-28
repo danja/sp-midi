@@ -72,10 +72,11 @@ corrupt files.
 The `sp-midi` binary implements this stage:
 
 ```sh
-cargo run --release -- inventory    # data/inventory.txt
-cargo run --release -- select-dev   # data/dev-manifest.txt (seed 42)
-cargo run --release -- extract      # data/dev/tokens, errors.tsv, summary.json
-cargo run --release -- validate     # checks every stream decodes
+cargo run --release -- inventory         # data/inventory.txt
+cargo run --release -- select-dev        # data/dev-manifest.txt (seed 42)
+cargo run --release -- extract           # data/dev/tokens, errors.tsv, summary.json
+cargo run --release -- validate          # checks every stream decodes
+cargo run --release -- split-validation  # data/dev/{train,val}-tokens + split.txt
 ```
 
 Dev-run results: 1,000 inputs produced 5,039 track streams containing 3,501,769
@@ -84,6 +85,10 @@ MIDI files, mismatched track counts). 167,714 durations exceeded the largest
 bucket and were clamped, which is a signal to revisit the table in
 [tokenizer.md](tokenizer.md). All 5,039 streams passed `validate`.
 
+A reproducible 90/10 split (`SHA256(seed:filename)`, seed 42) divides those
+streams into 4,529 training and 510 validation files; `data/dev/split.txt`
+records every assignment.
+
 ## Open questions
 
 * How to treat drums (channel 10), multiple tracks, and controller/meta events.
@@ -91,8 +96,8 @@ bucket and were clamped, which is a signal to revisit the table in
   discarded in favour of the minimal note/silence grammar.
 * Quantization grid size, minimum note length, and handling of notes longer
   than a bar.
-* How to choose the held-out validation files (suggestion: hash the MD5 name
-  and reserve a fixed fraction).
+* Whether the hashed split should be stratified by track length or source
+  MIDI file rather than purely by stream filename.
 
 ## Acceptance criteria
 

@@ -76,6 +76,41 @@ keeps only complete pairs, so output is always valid but musically degraded
 until the model learns the grammar. Constrained/logit-masked sampling remains
 future work and may require patching femtoGPT.
 
+## Evaluation of the `dev-1500` samples
+
+Generating 100 tokens at temperatures `0.3`, `0.5`, and `0.8` from the
+1,500-step checkpoint produced 102 repaired tokens (50 note/rest pairs) each.
+None of the generations printed a “Dropped …” message, so every emitted event
+already formed a valid pair. All three streams decoded and validated; the
+rendered MIDI files contain 13, 29, and 35 notes respectively.
+
+| Temperature | Notes | Rests | Distinct pitches | Distinct durations | Longest exact repeat |
+| --- | --- | --- | --- | --- | --- |
+| 0.3 | 13 | 37 | 2 | 3 | 4 |
+| 0.5 | 29 | 21 | 9 | 5 | 3 |
+| 0.8 | 35 | 15 | 21 | 8 | 1 |
+
+The samples are structurally valid but not musically convincing: pitches
+cluster around N38/N42/N60/N62, durations around D8/D10, and low-temperature
+output still has long runs of identical rests. Higher temperature increases
+variety at the cost of occasional tiny durations (`D0`). This supports the
+conclusion that the model learned the token grammar and common values, but it
+does not address phrasing or harmony.
+
+The held-out retrain (`dev-1500-holdout`) produced even more rest-heavy output:
+
+| Temperature | Notes | Rests | Distinct pitches | Longest exact repeat |
+| --- | --- | --- | --- | --- |
+| 0.3 | 0 | 50 | 0 | 19 |
+| 0.5 | 10 | 40 | 3 | 4 |
+| 0.8 | 27 | 23 | 17 | 2 |
+
+No generation in either run dropped malformed tokens, but at temperature 0.3
+the held-out model emitted nothing but rests. That is grammatically valid and
+musically useless, and it reinforces that loss alone is a poor selection
+metric. Grammar-constrained sampling or a longer/better-trained model is needed
+before trusting low-temperature output.
+
 ## Open questions
 
 * Whether multiple tracks/instruments are written to the output file.

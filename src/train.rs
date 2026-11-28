@@ -150,3 +150,55 @@ pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
     println!("Saved final checkpoint to {}", options.checkpoint.display());
     Ok(())
 }
+
+#[derive(Clone, Debug)]
+pub struct EvaluateOptions {
+    pub checkpoint: PathBuf,
+    pub tokens_dir: PathBuf,
+    pub steps: usize,
+    pub batch_size: usize,
+}
+
+/// Estimate sampled-window cross-entropy on a held-out token directory.
+///
+/// femtoGPT does not expose a teacher-forced evaluation API, so this reuses
+/// `train_cpu` with a zero learning rate: windows are sampled and losses are
+/// printed, but no parameter update is applied. The checkpoint is never saved
+/// by this command, so the training state is unaffected.
+pub fn evaluate_loss(options: &EvaluateOptions) -> Result<()> {
+    if options.steps == 0 || options.batch_size == 0 {
+        bail!("steps and batch_size must be positive");
+    }
+
+    let metadata_path = options.checkpoint.with_extension("json");
+    let metadata = fs::read_to_string(&metadata_path)
+        .with_context(|| format!("reading {}", metadata_path.display()))?;
+    let config: ModelConfig = serde_json::from_str(&metadata)?;
+
+    let mut rng = StdRng::seed_from_u64(config.seed);
+    let mut model = build_model(&mut rng, &config)?;
+    let _ = load_checkpoint(&mut model, &options.checkpoint)?;
+
+    let tokenizer = MidiTokenizer::new();
+    let dataset = load_dataset(&options.tokens_dir, &tokenizer, None)?;
+    if dataset.is_empty() {
+        bail!("no token streams found in {}", options.tokens_dir.display());
+    }
+    println!(
+        "Evaluating {} tokens from {} over {} windows",
+        dataset.len(),
+        options.tokens_dir.display(),
+        options.steps
+    );
+
+    model.train_cpu(
+        &dataset,
+        options.steps,
+        options.batch_size,
+        None,
+        &AdamW::new(),
+        |_| 0.0,
+        |_| Ok(()),
+    )?;
+    Ok(())
+}

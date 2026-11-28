@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Run a full dev training pass and generate validation samples.
+# All settings can be overridden with environment variables, e.g.
+#   STEPS=200 BATCH_SIZE=4 RUN_NAME=quick bash scripts/train-dev.sh
+set -euo pipefail
+
+export PATH="$HOME/.cargo/bin:$PATH"
+export LC_ALL=C  # awk must parse/print decimal points, not locale commas
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+RUN_NAME="${RUN_NAME:-dev-1500}"
+RUN_DIR="data/dev/runs/$RUN_NAME"
+TOKENS_DIR="${TOKENS_DIR:-data/dev/tokens}"
+STEPS="${STEPS:-1500}"
+BATCH_SIZE="${BATCH_SIZE:-8}"
+CONTEXT="${CONTEXT:-64}"
+EMBEDDING="${EMBEDDING:-64}"
+LAYERS="${LAYERS:-4}"
+HEADS="${HEADS:-4}"
+DROPOUT="${DROPOUT:-0.0}"
+SEED="${SEED:-42}"
+LR_BASE="${LR_BASE:-0.001}"
+LR_MIN="${LR_MIN:-0.00001}"
+WARMUP="${WARMUP:-100}"
+DECAY="${DECAY:-$STEPS}"
+CHECKPOINT_EVERY="${CHECKPOINT_EVERY:-50}"
+SAMPLE_EVERY="${SAMPLE_EVERY:-25}"
+SAMPLE_TOKENS="${SAMPLE_TOKENS:-64}"
+COUNT="${COUNT:-100}"
+TEMPERATURES="${TEMPERATURES:-0.3 0.5 0.8}"
+VALIDATION_DIR="${VALIDATION_DIR:-}"  # e.g. data/dev/val-tokens
+EVAL_STEPS="${EVAL_STEPS:-200}"
+EVAL_BATCH_SIZE="${EVAL_BATCH_SIZE:-1}"
+
+mkdir -p "$RUN_DIR"
+cargo build --release
+BIN="$ROOT_DIR/target/release/sp-midi"
+
+train_args=(
+  --tokens-dir "$TOKENS_DIR"
+  --checkpoint "$RUN_DIR/model.bin"
+  --steps "$STEPS"
+  --batch-size "$BATCH_SIZE"
+  --context "$CONTEXT"
+  --embedding "$EMBEDDING"
+  --layers "$LAYERS"
+  --heads "$HEADS"
+  --dropout "$DROPOUT"
+  --seed "$SEED"
+  --lr-base "$LR_BASE"
+  --lr-min "$LR_MIN"
+  --warmup "$WARMUP"
+  --decay "$DECAY"
+  --checkpoint-every "$CHECKPOINT_EVERY"
+  --sample-every "$SAMPLE_EVERY"
+  --sample-tokens "$SAMPLE_TOKENS"
+)
+if [[ -n "${MAX_STREAMS:-}" ]]; then
+  train_args+=(--max-streams "$MAX_STREAMS")
+fi
+
+echo "Starting $RUN_NAME: steps=$STEPS batch=$BATCH_SIZE checkpoint=$RUN_DIR/model.bin"
+"$BIN" train "${train_args[@]}" 2>&1 | tee "$RUN_DIR/train.log"
+
+read -r -a temperatures <<< "$TEMPERATURES"
+for temperature in "${temperatures[@]}"; do
+  "$BIN" generate \
+    --checkpoint "$RUN_DIR/model.bin" \
+    --count "$COUNT" \
+    --temperature "$temperature" \
+    --seed "$SEED" \
+    --output "$RUN_DIR/sample-t${temperature}.tok" 2>&1 \
+    | tee "$RUN_DIR/generate-t${temperature}.log"
+done
+
+if [[ -n "$VALIDATION_DIR" ]]; then
+  echo "Evaluating held-out tokens from $VALIDATION_DIR"
+  "$BIN" evaluate \
+    --checkpoint "$RUN_DIR/model.bin" \
+    --tokens-dir "$VALIDATION_DIR" \
+    --steps "$EVAL_STEPS" \
+    --batch-size "$EVAL_BATCH_SIZE" 2>&1 \
+    | tee "$RUN_DIR/validation.log"
+  awk '
+    /^Step:/ {
+      if (first == "") first = $4
+      last = $4
+      sum += $4
+      if (min == "" || $4 + 0 < min + 0) min = $4
+      count++
+    }
+    END {
+      if (count > 0) {
+        printf "windows=%d first_loss=%s last_loss=%s min_loss=%s mean_loss=%.4f\n", count, first, last, min, sum / count
+      } else {
+        print "no loss lines found"
+      }
+    }
+  ' "$RUN_DIR/validation.log" | tee "$RUN_DIR/validation-summary.txt"
+fi
+
+"$BIN" validate --output-dir "$RUN_DIR" 2>&1 | tee "$RUN_DIR/validate.log"
+
+awk '
+  /^Step:/ {
+    if (first == "") first = $4
+    last = $4
+    sum += $4
+    if (min == "" || $4 + 0 < min + 0) min = $4
+    count++
+  }
+  END {
+    if (count > 0) {
+      printf "steps=%d first_loss=%s last_loss=%s min_loss=%s mean_loss=%.4f\n", count, first, last, min, sum / count
+    } else {
+      print "no loss lines found"
+    }
+  }
+' "$RUN_DIR/train.log" | tee "$RUN_DIR/loss-summary.txt"
+
+echo "Run complete: $RUN_DIR"
