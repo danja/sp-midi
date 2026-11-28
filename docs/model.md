@@ -1,0 +1,83 @@
+# Model
+
+## Purpose
+
+Wrap the local [femtoGPT](https://github.com/keyvank/femtoGPT) implementation
+(at `~/github/femtoGPT`) in an API suited to this project: a stream of tokens
+in during training and a stream of tokens out during generation. Keep the
+upstream code as untouched as possible.
+
+## femtoGPT baseline
+
+femtoGPT v0.2.0 is a pure-Rust minimal GPT with CPU and OpenCL GPU backends
+(selected at compile time with the `gpu` feature). Relevant API surface:
+
+* `GPT::new(rng, graph, batch_size, vocab_size, embedding_degree, num_tokens,
+  num_layers, num_heads, head_size, dropout)` — `batch_size` is `None` for CPU
+  training (batches are parallelised across graph clones) and `Some(n)` for GPU.
+* `train_cpu(...)` / `train(...)` — take a `&[usize]` dataset, batch count,
+  optimizer, learning-rate closure, and a callback.
+* `infer(rng, prompt: &[usize], count, temperature, callback)` — emits token
+  IDs through a callback and returns the full sequence.
+* `TrainingState` is `serde`/`bincode` serializable;
+  `get_training_state` / `set_training_state` handle checkpoints, including
+  optional optimizer state.
+
+Upstream's own hyperparameters are a useful smoke-test baseline: context 64,
+embedding degree 64, 4 layers, 4 heads, head size 16 (`num_heads * head_size`
+must equal `embedding_degree`), batch 32, dropout 0, AdamW optimizer.
+
+## Decisions
+
+* Add femtoGPT as a **path dependency** initially (`femto-gpt` at
+  `~/github/femtoGPT`) rather than copying code into this repository. Fork or
+  patch upstream only if a hard blocker appears; record any such patch here.
+* Add `midly` 0.5.3 for MIDI parsing/writing, with its `strict` feature enabled
+  so malformed LMD files are detected (see [data-prep.md](data-prep.md)).
+* The project's own crate owns the vocabulary config, dataset manifest, and
+  checkpoint metadata; femtoGPT owns only weights and the computation graph.
+* A checkpoint is a bundle: serialized `TrainingState` plus the hyperparameters
+  and tokenizer/vocabulary version needed to reconstruct the same `GPT`.
+* Initial hyperparameters follow upstream for the first end-to-end test.
+  Increase context length only after profiling: attention cost grows
+  quadratically with `num_tokens`. Musical phrases plausibly need more than 64
+  tokens; 128 or 256 are the first candidates to benchmark.
+* Prerequisite: a Rust toolchain (see femtoGPT's README). Installation is in
+  progress; no code stage should begin until `cargo --version` works.
+
+## Wrapper API
+
+The wrapper should expose two narrow interfaces:
+
+1. **Training input** — consume an iterator of canonical token strings from
+   [data-prep.md](data-prep.md), encode them with the fixed vocabulary from
+   [tokenizer.md](tokenizer.md), and produce the flat `Vec<usize>` (or shards)
+   that femtoGPT expects.
+2. **Generation output** — load a checkpoint, seed a prompt, call `infer`, and
+   forward each emitted token to a decoder/stream consumer as it arrives.
+
+Both interfaces must be usable from a small CLI first, so that a later VST
+wrapper can call the same library API.
+
+## Constraints and gotchas
+
+* femtoGPT takes the whole training dataset as one `&[usize]` slice and samples
+  random windows from it; a full Lakh corpus will not fit in memory as `usize`
+  values. The dev subset is the intended training target until a sharding or
+  chunking strategy is designed.
+* Model shape (vocab size, embedding degree, context, heads, head size) is
+  effectively frozen once weights are saved; upstream only supports reusing
+  weights across different layer counts. Version the config and refuse to load
+  a mismatched checkpoint.
+* Positional encodings are fixed at `num_tokens`; changing context length
+  invalidates a checkpoint.
+* `sync()` must be called before reading parameter tensors from the graph.
+
+## Open questions
+
+* Does streaming training require a fork/patch of femtoGPT, or is repeated
+  training on shards sufficient?
+* CPU vs GPU for the dev runs (GPU requires OpenCL; CPU is simpler and matches
+  the upstream default).
+* Whether to train from scratch or warm-start from any existing upstream model
+  (unlikely to be useful given the different vocabulary).

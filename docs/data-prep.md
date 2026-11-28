@@ -1,0 +1,83 @@
+# Training Data Preparation
+
+## Purpose
+
+Turn the [Lakh Midi Dataset](https://colinraffel.com/projects/lmd/#get) (LMD-full)
+into the token streams consumed by the [tokenizer](tokenizer.md). This is the
+first executable stage of the pipeline and must be fast: there are 176,581
+files, named by their MD5 checksum, and no attempt was made upstream to remove
+corrupt files.
+
+## Decisions
+
+* Implementation language is **Rust**, for parsing throughput and to share a
+  toolchain with femtoGPT (see [model.md](model.md)).
+* Use [`midly`](https://crates.io/crates/midly) 0.5.3 for MIDI parsing (and
+  later writing in [generative.md](generative.md)). It is fast, handles SMF
+  edge cases, and offers both a lenient mode and a `strict` feature. Enable
+  `strict`: LMD contains corrupt files that the default mode would plow
+  through, producing silently damaged data. Strict parsing lets us classify a
+  file as bad and log it.
+* Two dataset tiers:
+  * **full**: all 176,581 files, used only once the pipeline is proven.
+  * **dev**: ~1,000 files, used for all system development.
+* The dev subset is chosen **deterministically**: sort the file paths, shuffle
+  with a fixed seed, take the first 1,000, and write the result to a manifest
+  (e.g. `data/dev-manifest.txt`). Every later stage reads the manifest, so the
+  subset is reproducible.
+* Corrupt or unparseable files are **skipped and logged**, never fatal. The
+  upstream collection is known to contain a few thousand likely-bad files.
+* Keep the original files untouched; all derived data goes under `data/`
+  (which should be gitignored).
+
+## Pipeline
+
+1. **Inventory** — download `lmd_full.tar.gz` (1,768,163,879 bytes; SHA-256
+   `6fcfe2ac49ca08f3f214cec86ab138d4fc4dabcd7f27f491a838dae6db45a12b`) and
+   extract it to `data/lmd_full`, where files are named `<md5>.mid` under a
+   directory keyed by the first hex digit. Enumerate source files, record path,
+   size, and filename checksum; write a sorted catalogue. Detect duplicates by
+   checksum even though the collection is described as deduplicated.
+2. **Extraction** — read each file into a byte buffer first, then call
+   `Smf::parse(&bytes)` (parsed types borrow the buffer). Normalize into track
+   arrays of note events (pitch, onset, duration, velocity) on a fixed tick
+   grid. Resolve PPQ/tempo differences at this stage so downstream stages see
+   one time base. Isolate failures per file.
+3. **Serialization** — convert the arrays to the canonical token-string form
+   `((note, duration)(silence, duration))+` described in
+   [init.md](init.md) and write one token stream per file, plus a manifest of
+   produced outputs.
+4. **Validation** — check that every emitted stream decodes back to a valid
+   event sequence; record note/duration histograms, token counts per file,
+   empty tracks, and skipped-file reasons.
+
+## Performance and resilience
+
+* Stream files one at a time; do not hold the corpus in memory during
+  extraction. Parallelise across files (e.g. `rayon`) with bounded concurrency.
+* Make stages **resumable**: skip inputs whose expected output already exists,
+  and append failures to an error log rather than restarting a long run.
+* Emit periodic progress (files processed, tokens produced, failures) so a
+  multi-hour full-corpus run can be monitored.
+* Save summary statistics with the manifest; they inform duration buckets and
+  context-length choices in [tokenizer.md](tokenizer.md) and
+  [model.md](model.md).
+
+## Open questions
+
+* How to treat drums (channel 10), multiple tracks, and controller/meta events.
+* Whether velocity and instrument/program information is retained at all, or
+  discarded in favour of the minimal note/silence grammar.
+* Quantization grid size, minimum note length, and handling of notes longer
+  than a bar.
+* How to choose the held-out validation files (suggestion: hash the MD5 name
+  and reserve a fixed fraction).
+
+## Acceptance criteria
+
+* `data/dev-manifest.txt` deterministically selects ~1,000 files from a fixed
+  seed.
+* The dev subset extracts without a human having to intervene on bad MIDI
+  files; failures are accounted for in a log.
+* Every produced token stream passes the round-trip validation in
+  [tokenizer.md](tokenizer.md).
