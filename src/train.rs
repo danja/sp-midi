@@ -121,6 +121,14 @@ pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
         callback_count.set(count);
         if count.is_multiple_of(checkpoint_every) {
             save_checkpoint(model, config, &checkpoint_path).expect("checkpoint write failed");
+            let step = model
+                .get_training_state()
+                .expect("reading training state")
+                .optimizer
+                .step;
+            let numbered = checkpoint_path.with_file_name(format!("checkpoint-step-{step:06}.bin"));
+            save_checkpoint(model, config, &numbered).expect("numbered checkpoint write failed");
+            println!("Saved checkpoint at optimizer step {step}");
         }
         if count.is_multiple_of(sample_every) {
             let mut rng = sample_rng.borrow_mut();

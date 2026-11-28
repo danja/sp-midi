@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run a full dev training pass and generate validation samples.
+# Run a full dev training pass, evaluate checkpoints, and generate samples.
 # All settings can be overridden with environment variables, e.g.
 #   STEPS=200 BATCH_SIZE=4 RUN_NAME=quick bash scripts/train-dev.sh
 set -euo pipefail
@@ -33,10 +33,41 @@ TEMPERATURES="${TEMPERATURES:-0.3 0.5 0.8}"
 VALIDATION_DIR="${VALIDATION_DIR:-}"  # e.g. data/dev/val-tokens
 EVAL_STEPS="${EVAL_STEPS:-200}"
 EVAL_BATCH_SIZE="${EVAL_BATCH_SIZE:-1}"
+SELECT_BEST="${SELECT_BEST:-1}"       # only used when VALIDATION_DIR is set
 
 mkdir -p "$RUN_DIR"
 cargo build --release
 BIN="$ROOT_DIR/target/release/sp-midi"
+
+summarize_windows() {
+  awk '
+    /^Step:/ {
+      if (first == "") first = $4
+      last = $4
+      sum += $4
+      if (min == "" || $4 + 0 < min + 0) min = $4
+      count++
+    }
+    END {
+      if (count > 0) {
+        printf "windows=%d first_loss=%s last_loss=%s min_loss=%s mean_loss=%.4f\n", count, first, last, min, sum / count
+      } else {
+        print "no loss lines found"
+      }
+    }
+  ' "$1"
+}
+
+evaluate_checkpoint() {
+  local checkpoint="$1"
+  local log="$2"
+  "$BIN" evaluate \
+    --checkpoint "$checkpoint" \
+    --tokens-dir "$VALIDATION_DIR" \
+    --steps "$EVAL_STEPS" \
+    --batch-size "$EVAL_BATCH_SIZE" > "$log" 2>&1
+  summarize_windows "$log"
+}
 
 train_args=(
   --tokens-dir "$TOKENS_DIR"
@@ -64,42 +95,55 @@ fi
 echo "Starting $RUN_NAME: steps=$STEPS batch=$BATCH_SIZE checkpoint=$RUN_DIR/model.bin"
 "$BIN" train "${train_args[@]}" 2>&1 | tee "$RUN_DIR/train.log"
 
+SAMPLE_CHECKPOINT="$RUN_DIR/model.bin"
+
+if [[ -n "$VALIDATION_DIR" ]]; then
+  echo "Evaluating final checkpoint on held-out tokens from $VALIDATION_DIR"
+  final_summary="$(evaluate_checkpoint "$RUN_DIR/model.bin" "$RUN_DIR/validation.log")"
+  printf '%s\n' "$final_summary" | tee "$RUN_DIR/validation-summary.txt"
+
+  if [[ "$SELECT_BEST" == "1" ]]; then
+    best_bin="$RUN_DIR/model.bin"
+    best_log="$RUN_DIR/validation.log"
+    best_loss="${final_summary##*mean_loss=}"
+    for checkpoint in "$RUN_DIR"/checkpoint-step-*.bin; do
+      [[ -e "$checkpoint" ]] || continue
+      name="$(basename "$checkpoint" .bin)"
+      log="$RUN_DIR/validation-$name.log"
+      summary="$(evaluate_checkpoint "$checkpoint" "$log")"
+      printf '%s\n' "$summary" > "$RUN_DIR/validation-$name.summary.txt"
+      mean="${summary##*mean_loss=}"
+      if awk -v a="$mean" -v b="$best_loss" 'BEGIN { exit !(a < b) }'; then
+        best_loss="$mean"
+        best_bin="$checkpoint"
+        best_log="$log"
+      fi
+    done
+
+    cp "$best_bin" "$RUN_DIR/best.bin"
+    cp "${best_bin%.bin}.json" "$RUN_DIR/best.json"
+    {
+      echo "source=$(basename "$best_bin")"
+      echo "mean_loss=$best_loss"
+      summarize_windows "$best_log"
+    } > "$RUN_DIR/best-checkpoint.txt"
+    SAMPLE_CHECKPOINT="$RUN_DIR/best.bin"
+    echo "Selected best checkpoint: $(basename "$best_bin") (mean_loss=$best_loss)"
+  fi
+fi
+
+printf '%s\n' "$SAMPLE_CHECKPOINT" > "$RUN_DIR/sample-checkpoint.txt"
+echo "Generating samples from $SAMPLE_CHECKPOINT"
 read -r -a temperatures <<< "$TEMPERATURES"
 for temperature in "${temperatures[@]}"; do
   "$BIN" generate \
-    --checkpoint "$RUN_DIR/model.bin" \
+    --checkpoint "$SAMPLE_CHECKPOINT" \
     --count "$COUNT" \
     --temperature "$temperature" \
     --seed "$SEED" \
     --output "$RUN_DIR/sample-t${temperature}.tok" 2>&1 \
     | tee "$RUN_DIR/generate-t${temperature}.log"
 done
-
-if [[ -n "$VALIDATION_DIR" ]]; then
-  echo "Evaluating held-out tokens from $VALIDATION_DIR"
-  "$BIN" evaluate \
-    --checkpoint "$RUN_DIR/model.bin" \
-    --tokens-dir "$VALIDATION_DIR" \
-    --steps "$EVAL_STEPS" \
-    --batch-size "$EVAL_BATCH_SIZE" 2>&1 \
-    | tee "$RUN_DIR/validation.log"
-  awk '
-    /^Step:/ {
-      if (first == "") first = $4
-      last = $4
-      sum += $4
-      if (min == "" || $4 + 0 < min + 0) min = $4
-      count++
-    }
-    END {
-      if (count > 0) {
-        printf "windows=%d first_loss=%s last_loss=%s min_loss=%s mean_loss=%.4f\n", count, first, last, min, sum / count
-      } else {
-        print "no loss lines found"
-      }
-    }
-  ' "$RUN_DIR/validation.log" | tee "$RUN_DIR/validation-summary.txt"
-fi
 
 "$BIN" validate --output-dir "$RUN_DIR" 2>&1 | tee "$RUN_DIR/validate.log"
 

@@ -108,8 +108,20 @@ The held-out retrain (`dev-1500-holdout`) produced even more rest-heavy output:
 No generation in either run dropped malformed tokens, but at temperature 0.3
 the held-out model emitted nothing but rests. That is grammatically valid and
 musically useless, and it reinforces that loss alone is a poor selection
-metric. Grammar-constrained sampling or a longer/better-trained model is needed
-before trusting low-temperature output.
+metric.
+
+Selecting the best checkpoint by held-out loss (`dev-1500-holdout-best`, step
+1491) changed the numbers only slightly:
+
+| Temperature | Notes | Rests | Distinct pitches | Longest exact repeat |
+| --- | --- | --- | --- | --- |
+| 0.3 | 0 | 50 | 0 | 21 |
+| 0.5 | 14 | 36 | 6 | 4 |
+| 0.8 | 37 | 13 | 19 | 2 |
+
+The best checkpoint still collapses to pure rests at temperature 0.3. Grammar
+constraints, a larger model, or a different tokenisation are needed before
+trusting low-temperature output; held-out loss alone does not fix it.
 
 ## Open questions
 

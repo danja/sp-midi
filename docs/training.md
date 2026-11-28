@@ -106,7 +106,7 @@ embedding 64, 4 layers/4 heads, seed 42) completed on CPU.
 * The sharp early drop ended in a plateau after roughly 1,000 steps; more steps
   at this configuration are unlikely to help much without a larger model,
   longer context, or different data.
-* Checkpoints are written every 50 callbacks (i.e. every 500 steps), with a
+* Checkpoints are written every 50 callbacks (roughly every 500 steps), with a
   final `model.bin` (2.6 MB) and `model.json`.
 * The six in-training samples show the grammar being learned: early samples are
   mostly rests, later ones contain repeated pitch/duration pairs.
@@ -144,8 +144,29 @@ has no teacher-forced evaluation API. It samples windows, prints their losses,
 and never saves the checkpoint, so no training state is changed. Mean and
 extrema are summarised with `awk`.
 
-Best-checkpoint selection across saved checkpoints is still missing; only the
-final checkpoint is evaluated here.
+## Best-checkpoint selection: `dev-1500-holdout-best`
+
+Training now also writes retained copies named `checkpoint-step-<step>.bin`
+(with matching `.json`) at each checkpoint callback. With
+`CHECKPOINT_EVERY=50`, a 1,500-step run saved steps 491, 991, and 1491. When
+`VALIDATION_DIR` is set, `scripts/train-dev.sh` evaluates the final checkpoint
+and every retained checkpoint on the holdout, copies the lowest-mean-loss one
+to `best.bin`/`best.json`, and samples from it. `SELECT_BEST=0` disables this.
+
+The same 1,500-step holdout configuration was rerun with selection enabled:
+
+| Checkpoint | Held-out mean loss |
+| --- | --- |
+| step 491 | 3.1763 |
+| step 991 | 3.0089 |
+| step 1491 | **2.9349** |
+| final (step 1500) | 2.9459 |
+
+The winner was step 1491, marginally better than the final checkpoint; the
+monotonic improvement confirms there was no early-stopping win at this scale.
+Training loss for this run: first `4.9900975`, last `2.9267802`, mean `3.2758`.
+`best-checkpoint.txt` records the source and its validation summary, and
+`sample-checkpoint.txt` records which weights produced the samples.
 
 ## Open questions
 

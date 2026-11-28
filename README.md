@@ -11,8 +11,9 @@ The full dev path is wired end to end: inventory → seeded manifest → strict 
 extraction → token validation → deterministic train/validation split → femtoGPT
 training/checkpoints → token stream and MIDI generation → held-out evaluation.
 A 1,500-step run reduced loss from `4.99` to a ~`2.16` final training window;
-held-out loss was `2.90`. Output is grammatically valid but still rest-heavy
-and not musically convincing.
+best-checkpoint held-out loss was `2.93`. Best-checkpoint selection gave only a
+marginal gain, and output remains grammatically valid but rest-heavy and not
+musically convincing.
 
 ## Setup
 
@@ -45,18 +46,23 @@ STEPS=200 BATCH_SIZE=4 RUN_NAME=quick scripts/train-dev.sh
 ```
 
 Everything is overridable by environment variable (`STEPS`, `BATCH_SIZE`,
-`SEED`, `CONTEXT`, `TEMPERATURES`, `MAX_STREAMS`, `VALIDATION_DIR`, ...).
-Outputs go to `data/dev/runs/<RUN_NAME>/`. For a held-out evaluation:
+`SEED`, `CONTEXT`, `TEMPERATURES`, `MAX_STREAMS`, `VALIDATION_DIR`,
+`SELECT_BEST`, `EVAL_STEPS`, ...). Outputs go to
+`data/dev/runs/<RUN_NAME>/`. For a held-out evaluation with best-checkpoint
+selection:
 
 ```sh
 TOKENS_DIR=data/dev/train-tokens \
   VALIDATION_DIR=data/dev/val-tokens \
-  RUN_NAME=dev-1500-holdout \
+  RUN_NAME=dev-1500-holdout-best \
   scripts/train-dev.sh
 ```
 
-`sp-midi evaluate --checkpoint ... --tokens-dir ...` can also measure held-out
-loss for an existing checkpoint without changing it.
+This retains numbered checkpoints, evaluates each on the holdout, and writes
+`best.bin` plus `best-checkpoint.txt`; samples are generated from that best
+checkpoint. `SELECT_BEST=0` skips selection. `sp-midi evaluate --checkpoint ...
+--tokens-dir ...` can measure held-out loss for any checkpoint without changing
+it.
 
 The underlying commands are also usable directly:
 

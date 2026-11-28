@@ -83,7 +83,9 @@ wrapper can call the same library API.
 `ModelConfig` records config/vocabulary versions, vocabulary size, embedding
 degree, context length, layers, heads/head size, dropout, and seed. A checkpoint
 is `model.bin` (bincode `TrainingState`, including optimizer state) plus
-`model.json` (the config). Loading refuses a mismatched config.
+`model.json` (the config). Loading refuses a mismatched config. The training
+harness also retains numbered `checkpoint-step-<step>.bin`/`.json` copies so a
+held-out evaluation can pick the best one and copy it to `best.bin`/`best.json`.
 
 Training uses `CpuGraph` with `batch_size: None`, as upstream recommends for
 CPU. Generation uses the same model type with `infer`. The wrapper does not
