@@ -7,14 +7,14 @@ plugin can call at runtime. The near-term goal is a CLI; the hypothetical long
 term goal is real-time generation inside a plugin, as stated in
 [init.md](init.md).
 
-## Planned interface
+## Interface
 
-A CLI that takes:
+`sp-midi generate` takes:
 
-* `--checkpoint` — trained `TrainingState` plus config/vocabulary version.
-* `--config` — model hyperparameters, used to reconstruct the same `GPT`.
-* `--prompt` — canonical token string (or a file containing one) from
-  [tokenizer.md](tokenizer.md).
+* `--checkpoint` — trained `TrainingState`; the matching `model.json` sidecar
+  supplies hyperparameters and vocabulary version.
+* `--prompt` — canonical token string from [tokenizer.md](tokenizer.md)
+  (default `<BOS>`).
 * `--count`, `--temperature`, `--seed` — generation controls passed to
   femtoGPT's `infer`.
 
@@ -31,9 +31,10 @@ compared.
 3. Call `infer` with a callback that forwards each generated token immediately
    to the decoder. Streaming at this boundary is deliberate: the same callback
    can later feed a plugin or audio thread rather than a file writer.
-4. Decode tokens into event arrays, validate the grammar (every note/rest has a
-   duration, no unknown IDs), map quantized ticks back to MIDI timing, and
-   write the file.
+4. Repair the raw token IDs into valid `(note|rest, duration)` pairs, decode to
+   event arrays, map quantized ticks back to MIDI timing, and write the file.
+   A truly grammar-constrained sampler would make this repair unnecessary; see
+   below.
 
 ## Quality checks
 
@@ -58,11 +59,27 @@ musical memory. Before attempting a plugin:
 
 This is explicitly a later phase: get the CLI path working first.
 
+## Current implementation
+
+```sh
+cargo run --release -- generate --checkpoint data/dev/model.bin \
+  --count 100 --temperature 0.5 --output data/dev/sample.tok
+```
+
+This writes both `sample.tok` and `sample.mid`. The MIDI is a single track at
+96 PPQ, built with `midly`'s `Smf` writer and verified by re-parsing it in a
+unit test.
+
+Raw femtoGPT sampling is **not grammar-aware**: an untrained 5-step model
+produced 20 tokens of which 8 had to be dropped before decoding. `repair_tokens`
+keeps only complete pairs, so output is always valid but musically degraded
+until the model learns the grammar. Constrained/logit-masked sampling remains
+future work and may require patching femtoGPT.
+
 ## Open questions
 
 * Whether multiple tracks/instruments are written to the output file.
-* Default prompt when none is supplied (e.g. `<BOS>` only).
 * Stop conditions: `<EOS>`, token count, or both.
 * Acceptable temperature range for musical output, and whether to expose
   top-k/top-p sampling (femtoGPT currently offers temperature only).
-* How to handle generated tokens that decode to an incomplete final note/rest.
+* Grammar-constrained sampling to avoid the repair pass.

@@ -1,0 +1,221 @@
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use sp_midi::extract::{extract_manifest, validate_streams};
+use sp_midi::generate::{generate, GenerateOptions};
+use sp_midi::manifest::{read_paths, select_dev, write_dev_manifest, write_inventory};
+use sp_midi::model::{LrSchedule, ModelConfig};
+use sp_midi::train::{train, TrainOptions};
+use std::path::PathBuf;
+
+#[derive(Debug, Parser)]
+#[command(name = "sp-midi", version, about = "Lakh MIDI data preparation")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Walk the LMD directory tree and write a sorted MIDI file inventory.
+    Inventory {
+        #[arg(long, default_value = "data/lmd_full")]
+        input: PathBuf,
+        #[arg(long, default_value = "data/inventory.txt")]
+        output: PathBuf,
+    },
+    /// Choose a deterministic dev subset from the inventory.
+    SelectDev {
+        #[arg(long, default_value = "data/inventory.txt")]
+        inventory: PathBuf,
+        #[arg(long, default_value = "data/dev-manifest.txt")]
+        output: PathBuf,
+        #[arg(long, default_value_t = 1000)]
+        count: usize,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+    },
+    /// Extract token streams from every file in a manifest.
+    Extract {
+        #[arg(long, default_value = "data/dev-manifest.txt")]
+        manifest: PathBuf,
+        #[arg(long, default_value = "data/dev/tokens")]
+        output_dir: PathBuf,
+        #[arg(long, default_value = "data/dev/errors.tsv")]
+        errors: PathBuf,
+        #[arg(long, default_value = "data/dev/summary.json")]
+        summary: PathBuf,
+    },
+    /// Check that every token stream decodes without grammar errors.
+    Validate {
+        #[arg(long, default_value = "data/dev/tokens")]
+        output_dir: PathBuf,
+    },
+    /// Train or resume a femtoGPT model on the extracted token streams.
+    Train {
+        #[arg(long, default_value = "data/dev/tokens")]
+        tokens_dir: PathBuf,
+        #[arg(long, default_value = "data/dev/model.bin")]
+        checkpoint: PathBuf,
+        #[arg(long, default_value_t = 1000)]
+        steps: usize,
+        #[arg(long, default_value_t = 8)]
+        batch_size: usize,
+        #[arg(long)]
+        max_streams: Option<usize>,
+        #[arg(long, default_value_t = 64)]
+        sample_tokens: usize,
+        #[arg(long, default_value_t = 0.5)]
+        temperature: f32,
+        #[arg(long, default_value_t = 1)]
+        checkpoint_every: usize,
+        #[arg(long, default_value_t = 5)]
+        sample_every: usize,
+        #[arg(long, default_value_t = 64)]
+        context: usize,
+        #[arg(long, default_value_t = 64)]
+        embedding: usize,
+        #[arg(long, default_value_t = 4)]
+        layers: usize,
+        #[arg(long, default_value_t = 4)]
+        heads: usize,
+        #[arg(long, default_value_t = 0.0)]
+        dropout: f32,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(long, default_value_t = 0.001)]
+        lr_base: f32,
+        #[arg(long, default_value_t = 0.00001)]
+        lr_min: f32,
+        #[arg(long, default_value_t = 100)]
+        warmup: usize,
+        #[arg(long, default_value_t = 50_000)]
+        decay: usize,
+    },
+    /// Generate a token stream and MIDI file from a trained checkpoint.
+    Generate {
+        #[arg(long, default_value = "data/dev/model.bin")]
+        checkpoint: PathBuf,
+        #[arg(long, default_value = "<BOS>")]
+        prompt: String,
+        #[arg(long, default_value_t = 100)]
+        count: usize,
+        #[arg(long, default_value_t = 0.5)]
+        temperature: f32,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(long, default_value = "data/dev/sample.tok")]
+        output: PathBuf,
+    },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Inventory { input, output } => {
+            let count = write_inventory(&input, &output)?;
+            println!(" Inventoried {count} MIDI files into {}", output.display());
+        }
+        Command::SelectDev {
+            inventory,
+            output,
+            count,
+            seed,
+        } => {
+            let paths = read_paths(&inventory)?;
+            let selected = select_dev(&paths, count, seed);
+            write_dev_manifest(&selected, &inventory, seed, &output)?;
+            println!(
+                "Selected {} of {} files (seed {seed}) into {}",
+                selected.len(),
+                paths.len(),
+                output.display()
+            );
+        }
+        Command::Extract {
+            manifest,
+            output_dir,
+            errors,
+            summary,
+        } => {
+            let result = extract_manifest(&manifest, &output_dir, &errors, &summary)?;
+            println!("Extracted {result:?}");
+            println!("Token streams: {}", output_dir.display());
+            println!("Errors: {}", errors.display());
+            println!("Summary: {}", summary.display());
+        }
+        Command::Validate { output_dir } => {
+            let (files, notes) = validate_streams(&output_dir)?;
+            println!("Validated {files} streams containing {notes} notes");
+        }
+        Command::Train {
+            tokens_dir,
+            checkpoint,
+            steps,
+            batch_size,
+            max_streams,
+            sample_tokens,
+            temperature,
+            checkpoint_every,
+            sample_every,
+            context,
+            embedding,
+            layers,
+            heads,
+            dropout,
+            seed,
+            lr_base,
+            lr_min,
+            warmup,
+            decay,
+        } => {
+            let config = ModelConfig {
+                num_tokens: context,
+                embedding_degree: embedding,
+                num_layers: layers,
+                num_heads: heads,
+                head_size: embedding / heads.max(1),
+                dropout,
+                seed,
+                ..ModelConfig::default()
+            };
+            let schedule = LrSchedule {
+                base: lr_base,
+                minimum: lr_min,
+                warmup_steps: warmup,
+                decay_steps: decay,
+            };
+            let options = TrainOptions {
+                steps,
+                batch_size,
+                max_streams,
+                tokens_dir,
+                checkpoint,
+                sample_tokens,
+                temperature,
+                checkpoint_every,
+                sample_every,
+                schedule,
+            };
+            train(&config, &options)?;
+        }
+        Command::Generate {
+            checkpoint,
+            prompt,
+            count,
+            temperature,
+            seed,
+            output,
+        } => {
+            let options = GenerateOptions {
+                checkpoint,
+                prompt,
+                count,
+                temperature,
+                seed,
+                output,
+            };
+            generate(&options)?;
+        }
+    }
+    Ok(())
+}

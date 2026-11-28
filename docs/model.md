@@ -42,8 +42,13 @@ must equal `embedding_degree`), batch 32, dropout 0, AdamW optimizer.
   Increase context length only after profiling: attention cost grows
   quadratically with `num_tokens`. Musical phrases plausibly need more than 64
   tokens; 128 or 256 are the first candidates to benchmark.
-* Prerequisite: a Rust toolchain (see femtoGPT's README). Installation is in
-  progress; no code stage should begin until `cargo --version` works.
+* Prerequisite: a Rust toolchain. Installed at `~/.cargo/bin`; non-login shells
+  in this environment need `export PATH="$HOME/.cargo/bin:$PATH"`.
+* femtoGPT is now a relative path dependency (`../femtoGPT`), which resolves to
+  the same checkout as `~/github/femtoGPT`. No upstream changes were needed.
+* `src/model.rs` implements `MidiTokenizer` against femtoGPT's `Tokenizer`
+  trait, `ModelConfig` with version checks, checkpoint save/load
+  (`TrainingState` via `bincode` + JSON sidecar), and the AdamW LR schedule.
 
 ## Wrapper API
 
@@ -72,6 +77,17 @@ wrapper can call the same library API.
 * Positional encodings are fixed at `num_tokens`; changing context length
   invalidates a checkpoint.
 * `sync()` must be called before reading parameter tensors from the graph.
+
+## Current implementation
+
+`ModelConfig` records config/vocabulary versions, vocabulary size, embedding
+degree, context length, layers, heads/head size, dropout, and seed. A checkpoint
+is `model.bin` (bincode `TrainingState`, including optimizer state) plus
+`model.json` (the config). Loading refuses a mismatched config.
+
+Training uses `CpuGraph` with `batch_size: None`, as upstream recommends for
+CPU. Generation uses the same model type with `infer`. The wrapper does not
+patch femtoGPT.
 
 ## Open questions
 

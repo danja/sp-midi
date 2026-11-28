@@ -19,7 +19,8 @@ corrupt files.
   through, producing silently damaged data. Strict parsing lets us classify a
   file as bad and log it.
 * Two dataset tiers:
-  * **full**: all 176,581 files, used only once the pipeline is proven.
+  * **full**: every inventoried file (nominally 176,581; 178,561 observed),
+    used only once the pipeline is proven.
   * **dev**: ~1,000 files, used for all system development.
 * The dev subset is chosen **deterministically**: sort the file paths, shuffle
   with a fixed seed, take the first 1,000, and write the result to a manifest
@@ -37,7 +38,10 @@ corrupt files.
    extract it to `data/lmd_full`, where files are named `<md5>.mid` under a
    directory keyed by the first hex digit. Enumerate source files, record path,
    size, and filename checksum; write a sorted catalogue. Detect duplicates by
-   checksum even though the collection is described as deduplicated.
+   checksum even though the collection is described as deduplicated. The
+   on-disk copy has **178,561** uniquely named files, not the 176,581 quoted in
+   [init.md](init.md); the generated inventory is the source of truth and the
+   discrepancy should be investigated before scaling up.
 2. **Extraction** — read each file into a byte buffer first, then call
    `Smf::parse(&bytes)` (parsed types borrow the buffer). Normalize into track
    arrays of note events (pitch, onset, duration, velocity) on a fixed tick
@@ -45,8 +49,8 @@ corrupt files.
    one time base. Isolate failures per file.
 3. **Serialization** — convert the arrays to the canonical token-string form
    `((note, duration)(silence, duration))+` described in
-   [init.md](init.md) and write one token stream per file, plus a manifest of
-   produced outputs.
+   [init.md](init.md) and write one token stream per non-empty track, named
+   `<md5>.<track>.tok`.
 4. **Validation** — check that every emitted stream decodes back to a valid
    event sequence; record note/duration histograms, token counts per file,
    empty tracks, and skipped-file reasons.
@@ -62,6 +66,23 @@ corrupt files.
 * Save summary statistics with the manifest; they inform duration buckets and
   context-length choices in [tokenizer.md](tokenizer.md) and
   [model.md](model.md).
+
+## Current implementation
+
+The `sp-midi` binary implements this stage:
+
+```sh
+cargo run --release -- inventory    # data/inventory.txt
+cargo run --release -- select-dev   # data/dev-manifest.txt (seed 42)
+cargo run --release -- extract      # data/dev/tokens, errors.tsv, summary.json
+cargo run --release -- validate     # checks every stream decodes
+```
+
+Dev-run results: 1,000 inputs produced 5,039 track streams containing 3,501,769
+notes; 44 files were rejected by strict parsing (malformed chunks/events, not
+MIDI files, mismatched track counts). 167,714 durations exceeded the largest
+bucket and were clamped, which is a signal to revisit the table in
+[tokenizer.md](tokenizer.md). All 5,039 streams passed `validate`.
 
 ## Open questions
 

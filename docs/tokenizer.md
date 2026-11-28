@@ -28,8 +28,11 @@ construction in [init.md](init.md):
   to two whole notes); values outside the table round to the nearest bucket,
   with overflow logged. Revise the table once the extraction histograms exist.
 * Keep the full MIDI pitch range 0..127 initially. With 15 shared duration
-  buckets plus rest and three specials, the vocabulary is ~147 symbols — small
-  enough for femtoGPT's embedding table.
+  buckets plus rest and three specials, the vocabulary is exactly 147 symbols —
+  small enough for femtoGPT's embedding table.
+* Emit **one stream per non-empty track**, not one merged stream per song.
+  Tracks with no notes are dropped. This keeps polyphony within a track
+  well-defined; merging across instruments remains an open question.
 
 ## Proposed alphabet
 
@@ -41,10 +44,11 @@ construction in [init.md](init.md):
 | Silence duration | `D2` | Uses the same duration bucket table as notes, pending evaluation. |
 | Special | `<BOS>`, `<EOS>`, `<PAD>` | Boundary and fixed-context padding; IDs reserved. |
 
-A canonical stream therefore looks like `N60 D3 R D1 N64 D2 ...`. The mapping
-from symbols to IDs is written to a small config file (JSON/TOML) that travels
-with every checkpoint. Version the config: a checkpoint is invalid if the
-vocabulary version differs.
+A canonical stream therefore looks like
+`<BOS> N60 D3 R D1 N64 D2 <EOS>`. The ID order is currently defined in
+`src/tokens.rs` (specials, rest, notes 0..127, duration buckets 0..14). A
+serialized, versioned config must accompany checkpoints before training starts;
+a checkpoint will be invalid if the vocabulary version differs.
 
 ## Serialization rules
 
@@ -53,8 +57,8 @@ vocabulary version differs.
 * Represent gaps between onsets as `(silence, duration)` events.
 * Clamp or merge durations outside the bucket table; define and document the
   rounding rule. Never emit a symbol outside the vocabulary.
-* Insert `<BOS>` at the start of each song and `<EOS>` at the end. Sequences
-  longer than the model context are split for training (see
+* Insert `<BOS>` at the start of each track stream and `<EOS>` at the end.
+  Sequences longer than the model context are split for training (see
   [training.md](training.md)); that splitting is a harness concern, not a
   tokenization concern.
 
@@ -76,9 +80,16 @@ Invariants to test:
 * Decoding a generated stream never yields an unknown symbol or an unterminated
   `(note|silence, duration)` pair.
 
+## Current implementation
+
+`src/tokens.rs` provides `encode_stream(&[Note])` and `decode_stream(&str)`, the
+147-symbol `vocabulary()`, and `quantize_duration()`. `cargo run --release --
+validate` decodes every emitted stream; all 5,039 dev streams passed. Decoded
+timing is approximate because durations were quantized, so exact note-for-note
+round trips are not expected — grammatical validity is.
+
 ## Open questions
 
 * Is velocity worth a small set of dynamic symbols, or does it stay discarded?
 * Do we need separate drum/note symbols, or is one unified pitch range enough?
-* Is a single stream per song, per track, or per instrument? This interacts
-  with polyphony and with how [data-prep.md](data-prep.md) extracts tracks.
+* Should tracks be merged into one song-level stream for generation?
