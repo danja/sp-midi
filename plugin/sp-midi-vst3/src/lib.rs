@@ -16,9 +16,11 @@ use nice_plug_egui::{
     RepaintNotifier,
 };
 use rand::rngs::StdRng;
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 use sp_midi::runtime::{model_from_bytes, MusicEvent, MusicEventKind, StreamingDecoder};
-use sp_midi::tokens::{BOS_ID, DURATION_ID_START, DURATION_TICKS, NOTE_ID_START};
+use sp_midi::tokens::{
+    BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, PAD_ID, REST_ID, VOCAB_SIZE,
+};
 use std::cell::UnsafeCell;
 use std::cell::{Cell, RefCell};
 use std::mem::MaybeUninit;
@@ -58,7 +60,7 @@ fn channel_matches(event: Channel, selected: u8) -> bool {
     event.number().is_none_or(|number| number == selected)
 }
 
-const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(380.0, 780.0);
+const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(380.0, 860.0);
 const INITIAL_ZOOM_FACTOR: f32 = 1.0;
 const RESIZE_HINT: ResizeHint = ResizeHint::resizable().with_min_logical_size(MIN_WINDOW_SIZE);
 
@@ -273,6 +275,12 @@ struct PluginParams {
     tempo: FloatParam,
     #[id = "temperature"]
     temperature: FloatParam,
+    #[id = "top_k"]
+    top_k: IntParam,
+    #[id = "top_p"]
+    top_p: FloatParam,
+    #[id = "repetition_penalty"]
+    repetition_penalty: FloatParam,
     #[id = "midi_trigger"]
     midi_trigger: BoolParam,
     #[id = "midi_thru"]
@@ -315,10 +323,26 @@ impl Default for PluginParams {
             .with_value_to_string(formatters::v2s_f32_rounded(0)),
             temperature: FloatParam::new(
                 "Temperature",
-                0.95,
-                FloatRange::Linear { min: 0.0, max: 1.0 },
+                0.9,
+                FloatRange::Linear { min: 0.1, max: 1.5 },
             )
-            .with_unit(" CDF")
+            .with_unit(" T")
+            .with_value_to_string(formatters::v2s_f32_rounded(2)),
+            top_k: IntParam::new(
+                "Top K",
+                40,
+                IntRange::Linear {
+                    min: 0,
+                    max: VOCAB_SIZE as i32,
+                },
+            ),
+            top_p: FloatParam::new("Top P", 0.92, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_value_to_string(formatters::v2s_f32_rounded(2)),
+            repetition_penalty: FloatParam::new(
+                "Repetition Penalty",
+                1.08,
+                FloatRange::Linear { min: 1.0, max: 1.5 },
+            )
             .with_value_to_string(formatters::v2s_f32_rounded(2)),
             midi_trigger: BoolParam::new("MIDI Trigger", true),
             midi_thru: BoolParam::new("MIDI Thru", false),
@@ -505,6 +529,108 @@ impl DensityProcessor {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SamplingOptions {
+    /// Proper softmax temperature, applied after repetition penalty.
+    temperature: f32,
+    /// Zero disables top-k filtering.
+    top_k: usize,
+    /// One disables nucleus filtering.
+    top_p: f32,
+    /// One disables repetition penalty.
+    repetition_penalty: f32,
+}
+
+/// The token grammar is strict: `N*`/`R` must be followed by `D*`, and `D*` by
+/// another note/rest or a stream boundary. Masking at sampling time avoids
+/// wasting tokens on pairs the decoder would have to repair.
+fn token_allowed(last: usize, token: usize) -> bool {
+    if token == PAD_ID || token >= VOCAB_SIZE {
+        return false;
+    }
+    let expects_duration = last == REST_ID || (NOTE_ID_START..DURATION_ID_START).contains(&last);
+    if expects_duration {
+        (DURATION_ID_START..VOCAB_SIZE).contains(&token)
+    } else {
+        token == BOS_ID
+            || token == EOS_ID
+            || token == REST_ID
+            || (NOTE_ID_START..DURATION_ID_START).contains(&token)
+    }
+}
+
+/// Grammar-aware top-k/top-p sampler over raw model logits.
+fn sample_next_token<R: Rng>(
+    rng: &mut R,
+    logits: &[f32],
+    last_token: usize,
+    counts: &[u32; VOCAB_SIZE],
+    options: SamplingOptions,
+) -> usize {
+    let mut candidates: Vec<(usize, f32)> = (0..VOCAB_SIZE)
+        .filter(|id| token_allowed(last_token, *id))
+        .map(|id| {
+            let mut logit = logits.get(id).copied().unwrap_or(f32::NEG_INFINITY);
+            if !logit.is_finite() {
+                logit = f32::NEG_INFINITY;
+            } else if options.repetition_penalty > 1.0 && counts[id] > 0 {
+                logit = if logit >= 0.0 {
+                    logit / options.repetition_penalty
+                } else {
+                    logit * options.repetition_penalty
+                };
+            }
+            (id, logit / options.temperature.max(0.05))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return if token_allowed(last_token, EOS_ID) {
+            EOS_ID
+        } else {
+            DURATION_ID_START
+        };
+    }
+    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if options.top_k > 0 && candidates.len() > options.top_k {
+        candidates.truncate(options.top_k);
+    }
+
+    let max = candidates[0].1;
+    if !max.is_finite() {
+        return candidates[0].0;
+    }
+    let fallback = candidates[0].0;
+    let mut weights: Vec<f32> = candidates
+        .iter()
+        .map(|(_, logit)| (*logit - max).exp())
+        .collect();
+    let total: f32 = weights.iter().sum();
+    if options.top_p < 1.0 {
+        let limit = total * options.top_p.clamp(0.0, 1.0);
+        let mut cumulative = 0.0;
+        let mut keep = 1;
+        for (index, weight) in weights.iter().enumerate() {
+            cumulative += *weight;
+            if cumulative >= limit {
+                keep = index + 1;
+                break;
+            }
+        }
+        candidates.truncate(keep);
+        weights.truncate(keep);
+    }
+
+    let sum: f32 = weights.iter().sum();
+    let mut dice = rng.gen_range(0.0..sum.max(f32::MIN_POSITIVE));
+    for ((id, _), weight) in candidates.into_iter().zip(weights) {
+        dice -= weight;
+        if dice <= 0.0 {
+            return id;
+        }
+    }
+    fallback
 }
 
 /// Decoder and prompt for one stacked voice. All voices share a single global
@@ -699,7 +825,12 @@ fn generation_worker(
             continue;
         }
 
-        let temperature = params.temperature.value().clamp(0.0, 1.0);
+        let sampling = SamplingOptions {
+            temperature: params.temperature.value().clamp(0.1, 1.5),
+            top_k: params.top_k.value().max(0) as usize,
+            top_p: params.top_p.value().clamp(0.0, 1.0),
+            repetition_penalty: params.repetition_penalty.value().clamp(1.0, 1.5),
+        };
         let bpm = params.tempo.value();
         let lookahead_s = params.lookahead.value();
         let chunk_size = params.chunk_size.value().clamp(16, 128) as usize;
@@ -718,11 +849,23 @@ fn generation_worker(
             let start_tick = stream.global_tick();
             let raw: RefCell<Vec<MusicEvent>> = RefCell::new(Vec::new());
             let saw_eos = Cell::new(false);
+            let mut counts = [0u32; VOCAB_SIZE];
+            for &token in &stream.prompt {
+                if token < VOCAB_SIZE {
+                    counts[token] = counts[token].saturating_add(1);
+                }
+            }
+            let mut last_token = stream.prompt.last().copied().unwrap_or(BOS_ID);
 
-            // `infer` replays the prompt through its callback; those tokens
-            // belong to the previous chunk and must not be decoded twice.
-            let generated =
-                match model.infer(&mut rng, &stream.prompt, chunk_size, temperature, |token| {
+            // `infer_with_sampler` replays the prompt through its callback;
+            // those tokens belong to the previous chunk and must not be
+            // decoded twice. The sampler sees the raw logits only for new
+            // tokens, so its repetition state starts from the prompt.
+            let generated = match model.infer_with_sampler(
+                &mut rng,
+                &stream.prompt,
+                chunk_size,
+                |token| {
                     if aborted.get()
                         || shared.stop.load(Ordering::SeqCst)
                         || shared.generation.load(Ordering::SeqCst) != base_generation
@@ -742,14 +885,30 @@ fn generation_worker(
                         }
                         raw.borrow_mut().push(event);
                     }
-                }) {
-                    Ok(tokens) => tokens,
-                    Err(error) => {
-                        eprintln!("sp-midi: generation failed: {error}");
+                },
+                |rng, logits| {
+                    if aborted.get()
+                        || shared.stop.load(Ordering::SeqCst)
+                        || shared.generation.load(Ordering::SeqCst) != base_generation
+                    {
                         aborted.set(true);
-                        break;
+                        return Ok(EOS_ID);
                     }
-                };
+                    let token = sample_next_token(rng, logits, last_token, &counts, sampling);
+                    last_token = token;
+                    if token < VOCAB_SIZE {
+                        counts[token] = counts[token].saturating_add(1);
+                    }
+                    Ok(token)
+                },
+            ) {
+                Ok(tokens) => tokens,
+                Err(error) => {
+                    eprintln!("sp-midi: generation failed: {error}");
+                    aborted.set(true);
+                    break;
+                }
+            };
             if aborted.get() {
                 break;
             }
@@ -1169,7 +1328,28 @@ impl NiceEguiApp for SpMidiEditor {
                     &setter,
                     &self.params.temperature,
                     "Temperature",
-                    "femtoGPT CDF cutoff",
+                    "softmax temperature; higher = more varied",
+                );
+                param_row(
+                    ui,
+                    &setter,
+                    &self.params.top_k,
+                    "Top K",
+                    "0 = off; keep the N most likely tokens",
+                );
+                param_row(
+                    ui,
+                    &setter,
+                    &self.params.top_p,
+                    "Top P",
+                    "1 = off; nucleus probability mass",
+                );
+                param_row(
+                    ui,
+                    &setter,
+                    &self.params.repetition_penalty,
+                    "Repetition Penalty",
+                    "1 = off; discourage recently used tokens",
                 );
                 param_row(
                     ui,
@@ -1725,6 +1905,53 @@ mod tests {
         assert_eq!(voice_channel_number(14, 1), 15);
         assert_eq!(voice_channel_number(14, 2), 0);
         assert_eq!(voice_channel_number(14, 3), 1);
+    }
+
+    #[test]
+    fn sampler_grammar_requires_note_duration_pairs() {
+        assert!(token_allowed(BOS_ID, NOTE_ID_START));
+        assert!(token_allowed(BOS_ID, REST_ID));
+        assert!(token_allowed(NOTE_ID_START, DURATION_ID_START));
+        assert!(token_allowed(REST_ID, DURATION_ID_START));
+        assert!(!token_allowed(NOTE_ID_START, NOTE_ID_START));
+        assert!(token_allowed(DURATION_ID_START, NOTE_ID_START));
+        assert!(!token_allowed(DURATION_ID_START, DURATION_ID_START));
+        assert!(!token_allowed(BOS_ID, PAD_ID));
+        assert!(!token_allowed(BOS_ID, VOCAB_SIZE));
+    }
+
+    #[test]
+    fn sampler_respects_top_k_and_repetition_penalty() {
+        let counts = [0u32; VOCAB_SIZE];
+        let options = SamplingOptions {
+            temperature: 1.0,
+            top_k: 1,
+            top_p: 1.0,
+            repetition_penalty: 1.0,
+        };
+        let mut logits = vec![f32::NEG_INFINITY; VOCAB_SIZE];
+        logits[NOTE_ID_START] = 5.0;
+        logits[NOTE_ID_START + 1] = 4.0;
+        let mut rng = StdRng::seed_from_u64(7);
+        for _ in 0..16 {
+            assert_eq!(
+                sample_next_token(&mut rng, &logits, BOS_ID, &counts, options),
+                NOTE_ID_START
+            );
+        }
+
+        let mut counts = [0u32; VOCAB_SIZE];
+        counts[NOTE_ID_START] = 20;
+        let options = SamplingOptions {
+            repetition_penalty: 1.5,
+            top_k: 0,
+            ..options
+        };
+        logits[NOTE_ID_START + 1] = 5.0;
+        assert_eq!(
+            sample_next_token(&mut rng, &logits, BOS_ID, &counts, options),
+            NOTE_ID_START + 1
+        );
     }
 
     #[test]

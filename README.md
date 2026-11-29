@@ -17,8 +17,11 @@ steps improved it to `2.76`, 10,000 files with 15,000 steps to `2.44`,
 75,000-step run to `1.63`. Output is grammatically valid and increasingly
 varied, but still short and repetitive rather than musical; much of the earlier
 "rest collapse" was caused by misusing femtoGPT's CDF-cutoff temperature
-parameter. The 50k model improves every fixed holdout, but its samples collapse
-more often, so the live plugin still embeds the 25k checkpoint. Generation runs
+parameter. The live plugin now samples from raw logits with a grammar mask,
+softmax temperature, top-k/top-p and repetition penalty; the CLI keeps the
+legacy CDF cutoff. The 50k model improves every fixed holdout, but its samples
+collapse more often, so the live plugin still embeds the 25k checkpoint.
+Generation runs
 at ~66 tokens/s with ~19 MB RSS on this CPU, comfortably faster than real-time
 playback.
 
@@ -109,10 +112,13 @@ default), `MIDI Thru` (off), and `Self Feedback` (on). `Input Channel` (default
 1) filters trigger/thru notes, and `Output Channel` (default 1) routes both
 generated and thru notes. `Voice Stack` (default 2, up to 4) runs independent
 lines on consecutive channels from `Output Channel`, wrapping at 16; only the
-first line is seeded by a host NoteOn. Engine controls include temperature,
-generated-note velocity, `Density` (default 0.5), chunk size, lookahead,
-incoming velocity gate, and seed. `Density = 0` passes tokens through unchanged;
-higher values split long notes and fill long gaps with short pentatonic notes.
+first line is seeded by a host NoteOn. Engine controls include softmax
+`Temperature` (default 0.9 T), `Top K` (40), `Top P` (0.92),
+`Repetition Penalty` (1.08), generated-note velocity, `Density` (default 0.5),
+chunk size, lookahead, incoming velocity gate, and seed. Sampling masks out tokens that
+would break the `(note|rest, duration)` grammar. `Density = 0` passes tokens
+through unchanged; higher values split long notes and fill long gaps with
+short pentatonic notes.
 A status strip shows clock/play state, voice count, stream, notes out, triggers,
 and last note. Raising `Voice Stack` multiplies inference work by the voice
 count.

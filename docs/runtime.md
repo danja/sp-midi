@@ -50,10 +50,17 @@ plugin/sp-midi-vst3/assets/model.bin`:
   incoming NoteOn. Changing the stack size releases notes from the previous
   layout and restarts all voices. Inference work scales linearly with the stack
   size (1× to 4×).
-* Engine controls: tempo (40–240 BPM, free-running only), temperature (0–1 CDF
-  cutoff), generated-note velocity (0–1), `Density` (0–1, default 0.5), chunk
-  size (16–128 tokens), lookahead (0.05–1 s), incoming velocity gate (0–127)
-  and RNG seed (0–9999). `Density = 0` is pass-through; higher values cap note
+* Engine controls: tempo (40–240 BPM, free-running only), softmax `Temperature`
+  (0.1–1.5 T, default 0.9), `Top K` (0–147, default 40; 0 = off), `Top P`
+  (0–1, default 0.92; 1 = off), `Repetition Penalty` (1–1.5, default 1.08),
+  generated-note velocity (0–1), `Density` (0–1, default 0.5), chunk size
+  (16–128 tokens), lookahead (0.05–1 s), incoming velocity gate (0–127)
+  and RNG seed (0–9999). The plugin calls a local femtoGPT
+  `infer_with_sampler` fork, so sampling sees raw logits: PAD and grammar-invalid
+  tokens are masked, repetition penalty is applied before temperature, then
+  the sorted candidates are filtered by top-k and nucleus mass. The CLI still
+  uses femtoGPT's legacy 0–1 CDF cutoff. `Density = 0` is pass-through;
+  higher values cap note
   durations to `round(96 - 72 × density)` ticks, fill gaps longer than
   `round(48 - 24 × density)` ticks, and choose filler pitches from minor
   pentatonic offsets `[0, 3, 5, 7, 10, 12]` clamped to MIDI 36–84. Filling and
@@ -82,20 +89,23 @@ it carries AdamW moments/velocity, which the runtime never uses.
 **Validation so far:** plugin tests cover the SPSC ring, velocity-to-duration
 mapping, one-based channel mapping and wildcard input, voice-stack channel
 wrapping, density pass-through/gap filling, BBT scheduling, transport
-start/loop/locate detection, and embedded checkpoint generation. The standalone
-binary ran with the dummy backend. An end-to-end JACK run piped
-`sp-midi_generator:midi_output` into `jack_midi_dump` with the new defaults and
-produced 58 correctly paired note-on/off messages on MIDI channels 1 and 2
-(status bytes `0x90`/`0x80` and `0x91`/`0x81`) in about six seconds — roughly
-double the note flow of the earlier single-voice run. That JACK run is
-standalone/free-running, so it validates scheduling and output, not DAW
-transport. The notes were still the usual low-pitch, repetitive 25k-model
-output: this validates routing and density, not musical quality. No DAW was
+start/loop/locate detection, sampler grammar masks, top-k/repetition behaviour,
+and embedded checkpoint generation. The standalone binary ran with the dummy
+backend. Earlier end-to-end JACK runs piped
+`sp-midi_generator:midi_output` into `jack_midi_dump` and produced 58 correctly
+paired note-on/off messages on MIDI channels 1 and 2 in about six seconds —
+roughly double the note flow of the earlier single-voice run. After wiring the
+new sampler, a fresh seven-second JACK run emitted 54 note-on and 53 note-off
+messages on channels 1/2 (status bytes `0x90`/`0x80` and `0x91`/`0x81`), with a
+noticeably wider pitch spread on channel 1 than the old fixed-CDF output. These
+JACK runs are standalone/free-running, so they validate scheduling and output,
+not DAW transport. Output is still repetitive enough that this validates
+routing, density and sampler plumbing rather than musical quality. No DAW was
 available for host-compatibility or real BBT-sync testing.
 
 **Checkpoint choice:** the 50k/75k-step run has a better held-out loss (`1.6332`
 vs `1.8040`) and improves every fixed holdout, but its samples are no more
-varied and collapse more often at the plugin's default temperature (see
+varied and collapse more often under fixed-seed sampling (see
 [generative.md](generative.md)). The plugin therefore keeps the 25k asset. The
 transport is checkpoint-independent; swap the asset with the
 `strip-checkpoint` command above if you prefer the lower-loss weights.
@@ -125,7 +135,7 @@ VST3 client (plugin in DAW)
 ```
 
 A separate, plain TCP/WebSocket control channel should carry non-MIDI commands
-(start/stop, checkpoint selection, temperature, seed, lookahead setting).
+(start/stop, checkpoint selection, sampler settings, seed, lookahead).
 RFC 6295 defines a MIDI payload format, not a general RPC channel.
 
 ## Protocol notes to verify
@@ -249,8 +259,8 @@ Musical quality remains the limiting factor either way.
    shared-server design.
 3. Add the control channel and a continuous generation loop with a bounded
    lookahead; measure end-to-end latency, dropped/late events, and CPU load.
-4. Only then consider musical-quality work (grammar-constrained sampling,
-   longer context) as a separate track.
+4. Port the plugin's grammar-masked sampler to the server design, then consider
+   longer context or different losses as a separate track.
 
 ## Open questions
 

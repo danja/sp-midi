@@ -33,8 +33,8 @@ compared.
    can later feed a plugin or audio thread rather than a file writer.
 4. Repair the raw token IDs into valid `(note|rest, duration)` pairs, decode to
    event arrays, map quantized ticks back to MIDI timing, and write the file.
-   A truly grammar-constrained sampler would make this repair unnecessary; see
-   below.
+   The CLI still needs this repair; the live plugin samples with a grammar mask
+   that makes most invalid pairs impossible.
 
 ## Quality checks
 
@@ -73,8 +73,8 @@ unit test.
 Raw femtoGPT sampling is **not grammar-aware**: an untrained 5-step model
 produced 20 tokens of which 8 had to be dropped before decoding. `repair_tokens`
 keeps only complete pairs, so output is always valid but musically degraded
-until the model learns the grammar. Constrained/logit-masked sampling remains
-future work and may require patching femtoGPT.
+until the model learns the grammar. The live plugin now patches femtoGPT with
+`infer_with_sampler` and masks invalid tokens; the CLI still uses `infer`.
 
 ## Evaluation of the `dev-1500` samples
 
@@ -150,8 +150,9 @@ the rest collapse:
 
 These are still short, repetitive fragments rather than music, but the low-
 temperature pathology was largely a parameter-interpretation mistake. Proper
-top-k/top-p or grammar-constrained sampling would still require access to
-femtoGPT's logits.
+top-k/top-p or grammar-constrained sampling requires access to raw logits;
+that is now available through the local `infer_with_sampler` fork used by the
+plugin.
 
 The 10k-file model (`dev10-15000`, best checkpoint) kept the higher-temperature
 note density while improving variety:
@@ -208,7 +209,8 @@ The plugin now also offers `Density` and `Voice Stack` as post-processing /
 layering controls, which make the output perceptibly fuller without changing the
 model; they do not create new pitches or fix repetition. Grammar-constrained
 sampling or a different loss remains the real fix for collapse, not simply more
-data.
+data. The plugin now uses grammar-masked top-k/top-p sampling with a modest
+repetition penalty; the CLI's legacy CDF-cutoff results below remain unchanged.
 
 ## Size and real-time performance
 
@@ -232,18 +234,19 @@ tokens/s and 102 MB RSS, so the small model is the only viable CPU option here.
 
 Conclusion: **generation is fast enough for real-time use** on this hardware,
 with roughly 2–7× headroom depending on note density. `GPT::infer` has a
-per-token callback, so a future plugin could stream tokens into the decoder
-while generating on a background thread; the current CLI collects the whole
-sequence before writing `.tok`/`.mid`. Remaining obstacles to a live instrument
-are musical quality and grammar-aware sampling, not throughput; engine
-optimisation options are catalogued in [runtime.md](runtime.md).
+per-token callback, which the live plugin uses to stream tokens into the decoder
+on a background thread; the CLI still collects the whole sequence before
+writing `.tok`/`.mid`. Throughput is no longer the obstacle to a live
+instrument: remaining work is musical quality and the new sampler's musical
+effect; engine optimisation options are catalogued in [runtime.md](runtime.md).
 
 ## Open questions
 
 * Whether multiple tracks/instruments are written to the output file.
 * Stop conditions: `<EOS>`, token count, or both.
-* Whether to expose top-k/top-p sampling; femtoGPT offers only the CDF-cutoff
-  temperature described above, and logits are not publicly accessible.
-* Grammar-constrained sampling to avoid the repair pass.
+* Whether to bring the plugin's top-k/top-p and grammar-masked sampler to the
+  CLI; upstream femtoGPT only offers the CDF cutoff described above.
+* Whether the plugin's repetition penalty and nucleus settings improve
+  musicality enough to justify replacing the 25k checkpoint.
 * Real-time delivery via an RTP-MIDI server and VST3 client — see the
   investigation note in [runtime.md](runtime.md).
