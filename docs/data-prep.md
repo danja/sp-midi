@@ -94,6 +94,17 @@ prepared: 25,349 streams, 17,786,649 notes, 256 strict parse failures, and
 839,936 clamped durations. Its 90/10 split produced 22,810 training and 2,539
 validation streams (`data/dev5/split.txt`); all streams passed `validate`.
 
+A 10,000-file subset (`data/dev10-manifest.txt`) produced 50,783 streams,
+36,038,635 notes, 506 strict parse failures, and 1,696,374 clamped durations.
+Its split produced 45,760 training and 5,023 validation streams
+(`data/dev10/split.txt`); all streams passed `validate`.
+
+A 25,000-file subset (`data/dev25-manifest.txt`) produced 127,736 streams,
+91,118,802 notes, 1,220 strict parse failures, and 4,290,780 clamped durations.
+Its split produced 115,094 training and 12,642 validation streams
+(`data/dev25/split.txt`); all streams passed `validate`. Token files occupy
+about 1.1 GB.
+
 ## Open questions
 
 * How to treat drums (channel 10), multiple tracks, and controller/meta events.

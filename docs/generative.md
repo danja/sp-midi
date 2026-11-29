@@ -153,6 +153,35 @@ temperature pathology was largely a parameter-interpretation mistake. Proper
 top-k/top-p or grammar-constrained sampling would still require access to
 femtoGPT's logits.
 
+The 10k-file model (`dev10-15000`, best checkpoint) kept the higher-temperature
+note density while improving variety:
+
+| Temperature | Notes | Rests | Distinct pitches | Distinct durations | Longest exact repeat |
+| --- | --- | --- | --- | --- | --- |
+| 0.8 | 36 | 14 | 17 | 5 | 2 |
+| 0.95 | 36 | 14 | 24 | 10 | 1 |
+| 1.0 | 47 | 3 | 23 | 6 | 1 |
+
+The temperature-1.0 sample is 47 notes over 23 pitches with no repeated pair,
+which was the most varied output at the 10k stage, though still a short
+fragment.
+
+The 25k-file model (`dev25-37000`, best checkpoint) kept that diversity at high
+temperature but introduced a new failure mode at `0.8`:
+
+| Temperature | Notes | Rests | Distinct pitches | Distinct durations | Longest exact repeat |
+| --- | --- | --- | --- | --- | --- |
+| 0.8 | 50 | 0 | 11 | 2 | 16 |
+| 0.95 | 39 | 11 | 19 | 8 | 1 |
+| 1.0 | 42 | 8 | 23 | 9 | 1 |
+
+At `0.8` the model collapsed into a long run of one pitch (`N59` appeared 24
+times) with no rests and only two durations. With a lower held-out loss comes a
+sharper distribution, so the CDF cutoff at `0.8` now traps sampling in the top
+token(s). At `0.95`/`1.0` the output remains varied (23 pitches, nine durations,
+no repeated pair), reinforcing that upstream temperature interpretation matters
+as much as model quality. All samples still decode to valid MIDI.
+
 ## Open questions
 
 * Whether multiple tracks/instruments are written to the output file.

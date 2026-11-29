@@ -34,6 +34,7 @@ VALIDATION_DIR="${VALIDATION_DIR:-}"  # e.g. data/dev/val-tokens
 EVAL_STEPS="${EVAL_STEPS:-200}"
 EVAL_BATCH_SIZE="${EVAL_BATCH_SIZE:-1}"
 SELECT_BEST="${SELECT_BEST:-1}"       # only used when VALIDATION_DIR is set
+SKIP_TRAIN="${SKIP_TRAIN:-0}"         # set to 1 to evaluate/generate from existing checkpoints
 
 mkdir -p "$RUN_DIR"
 cargo build --release
@@ -92,8 +93,12 @@ if [[ -n "${MAX_STREAMS:-}" ]]; then
   train_args+=(--max-streams "$MAX_STREAMS")
 fi
 
-echo "Starting $RUN_NAME: steps=$STEPS batch=$BATCH_SIZE checkpoint=$RUN_DIR/model.bin"
-"$BIN" train "${train_args[@]}" 2>&1 | tee "$RUN_DIR/train.log"
+if [[ "$SKIP_TRAIN" == "1" ]]; then
+  echo "Skipping training; evaluating existing checkpoints in $RUN_DIR"
+else
+  echo "Starting $RUN_NAME: steps=$STEPS batch=$BATCH_SIZE checkpoint=$RUN_DIR/model.bin"
+  "$BIN" train "${train_args[@]}" 2>&1 | tee "$RUN_DIR/train.log"
+fi
 
 SAMPLE_CHECKPOINT="$RUN_DIR/model.bin"
 

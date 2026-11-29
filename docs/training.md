@@ -228,6 +228,77 @@ steps 491/991. It needs several thousand more steps to converge, so CPU
 scaling of model size is poor value here. More data with the small model, or a
 GPU/sharded-fork route, is the better use of time.
 
+## Scaling to 10k files: `dev10-15000`
+
+The 10,000-file subset has 45,760 training streams / ~83M tokens. A
+15,000-step run at ~9% coverage was split into three 5,000-step segments to fit
+the tool's per-command timeout: the first segment used `scripts/train-dev.sh`,
+the next two resumed directly with the same CLI arguments appending to
+`train.log`, and a final `SKIP_TRAIN=1` invocation evaluated every checkpoint
+and generated samples.
+
+```sh
+TOKENS_DIR=data/dev10/train-tokens VALIDATION_DIR=data/dev10/val-tokens \
+  RUN_NAME=dev10-15000 STEPS=5000 WARMUP=200 DECAY=15000 \
+  CHECKPOINT_EVERY=200 EVAL_STEPS=100 scripts/train-dev.sh
+# repeat with the same args for segments 2 and 3 (the script resumes)
+SKIP_TRAIN=1 TOKENS_DIR=data/dev10/train-tokens \
+  VALIDATION_DIR=data/dev10/val-tokens RUN_NAME=dev10-15000 \
+  CHECKPOINT_EVERY=200 EVAL_STEPS=100 scripts/train-dev.sh
+```
+
+Training loss: first `4.990088`, last `2.3205712`, minimum `1.7695951`, mean
+`2.8035` over 15,000 steps. Best checkpoint was step 13,991 with held-out mean
+`2.4379` (100 windows). Earlier checkpoints: `3.0783` (1,991), `3.0270`
+(3,991), `2.7664` (6,991), `2.5728` (8,991), `2.5211` (11,991).
+
+Cross-evaluation on fixed holdouts, using the same 100-window budget:
+
+| Model | On 1k holdout | On 5k holdout |
+| --- | --- | --- |
+| `dev5-7500` best | 2.9083 | 2.8978 |
+| `dev10-15000` best | **2.4730** | **2.3642** |
+
+Doubling data and steps again produced another clear gain. `SKIP_TRAIN=1` in
+the script skips the training command but still evaluates retained checkpoints,
+selects `best.bin`, generates samples, and validates outputs.
+
+## Scaling to 25k files: `dev25-37000`
+
+The 25,000-file subset has 115,094 training streams / ~208M tokens. A 37,000-step
+small-model run was split into seven 5,000-step segments plus a final 2,000-step
+segment, all launched in one background script (`/tmp/opencode/dev25-remaining.sh`)
+that appended to a single `train.log`; a final `SKIP_TRAIN=1` pass evaluated all
+checkpoints and generated samples.
+
+Training loss: first `4.9906487`, last `2.1577623`, minimum `0.8057307`, mean
+`2.1684` over 37,000 steps. Best-checkpoint results:
+
+| Checkpoint | Held-out mean loss |
+| --- | --- |
+| step 4,991 | 2.8873 |
+| step 9,991 | 2.1263 |
+| step 14,991 | 2.1239 |
+| step 19,991 | 1.9514 |
+| step 24,991 | 1.8447 |
+| step 29,991 | 1.8122 |
+| step 34,991 | **1.8040** |
+| final (step 37,000) | 1.8747 |
+
+Cross-evaluation on the older fixed holdouts (100 windows each):
+
+| Holdout | `dev25-37000` best loss |
+| --- | --- |
+| 10k validation | 1.6972 |
+| 5k validation | 1.9329 |
+| 1k validation | 1.8762 |
+
+Loss keeps dropping with more data and steps: the 25k best improved by ~0.63
+nats over the 10k best on their own holdouts (`1.8040` vs `2.4379`), a larger
+absolute gain than 5k→10k (~0.32). More data had not saturated at this scale.
+The final checkpoint was slightly worse than step 34,991, so best-checkpoint
+selection still matters.
+
 ## Open questions
 
 * How to feed more data than fits in a single `&[usize]`: shard the corpus and

@@ -12,9 +12,11 @@ extraction → token validation → deterministic train/validation split → fem
 training/checkpoints → token stream and MIDI generation → held-out evaluation.
 A 1,500-step run reduced loss from `4.99` to a ~`2.16` final training window;
 best-checkpoint held-out loss was `2.93`. Scaling to 5,000 files with 7,500
-steps improved held-out loss to `2.76`. Output is grammatically valid but still
-short and repetitive rather than musical; much of the earlier "rest collapse"
-was caused by misusing femtoGPT's CDF-cutoff temperature parameter.
+steps improved it to `2.76`, 10,000 files with 15,000 steps to `2.44`, and
+25,000 files with 37,000 steps to `1.80`. Output is grammatically valid and
+increasingly varied, but still short and repetitive rather than musical; much of
+the earlier "rest collapse" was caused by misusing femtoGPT's CDF-cutoff
+temperature parameter.
 
 ## Setup
 
@@ -63,9 +65,10 @@ TOKENS_DIR=data/dev/train-tokens \
 
 This retains numbered checkpoints, evaluates each on the holdout, and writes
 `best.bin` plus `best-checkpoint.txt`; samples are generated from that best
-checkpoint. `SELECT_BEST=0` skips selection. `sp-midi evaluate --checkpoint ...
---tokens-dir ...` can measure held-out loss for any checkpoint without changing
-it.
+checkpoint. `SELECT_BEST=0` skips selection and `SKIP_TRAIN=1` skips training,
+which is useful for evaluating a run that was completed in segments.
+`sp-midi evaluate --checkpoint ... --tokens-dir ...` can measure held-out loss
+for any checkpoint without changing it.
 
 The underlying commands are also usable directly:
 
