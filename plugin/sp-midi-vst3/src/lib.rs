@@ -194,6 +194,7 @@ struct Shared {
     /// Counts for the editor's status strip.
     triggers: AtomicU64,
     notes_out: AtomicU64,
+    host_notes: AtomicU64,
     /// Stream ID currently expected by the audio callback.
     active_stream: AtomicU32,
     /// Number of active stacked voices.
@@ -233,6 +234,7 @@ impl Shared {
             trigger_velocity: AtomicU8::new(0),
             triggers: AtomicU64::new(0),
             notes_out: AtomicU64::new(0),
+            host_notes: AtomicU64::new(0),
             active_stream: AtomicU32::new(0),
             voice_count: AtomicU8::new(1),
             playing: AtomicBool::new(false),
@@ -261,6 +263,7 @@ impl Shared {
         self.trigger_velocity.store(0, Ordering::SeqCst);
         self.triggers.store(0, Ordering::SeqCst);
         self.notes_out.store(0, Ordering::SeqCst);
+        self.host_notes.store(0, Ordering::SeqCst);
         self.active_stream.store(0, Ordering::SeqCst);
         self.voice_count.store(1, Ordering::SeqCst);
         self.playing.store(false, Ordering::SeqCst);
@@ -1444,6 +1447,7 @@ impl NiceEguiApp for SpMidiEditor {
                 let stream = self.shared.active_stream.load(Ordering::Relaxed);
                 let voices = self.shared.voice_count.load(Ordering::Relaxed);
                 let notes = self.shared.notes_out.load(Ordering::Relaxed);
+                let host_notes = self.shared.host_notes.load(Ordering::Relaxed);
                 let triggers = self.shared.triggers.load(Ordering::Relaxed);
                 let pitch = self.shared.trigger_pitch.load(Ordering::Relaxed);
                 let last = if pitch == NO_TRIGGER {
@@ -1479,7 +1483,7 @@ impl NiceEguiApp for SpMidiEditor {
                         );
                         ui.label(
                             RichText::new(format!(
-                                "{notes} notes out · {triggers} triggers · last {last}"
+                                "{notes} queued / {host_notes} sent · {triggers} triggers · last {last}"
                             ))
                             .size(10.0)
                             .color(MUTED),
@@ -1648,6 +1652,7 @@ impl Plugin for SpMidiVst3 {
         _aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        let samples = buffer.samples();
         let midi_trigger = self.params.midi_trigger.value();
         let midi_thru = self.params.midi_thru.value();
         let input_channel = channel_number(self.params.input_channel.value());
@@ -1768,15 +1773,18 @@ impl Plugin for SpMidiVst3 {
 
         // Offline renders are not realtime, so let the render wait for the
         // generator instead of outrunning it and dropping every late note.
-        if offline && sync_active {
+        // REAPER may hand us a very large buffer in one call, so wait for the
+        // *end* of that buffer, not just its first sample.
+        if offline && sync_active && samples > 0 {
             loop {
                 if self.shared.stop.load(Ordering::SeqCst) {
                     return ProcessStatus::KeepAlive;
                 }
-                let tick = playhead_tick(
-                    load_f64(&self.shared.pos_beats),
-                    load_f64(&self.shared.anchor_beats),
-                );
+                let anchor = load_f64(&self.shared.anchor_beats);
+                let end_beats = load_f64(&self.shared.pos_beats)
+                    + (samples as f64 / self.sample_rate as f64 / 60.0)
+                        * load_f64(&self.shared.tempo).max(1.0);
+                let tick = playhead_tick(end_beats, anchor);
                 if self.shared.generated_through.load(Ordering::SeqCst) >= tick as i64 {
                     break;
                 }
@@ -1841,7 +1849,6 @@ impl Plugin for SpMidiVst3 {
             return ProcessStatus::KeepAlive;
         }
 
-        let samples = buffer.samples();
         if samples == 0 {
             return ProcessStatus::Normal;
         }
@@ -1906,13 +1913,18 @@ impl Plugin for SpMidiVst3 {
                     velocity,
                     voice,
                 } => {
-                    let _ = context.try_send_event(NoteEvent::NoteOn {
-                        timing,
-                        voice_id: VoiceID::ID(voice),
-                        channel: event_channel,
-                        key: Key::Number(key),
-                        velocity,
-                    });
+                    if context
+                        .try_send_event(NoteEvent::NoteOn {
+                            timing,
+                            voice_id: VoiceID::ID(voice),
+                            channel: event_channel,
+                            key: Key::Number(key),
+                            velocity,
+                        })
+                        .is_ok()
+                    {
+                        self.shared.host_notes.fetch_add(1, Ordering::Relaxed);
+                    }
                     self.active_voices[voice_index][usize::from(key)] = Some(voice);
                 }
                 RingEventKind::NoteOff { key, voice } => {

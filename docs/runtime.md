@@ -46,9 +46,10 @@ plugin/sp-midi-vst3/assets/model.bin`:
   offline renders can run
   much faster than the generator (REAPER reported ~10× real time), `process()`
   blocks in offline mode until the worker has generated through the render
-  playhead, and the worker skips live lookahead pacing. This prevents every note
-  from being dropped as "late"; the cost is that offline rendering runs at
-  roughly generation speed rather than 10×.
+  playhead (including the end of a large single buffer), and the worker skips
+  live lookahead pacing. This prevents every note from being dropped as "late";
+  the cost is that offline rendering runs at roughly generation speed rather
+  than 10×, with a visible stall while the first buffer is prepared.
 * Routing switches: `MIDI Trigger` (on) uses an incoming NoteOn as the first
   `N<key> D<velocity-mapped-bucket>` prompt pair; `MIDI Thru` (off) monitors
   incoming notes to the output with separate voice IDs; `Self Feedback` (on)
@@ -84,7 +85,8 @@ plugin/sp-midi-vst3/assets/model.bin`:
   synced, in seconds when free-running. Note-on and note-off events carry
   distinct voice IDs and sample-accurate `timing` values.
 * The dark egui editor groups these as CLOCK, ROUTING and ENGINE panels, with
-  live clock/voice-count/stream/note/trigger counters in a status strip.
+  live clock/voice-count/stream/queued-vs-sent-note/trigger counters in a status
+  strip. The clock reads `render` when offline rendering is inferred.
 
 Build and test:
 
