@@ -106,7 +106,8 @@ checkpoint embedded. It generates notes on a background thread and emits them to
 the host's MIDI output with sample-accurate timing. `Transport Sync` is on by
 default: in VST3/CLAP hosts it follows DAW tempo, play state, and BBT position;
 standalone mode or a host without usable BBT falls back to the free-running
-`Tempo` parameter.
+`Tempo` parameter. Offline renders (e.g. REAPER track rendering) are treated as
+playing even when the host leaves the transport's playing flag unset.
 
 The dark egui editor groups controls into CLOCK, ROUTING, and ENGINE panels.
 Routing switches include `MIDI Trigger` (NoteOn seeds the next prompt, on by

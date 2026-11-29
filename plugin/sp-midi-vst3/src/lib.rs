@@ -60,6 +60,13 @@ fn channel_matches(event: Channel, selected: u8) -> bool {
     event.number().is_none_or(|number| number == selected)
 }
 
+/// Offline renders call `process()` back-to-back without setting the VST3/CLAP
+/// "playing" flag. Treat that mode as playing so transport-synced generation
+/// still runs while REAPER renders a track.
+fn generation_active(playing: bool, process_mode: ProcessMode) -> bool {
+    playing || process_mode == ProcessMode::Offline
+}
+
 const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(380.0, 860.0);
 const INITIAL_ZOOM_FACTOR: f32 = 1.0;
 const RESIZE_HINT: ResizeHint = ResizeHint::resizable().with_min_logical_size(MIN_WINDOW_SIZE);
@@ -1446,6 +1453,7 @@ pub struct SpMidiVst3 {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
     sample_rate: f32,
+    process_mode: ProcessMode,
     playhead: u64,
     active_stream: u32,
     /// Ring events for each stacked voice and MIDI key currently sounding.
@@ -1477,6 +1485,7 @@ impl Default for SpMidiVst3 {
             shared,
             worker: None,
             sample_rate: 48_000.0,
+            process_mode: ProcessMode::Realtime,
             playhead: 0,
             active_stream: 0,
             active_voices: [[None; 128]; MAX_VOICES],
@@ -1537,6 +1546,7 @@ impl Plugin for SpMidiVst3 {
         _context: &mut impl ActivateContext<Self>,
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate;
+        self.process_mode = buffer_config.process_mode;
         self.playhead = 0;
         self.active_stream = 0;
         self.active_voices = [[None; 128]; MAX_VOICES];
@@ -1640,7 +1650,7 @@ impl Plugin for SpMidiVst3 {
                 && transport.tempo.is_some()
                 && beats.is_some();
             (
-                transport.playing,
+                generation_active(transport.playing, self.process_mode),
                 transport.tempo,
                 beats,
                 transport.bar_start_pos_beats(),
@@ -1884,6 +1894,15 @@ mod tests {
         assert_eq!(duration_index_from_velocity(0), 1);
         assert_eq!(duration_index_from_velocity(64), 6);
         assert_eq!(duration_index_from_velocity(127), 11);
+    }
+
+    #[test]
+    fn offline_rendering_counts_as_playing() {
+        assert!(!generation_active(false, ProcessMode::Realtime));
+        assert!(generation_active(true, ProcessMode::Realtime));
+        assert!(generation_active(false, ProcessMode::Offline));
+        assert!(generation_active(true, ProcessMode::Offline));
+        assert!(!generation_active(false, ProcessMode::Buffered));
     }
 
     #[test]

@@ -36,6 +36,10 @@ plugin/sp-midi-vst3/assets/model.bin`:
   restarts the stream. Events earlier than the current BBT position are skipped
   rather than fired in a burst. Standalone mode, or a host without usable BBT
   data, falls back to the free-running `Tempo` parameter.
+* Offline renders (VST3/CLAP `ProcessMode::Offline`, e.g. REAPER "render track")
+  are treated as playing even when the host does not set the transport's playing
+  flag. BBT sync is still used when the host supplies tempo/position; otherwise
+  the render falls back to free-running tempo.
 * Routing switches: `MIDI Trigger` (on) uses an incoming NoteOn as the first
   `N<key> D<velocity-mapped-bucket>` prompt pair; `MIDI Thru` (off) monitors
   incoming notes to the output with separate voice IDs; `Self Feedback` (on)
