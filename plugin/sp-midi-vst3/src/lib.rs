@@ -67,6 +67,13 @@ fn generation_active(playing: bool, process_mode: ProcessMode) -> bool {
     playing || process_mode == ProcessMode::Offline
 }
 
+/// Relative generator tick corresponding to the host's BBT position.
+fn playhead_tick(pos_beats: f64, anchor_beats: f64) -> u64 {
+    ((pos_beats - anchor_beats) * TICKS_PER_QUARTER)
+        .max(0.0)
+        .round() as u64
+}
+
 const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(380.0, 860.0);
 const INITIAL_ZOOM_FACTOR: f32 = 1.0;
 const RESIZE_HINT: ResizeHint = ResizeHint::resizable().with_min_logical_size(MIN_WINDOW_SIZE);
@@ -195,6 +202,12 @@ struct Shared {
     /// false for free-running mode and for hosts without usable BBT info.
     playing: AtomicBool,
     sync_active: AtomicBool,
+    /// Offline renders are not realtime: process() may block while the worker
+    /// catches up, and the worker does not apply lookahead pacing.
+    offline: AtomicBool,
+    /// Relative tick through which the worker has generated events. `-1` means
+    /// no chunk has been published for the current session yet.
+    generated_through: AtomicI64,
     /// f64 values stored as bits so no atomics need to be allocated on the
     /// audio thread.
     tempo: AtomicU64,
@@ -224,6 +237,8 @@ impl Shared {
             voice_count: AtomicU8::new(1),
             playing: AtomicBool::new(false),
             sync_active: AtomicBool::new(false),
+            offline: AtomicBool::new(false),
+            generated_through: AtomicI64::new(-1),
             tempo: AtomicU64::new(0.0f64.to_bits()),
             pos_beats: AtomicU64::new(0.0f64.to_bits()),
             bar_start_beats: AtomicU64::new(0.0f64.to_bits()),
@@ -250,6 +265,8 @@ impl Shared {
         self.voice_count.store(1, Ordering::SeqCst);
         self.playing.store(false, Ordering::SeqCst);
         self.sync_active.store(false, Ordering::SeqCst);
+        self.offline.store(false, Ordering::SeqCst);
+        self.generated_through.store(-1, Ordering::SeqCst);
         self.tempo.store(120.0f64.to_bits(), Ordering::SeqCst);
         self.pos_beats.store(0.0f64.to_bits(), Ordering::SeqCst);
         self.bar_start_beats
@@ -705,6 +722,7 @@ fn restart_session(
         0.0
     };
     store_f64(&shared.anchor_beats, anchor);
+    shared.generated_through.store(-1, Ordering::SeqCst);
     shared.generation.fetch_add(1, Ordering::SeqCst);
 
     for (index, stream) in streams.iter_mut().enumerate() {
@@ -999,41 +1017,51 @@ fn generation_worker(
                 break;
             }
 
-            // Pace generation to playback: never queue notes further than the
-            // lookahead ahead of the audio thread.
-            loop {
-                if shared.stop.load(Ordering::SeqCst)
-                    || shared.generation.load(Ordering::SeqCst) != base_generation
-                    || (shared.sync_active.load(Ordering::SeqCst)
-                        && !shared.playing.load(Ordering::SeqCst))
-                {
-                    break;
-                }
-                if shared.sync_active.load(Ordering::SeqCst) {
-                    let anchor = load_f64(&shared.anchor_beats);
-                    let due_beats = anchor + event.tick as f64 / TICKS_PER_QUARTER;
-                    let tempo = load_f64(&shared.tempo).max(1.0);
-                    let lookahead_beats = f64::from(lookahead_s) * tempo / 60.0;
-                    if due_beats - load_f64(&shared.pos_beats) <= lookahead_beats {
+            // Offline renders call process() back-to-back, so pacing to the
+            // host clock here would let the render outrun generation. process()
+            // blocks instead until the worker has generated through the render
+            // playhead.
+            let offline = shared.offline.load(Ordering::SeqCst);
+            if !offline {
+                // Pace generation to playback: never queue notes further than
+                // the lookahead ahead of the audio thread.
+                loop {
+                    if shared.stop.load(Ordering::SeqCst)
+                        || shared.generation.load(Ordering::SeqCst) != base_generation
+                        || (shared.sync_active.load(Ordering::SeqCst)
+                            && !shared.playing.load(Ordering::SeqCst))
+                    {
                         break;
                     }
-                } else {
-                    let origin = shared.origin.load(Ordering::SeqCst);
-                    if origin >= 0 {
-                        let playhead = shared.playhead.load(Ordering::SeqCst);
-                        let due = (origin as u64).saturating_add(
-                            (event.tick as f64 * samples_per_tick(sample_rate, bpm)).round() as u64,
-                        );
-                        if due.saturating_sub(playhead)
-                            <= lookahead_samples(sample_rate, lookahead_s)
-                        {
+                    if shared.sync_active.load(Ordering::SeqCst) {
+                        let anchor = load_f64(&shared.anchor_beats);
+                        let due_beats = anchor + event.tick as f64 / TICKS_PER_QUARTER;
+                        let tempo = load_f64(&shared.tempo).max(1.0);
+                        let lookahead_beats = f64::from(lookahead_s) * tempo / 60.0;
+                        if due_beats - load_f64(&shared.pos_beats) <= lookahead_beats {
                             break;
                         }
+                    } else {
+                        let origin = shared.origin.load(Ordering::SeqCst);
+                        if origin >= 0 {
+                            let playhead = shared.playhead.load(Ordering::SeqCst);
+                            let due = (origin as u64).saturating_add(
+                                (event.tick as f64 * samples_per_tick(sample_rate, bpm)).round()
+                                    as u64,
+                            );
+                            if due.saturating_sub(playhead)
+                                <= lookahead_samples(sample_rate, lookahead_s)
+                            {
+                                break;
+                            }
+                        }
                     }
+                    thread::sleep(Duration::from_millis(2));
                 }
-                thread::sleep(Duration::from_millis(2));
             }
-            if shared.generation.load(Ordering::SeqCst) != base_generation {
+            if shared.stop.load(Ordering::SeqCst)
+                || shared.generation.load(Ordering::SeqCst) != base_generation
+            {
                 break;
             }
 
@@ -1057,6 +1085,17 @@ fn generation_worker(
                 thread::sleep(Duration::from_millis(2));
             }
         }
+
+        // Publish how far this chunk reached so an offline render can wait for
+        // the worker instead of letting the host outrun generated notes.
+        let generated_through = streams
+            .iter()
+            .map(|stream| stream.global_tick())
+            .max()
+            .unwrap_or(0);
+        shared
+            .generated_through
+            .fetch_max(generated_through as i64, Ordering::SeqCst);
 
         if editor_state.is_open() {
             repaint.request_repaint();
@@ -1547,6 +1586,9 @@ impl Plugin for SpMidiVst3 {
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate;
         self.process_mode = buffer_config.process_mode;
+        self.shared
+            .offline
+            .store(self.process_mode == ProcessMode::Offline, Ordering::SeqCst);
         self.playhead = 0;
         self.active_stream = 0;
         self.active_voices = [[None; 128]; MAX_VOICES];
@@ -1688,6 +1730,24 @@ impl Plugin for SpMidiVst3 {
         self.transport_was_sync = sync_active;
         self.transport_was_playing = playing;
         self.transport_last_beats = if sync_active && playing { beats } else { None };
+
+        // Offline renders are not realtime, so let the render wait for the
+        // generator instead of outrunning it and dropping every late note.
+        if self.process_mode == ProcessMode::Offline && sync_active {
+            loop {
+                if self.shared.stop.load(Ordering::SeqCst) {
+                    return ProcessStatus::KeepAlive;
+                }
+                let tick = playhead_tick(
+                    load_f64(&self.shared.pos_beats),
+                    load_f64(&self.shared.anchor_beats),
+                );
+                if self.shared.generated_through.load(Ordering::SeqCst) >= tick as i64 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
 
         while let Some(event) = context.next_event() {
             match event {
@@ -1903,6 +1963,9 @@ mod tests {
         assert!(generation_active(false, ProcessMode::Offline));
         assert!(generation_active(true, ProcessMode::Offline));
         assert!(!generation_active(false, ProcessMode::Buffered));
+        assert_eq!(playhead_tick(4.0, 0.0), 384);
+        assert_eq!(playhead_tick(6.0, 4.0), 192);
+        assert_eq!(playhead_tick(2.0, 4.0), 0);
     }
 
     #[test]

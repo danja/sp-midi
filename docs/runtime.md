@@ -39,7 +39,12 @@ plugin/sp-midi-vst3/assets/model.bin`:
 * Offline renders (VST3/CLAP `ProcessMode::Offline`, e.g. REAPER "render track")
   are treated as playing even when the host does not set the transport's playing
   flag. BBT sync is still used when the host supplies tempo/position; otherwise
-  the render falls back to free-running tempo.
+  the render falls back to free-running tempo. Because offline renders can run
+  much faster than the generator (REAPER reported ~10× real time), `process()`
+  blocks in offline mode until the worker has generated through the render
+  playhead, and the worker skips live lookahead pacing. This prevents every note
+  from being dropped as "late"; the cost is that offline rendering runs at
+  roughly generation speed rather than 10×.
 * Routing switches: `MIDI Trigger` (on) uses an incoming NoteOn as the first
   `N<key> D<velocity-mapped-bucket>` prompt pair; `MIDI Thru` (off) monitors
   incoming notes to the output with separate voice IDs; `Self Feedback` (on)
