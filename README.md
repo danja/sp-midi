@@ -85,6 +85,27 @@ cargo run --release -- generate --checkpoint data/dev/probe.bin \
 ```
 
 Training resumes when `--checkpoint` already exists and the config matches.
-Generation writes `sample.tok` and `sample.mid`.
+Generation writes `sample.tok` and `sample.mid`. `sp-midi strip-checkpoint
+--input data/dev/runs/dev25-37000/best.bin --output inference.bin` exports a
+weight-only checkpoint (858 KB vs 2.6 MB) for embedding in the plugin.
 
 Run `cargo test` for unit tests.
+
+## Live VST3 plugin
+
+`plugin/sp-midi-vst3` is a self-contained VST3/CLAP instrument with the 25k best
+checkpoint embedded. It generates notes on a background thread and emits them to
+the host's MIDI output with sample-accurate timing. Tempo and temperature are
+exposed as parameters; a host NoteOn retriggers generation.
+
+```sh
+scripts/build-plugin.sh                 # build .so + standalone
+INSTALL=1 scripts/build-plugin.sh       # also install to ~/.vst3
+plugin/sp-midi-vst3/target/release/sp-midi-vst3 --backend dummy
+```
+
+No extra installation was needed here: Rust 1.100.1 satisfies nice-plug's MSRV,
+JACK/ALSA libraries are present, and the local nice-plug checkout at
+`~/github/nice-plug` builds. A DAW is optional; JACK plus `jack_midi_dump` was
+used to verify note_on/note_off output. See [docs/runtime.md](docs/runtime.md)
+for the design and the RTP-MIDI server plan.

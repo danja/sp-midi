@@ -4,4 +4,5 @@
 * [Model](model.md)
 * [Training Harness](training.md)
 * [Generative Harness](generative.md)
+* [RTP-MIDI Runtime + VST3 Client (investigation)](runtime.md)
 

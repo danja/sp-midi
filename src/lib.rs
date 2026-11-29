@@ -5,5 +5,6 @@ pub mod generate;
 pub mod manifest;
 pub mod midi;
 pub mod model;
+pub mod runtime;
 pub mod tokens;
 pub mod train;

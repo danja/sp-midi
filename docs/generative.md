@@ -207,7 +207,8 @@ with roughly 2–7× headroom depending on note density. `GPT::infer` has a
 per-token callback, so a future plugin could stream tokens into the decoder
 while generating on a background thread; the current CLI collects the whole
 sequence before writing `.tok`/`.mid`. Remaining obstacles to a live instrument
-are musical quality and grammar-aware sampling, not throughput.
+are musical quality and grammar-aware sampling, not throughput; engine
+optimisation options are catalogued in [runtime.md](runtime.md).
 
 ## Open questions
 
@@ -216,3 +217,5 @@ are musical quality and grammar-aware sampling, not throughput.
 * Whether to expose top-k/top-p sampling; femtoGPT offers only the CDF-cutoff
   temperature described above, and logits are not publicly accessible.
 * Grammar-constrained sampling to avoid the repair pass.
+* Real-time delivery via an RTP-MIDI server and VST3 client — see the
+  investigation note in [runtime.md](runtime.md).

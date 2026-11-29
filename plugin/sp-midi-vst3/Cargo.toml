@@ -1,0 +1,23 @@
+[package]
+name = "sp-midi-vst3"
+version = "0.1.0"
+edition = "2021"
+description = "Self-contained MIDI-generating VST3/CLAP plugin with an embedded sp-midi checkpoint"
+license = "MIT"
+publish = false
+
+[lib]
+# `cdylib` is the VST3/CLAP module; `lib` lets the standalone binary and tests
+# reuse the plugin type.
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+rand = "0.8.5"
+sp-midi = { path = "../.." }
+# Local nice-plug checkout from https://codeberg.org/RustAudio/nice-plug.
+# Change this path if your checkout lives elsewhere.
+nice-plug = { path = "/home/danny/github/nice-plug/crates/nice-plug", default-features = false, features = [
+  "vst3",
+  "standalone",
+  "tracing-subscriber",
+] }

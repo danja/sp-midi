@@ -138,6 +138,13 @@ enum Command {
         #[arg(long, default_value = "data/dev/sample.tok")]
         output: PathBuf,
     },
+    /// Export a checkpoint as a small inference-only file for embedding.
+    StripCheckpoint {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -289,6 +296,14 @@ fn main() -> Result<()> {
                 output,
             };
             generate(&options)?;
+        }
+        Command::StripCheckpoint { input, output } => {
+            sp_midi::runtime::write_inference_checkpoint(&input, &output)?;
+            println!(
+                "Wrote inference checkpoint {} and config {}",
+                output.display(),
+                output.with_extension("json").display()
+            );
         }
     }
     Ok(())

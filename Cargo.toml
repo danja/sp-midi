@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Stochastic Parrot for MIDI: data preparation and tiny transformer harness"
 license = "MIT"
+exclude = ["plugin"]
 
 [dependencies]
 anyhow = "1"

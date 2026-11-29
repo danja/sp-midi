@@ -1,0 +1,223 @@
+# Generative runtime: self-contained VST3 and RTP-MIDI server
+
+**Status:** self-contained VST3/CLAP plugin implemented and smoke-tested on
+2026-11-29; the RTP-MIDI server/VST3 client described below remains a future
+investigation.
+
+## Motivation
+
+The generation benchmarks in [generative.md](generative.md) show the small
+model producing ~66 tokens/s at ~15 ms/token with ~19 MB RSS, i.e. 2–7× faster
+than playback. Throughput is no longer the blocker; the remaining gap between
+a checkpoint and a playable instrument is a real-time transport and a host
+integration. The first implementation takes the simpler path: a self-contained
+plugin with an embedded checkpoint, so there is no network or session setup.
+The server design below is kept for the multi-client/shared-control case.
+
+## Implemented: self-contained VST3/CLAP plugin
+
+`plugin/sp-midi-vst3` is a nice-plug plugin that embeds a stripped copy of the
+25k best checkpoint (`plugin/sp-midi-vst3/assets/model.bin`, 858 KB) with
+`include_bytes!` and generates MIDI notes continuously. This asset is checked
+in so the plugin builds even though `data/` is gitignored; regenerate it with
+`sp-midi strip-checkpoint --input <run>/best.bin --output
+plugin/sp-midi-vst3/assets/model.bin`:
+
+* `src/runtime.rs` in the main crate loads a `TrainingState` from bytes without
+  optimizer state and provides a streaming `(note|rest, duration)` decoder. No
+  femtoGPT patch is needed: `GPT::infer` already has a per-token callback.
+* The model is built and owned entirely on a background thread because
+  `CpuGraph` is not `Send`. Only a lock-free SPSC ring and atomics cross the
+  thread boundary, so `process()` does not allocate or block.
+* Chunks of 64 generated tokens are decoded, sorted by `(stream, tick)`, and
+  paced to stay within 0.35 s of the audio playhead. Note-on and note-off events
+  carry distinct voice IDs and sample-accurate `timing` values.
+* Host MIDI NoteOn increments a control counter; the worker restarts generation
+  from `<BOS>` and the audio side drops events from the previous stream.
+* Exposed parameters: tempo (40–240 BPM) and temperature (0–1, a CDF cutoff).
+  Output is on MIDI channel 0 with fixed velocity 0.8.
+
+Build and test:
+
+```sh
+scripts/build-plugin.sh                 # release .so and standalone binary
+INSTALL=1 scripts/build-plugin.sh       # also copy into ~/.vst3
+cargo test --release --manifest-path plugin/sp-midi-vst3/Cargo.toml
+plugin/sp-midi-vst3/target/release/sp-midi-vst3 --backend dummy
+```
+
+The release `.so` is **~3.3 MB** and the standalone binary **~5.1 MB**, including
+the 858 KB inference-only checkpoint. The original training checkpoint is 2.6 MB
+because it carries AdamW moments/velocity, which the runtime never uses.
+
+**Validation so far:** plugin tests cover the SPSC ring and embedding/loading;
+the standalone binary ran with the dummy backend; an end-to-end JACK run piped
+`sp-midi_generator:midi_output` into `jack_midi_dump` and produced correctly
+paired, sample-timed note-on/off messages. The notes were still the usual
+low-pitch, repetitive 25k-model output — this validates transport, not musical
+quality. No DAW was available for host-compatibility testing.
+
+**No installation was needed on this machine:** Rust 1.100.1 satisfies
+nice-plug's MSRV (1.88), JACK and ALSA libraries are present, and the local
+nice-plug checkout builds. A DAW is optional; `jack_midi_dump` was used for
+verification. The plugin's `Cargo.toml` points at
+`/home/danny/github/nice-plug/crates/nice-plug`; edit that path if the checkout
+moves.
+
+## Proposed future architecture: RTP-MIDI server + client
+
+```text
+sp-midi serve (Rust, background thread)
+  checkpoint + RNG  ──> GPT::infer(per-token callback)
+        token pairs ──> streaming decoder ──> scheduled note-on/off
+                                      │
+                                      └──> RTP-MIDI sender (UDP)
+                                                   │
+                                     network (LAN / localhost)
+                                                   │
+VST3 client (plugin in DAW)
+  network thread ──> timestamped event queue ──> process(): NoteEvent<timing>
+                                                   │
+                                                   └──> host's MIDI output / synth
+```
+
+A separate, plain TCP/WebSocket control channel should carry non-MIDI commands
+(start/stop, checkpoint selection, temperature, seed, lookahead setting).
+RFC 6295 defines a MIDI payload format, not a general RPC channel.
+
+## Protocol notes to verify
+
+* [RFC 6295](https://www.rfc-editor.org/info/rfc6295) ("RTP Payload Format for
+  MIDI") maps the 16 MIDI channels plus system messages onto an RTP stream. A
+  payload starts with a variable-length MIDI command section (delta-time +
+  command list), optionally followed by a recovery journal. UDP streams
+  default to journalling; TCP streams do not.
+* The RFC deliberately leaves session management to SDP/SIP/RTSP; the
+  `a=rtpmap:96 rtp-midi/<clock-rate>` line carries the clock rate, which is
+  *not* in each packet. Session setup is the main interoperability question.
+* In practice, Apple's MIDI Network Driver ("AppleMIDI") is the common
+  implementation: two consecutive UDP ports (control N, MIDI N+1), mDNS
+  advertisement as `_apple-midi._udp`, `IN`/`OK`/`NO`/`BY` invitation packets,
+  `CK` clock-sync exchanges (100 µs timestamp units, resync at least every
+  60 s), and `RS` journal feedback on the control port. Packets may carry
+  future timestamps that a receiver must defer. Wireshark has an AppleMIDI
+  dissector, which will help debugging.
+* Rust options: the `rtpmidi` crate (0.4.4, tokio-based; invitation, mDNS and
+  SysEx, **no recovery journal**) is a useful reference or prototype
+  dependency, but it is GPL-3.0-or-later, which conflicts with this project's
+  MIT license if distributed. Alternatives: implement the minimal sender
+  (RTP header + command section + AppleMIDI handshake) in-tree, or keep the
+  server non-distributed/local-only during evaluation and revisit licensing.
+
+## VST3 client notes to verify
+
+* **nice-plug 0.4.2 is checked out at `~/github/nice-plug`**
+  (<https://codeberg.org/RustAudio/nice-plug>). It is the community-recommended
+  successor to NIH-plug and the natural Rust path: VST3/CLAP export via
+  `nice_export_vst3!`, note events carry `timing`/`channel`/`note`/`velocity`/
+  `voice_id`, and `MIDI_OUTPUT` forwards notes into the host. Licensing is much
+  cleaner than old NIH-plug: the framework is ISC and its `vst3` 0.3.0 bindings
+  are MIT/Apache-2.0 (no GPLv3 `vst3-sys`). MSRV is 1.88, below the installed
+  Rust 1.100.1. The project still describes itself as experimental, so host
+  compatibility needs testing.
+* **JUCE 9.0.5 is also checked out at `~/github/JUCE`**, as the mature C++
+  alternative with broad host support and MIDI/audio callback classes that fit
+  the timestamped-event queue design. Its licensing (GPL vs commercial) still
+  needs a decision for the intended distribution.
+* Plugin audio callback constraints apply: no allocation, no blocking network
+  I/O in `process()`. A background thread must receive RTP packets, convert
+  timestamps to sample offsets relative to the host's current time, and hand
+  events to the audio thread through a lock-free ring buffer (or the framework's
+  event queue).
+
+## Latency and streaming constraints
+
+* ~15 ms/token and two tokens per note/rest event means one event takes ~30 ms
+  to generate. A 1–2 s scheduling lookahead should absorb jitter and network
+  reordering; RFC 6295 recommends 0–200 ms of media time per RTP packet.
+* Our events are `(note|rest, duration)` at 96 ticks/quarter. The sender must
+  emit a note-on and a scheduled note-off, handle overlapping notes/polyphony,
+  and decide a fixed velocity. `repair_tokens` is batch-oriented today; a
+  streaming pair-state decoder is needed so partial pairs at the tail are not
+  dropped while generating.
+* `GPT::infer` already exposes a per-token callback, so no femtoGPT change is
+  needed for streaming. The fixed 64-token context means long-term structure
+  beyond ~32 events will still be weak until model quality improves.
+
+## Model-engine performance options
+
+The current engine is already fast enough on this CPU (i7-3770, 8 cores, AVX
+but no AVX2/FMA), but there are several levers if lower latency or a smaller
+client is needed:
+
+| Technique | Expected gain | Cost / risk |
+| --- | --- | --- |
+| Build with `-C target-cpu=native`, `lto`, `codegen-units=1` | Maybe 10–30%, no code change | Must be benchmarked on an idle machine; see caveat below |
+| Parallelise matmul (rayon over rows, or BLAS) | Potentially 2–4× lower token latency | Requires patching/forking femtoGPT: `Tensor` matmul is a serial loop today, while training parallelises by cloning graphs |
+| KV cache / incremental attention | Removes per-token recompute of the full 64-token forward | Needs graph-level changes; modest at context 64, more valuable if context grows |
+| Smaller retrained model (e.g. embedding 32, 2 layers, context 32) | ~2–4× faster inference | Quality regression; requires another training run |
+| Quantization **at rest** (int8 or f16 weights, dequantize on load) | Inference-only checkpoint from 2.6 MB to well under 1 MB; faster load/network transfer | Easy in our own crate; **no compute speedup** because the engine stays f32 |
+| True int8/f16 compute | Large on newer hardware | Upstream fork required: `TensorElement` is only `f32`/`usize`, `GeneralTensor` only `Float`/`Usize`, and functions return `Tensor<f32>`. This CPU has no AVX2/FMA, so dequantisation overhead may erase the gain |
+| femtoGPT's OpenCL `gpu` feature | Large if a GPU is available | No OpenCL device was detected here |
+| Parallel generation of several streams (graph clones) | Higher throughput, same per-stream latency | Useful for a server with many clients, not for single-note latency |
+
+A `-C target-cpu=native` build compiles cleanly. Timing comparisons were
+inconclusive because the 50k training run was saturating all cores: the idle
+baseline was ~15 s per 1,000 tokens, while loaded runs ranged 31–45 s
+(baseline) and 26–48 s (native). Re-run A/B on a quiet machine before adopting
+any build flag.
+
+## Is a self-contained VST3 viable?
+
+**Size-wise, yes — comfortably.** Measured data points:
+
+* The minimal `nice-plug` VST3 example (`midi_inverter`) builds to a **1.3 MB**
+  release `cdylib` on this machine.
+* The current `sp-midi` CLI binary is **2.4 MB** including femtoGPT, `midly`,
+  the tokenizer, and the CLI framework; a plugin can reuse most of that code.
+* Model weights are 218,259 × 4 bytes ≈ **0.83 MB**. The 2.6 MB training
+  checkpoint includes AdamW moments/velocity; an inference-only checkpoint
+  (strip `OptimizerState`) would be ~0.85 MB and could be embedded with
+  `include_bytes!`.
+
+A self-contained plugin with embedded weights should therefore land around
+**2–4 MB**, far below typical commercial VST3 bundles (tens to hundreds of MB).
+Size is not the reason to prefer a server.
+
+The real viability questions are runtime ones: generating at ~15 ms/token on a
+background thread uses a sizable fraction of one core if run flat out, so the
+plugin should pace generation to the note rate and keep the audio callback
+lock-free; `(note, duration)` pairs need a streaming decoder; and every plugin
+instance would carry its own model and thread. A server wins on shared state,
+multi-client control, and central checkpoint switching; a self-contained plugin
+wins on simplicity (no RTP sessions, no network jitter) for a single instrument.
+Musical quality remains the limiting factor either way.
+
+## Staged investigation plan
+
+1. Write a standalone RTP-MIDI sender that emits a fixed generated sequence;
+   verify packet structure with Wireshark and playback with an existing
+   AppleMIDI receiver. Decide in-tree implementation vs `rtpmidi` dependency.
+2. Build a minimal VST3 receiver with the local nice-plug checkout (JUCE 9.0.5
+   as fallback) that logs or forwards incoming notes; test host compatibility
+   and sample-accurate timing in a DAW. The self-contained plugin above already
+   covers the local note-generation case, so this step only matters for the
+   shared-server design.
+3. Add the control channel and a continuous generation loop with a bounded
+   lookahead; measure end-to-end latency, dropped/late events, and CPU load.
+4. Only then consider musical-quality work (grammar-constrained sampling,
+   longer context) as a separate track.
+
+## Open questions
+
+* Is AppleMIDI session setup sufficient, or is SDP/SIP interoperability needed?
+* Which DAWs/hosts do we care about, and do they expose MIDI *output* from a
+  plugin while it is generating (some hosts only route note input)?
+* How should clock drift between server and DAW audio clock be corrected?
+* Do we need multiple clients and shared session state, or one local client?
+* Nice-plug (Rust, ISC) or JUCE (C++, GPL/commercial) for the VST3 client?
+* License-compatible RTP implementation, or keep the runtime local-only?
+* Is latency best attacked with compiler flags, a parallel matmul fork, or a
+  smaller retrained model? (Quantization alone does not speed up f32 compute.)
+* Does the runtime target stay on this AVX-only CPU, or move to newer hardware
+  where int8/f16 or OpenCL becomes attractive?
