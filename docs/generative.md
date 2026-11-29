@@ -182,6 +182,33 @@ token(s). At `0.95`/`1.0` the output remains varied (23 pitches, nine durations,
 no repeated pair), reinforcing that upstream temperature interpretation matters
 as much as model quality. All samples still decode to valid MIDI.
 
+## Size and real-time performance
+
+The small production model (all dev runs) has **218,259 parameters**: ~0.83 MB
+of f32 weights, a 2.6 MB checkpoint because AdamW's momentum/velocity tensors
+are serialized with it, and a 2.4 MB release binary. Generation peaks at
+**~19 MB RSS**; the model is tiny by modern standards.
+
+Measured on this 8-core CPU with the `dev25-37000` best checkpoint:
+
+| Requested tokens | Wall time | Tokens/s | Music at 120 BPM | Real-time factor |
+| --- | --- | --- | --- | --- |
+| 100 | 1.53 s | ~67 | 3.1 s | 2.0× |
+| 1,000 | 15.07 s | ~66 | 41.5 s | 2.8× |
+| 5,000 | 74.73 s | ~67 | 516.5 s | **6.9×** |
+
+Throughput is stable at ~15 ms/token; the longer sample shifts toward longer
+duration buckets, which is why its real-time factor is higher. An abandoned
+larger checkpoint (context 128, embedding 128, 6 layers) managed only ~7.6
+tokens/s and 102 MB RSS, so the small model is the only viable CPU option here.
+
+Conclusion: **generation is fast enough for real-time use** on this hardware,
+with roughly 2–7× headroom depending on note density. `GPT::infer` has a
+per-token callback, so a future plugin could stream tokens into the decoder
+while generating on a background thread; the current CLI collects the whole
+sequence before writing `.tok`/`.mid`. Remaining obstacles to a live instrument
+are musical quality and grammar-aware sampling, not throughput.
+
 ## Open questions
 
 * Whether multiple tracks/instruments are written to the output file.

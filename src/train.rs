@@ -15,11 +15,40 @@ use crate::model::{
     build_model, load_checkpoint, save_checkpoint, LrSchedule, MidiTokenizer, ModelConfig,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShardOptions {
+    pub index: usize,
+    pub count: usize,
+}
+
+impl Default for ShardOptions {
+    fn default() -> Self {
+        Self { index: 0, count: 1 }
+    }
+}
+
+impl ShardOptions {
+    pub fn validate(&self) -> Result<()> {
+        if self.count == 0 {
+            bail!("shard count must be positive");
+        }
+        if self.index >= self.count {
+            bail!(
+                "shard index {} is out of range for {} shards",
+                self.index,
+                self.count
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TrainOptions {
     pub steps: usize,
     pub batch_size: usize,
     pub max_streams: Option<usize>,
+    pub shard: ShardOptions,
     pub tokens_dir: PathBuf,
     pub checkpoint: PathBuf,
     pub sample_tokens: usize,
@@ -35,6 +64,7 @@ impl Default for TrainOptions {
             steps: 1_000,
             batch_size: 8,
             max_streams: None,
+            shard: ShardOptions::default(),
             tokens_dir: PathBuf::from("data/dev/tokens"),
             checkpoint: PathBuf::from("data/dev/model.bin"),
             sample_tokens: 64,
@@ -46,12 +76,18 @@ impl Default for TrainOptions {
     }
 }
 
-/// Flatten token streams into the single ID slice femtoGPT samples from.
+/// Flatten one shard of token streams into the ID slice femtoGPT samples from.
+///
+/// Streams are assigned to shards by their index in the sorted file list
+/// (`index % count`), so shards are disjoint, reproducible, and balanced by
+/// file count. The returned tuple is `(tokens, stream_count)`.
 pub fn load_dataset(
     dir: &Path,
     tokenizer: &MidiTokenizer,
     max_streams: Option<usize>,
-) -> Result<Vec<usize>> {
+    shard: &ShardOptions,
+) -> Result<(Vec<usize>, usize)> {
+    shard.validate()?;
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)
         .with_context(|| format!("reading token directory {}", dir.display()))?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -65,6 +101,12 @@ pub fn load_dataset(
     if let Some(max) = max_streams {
         paths.truncate(max);
     }
+    let paths: Vec<PathBuf> = paths
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| index % shard.count == shard.index)
+        .map(|(_, path)| path)
+        .collect();
 
     let mut dataset = Vec::new();
     for path in &paths {
@@ -72,7 +114,7 @@ pub fn load_dataset(
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         dataset.extend(tokenizer.tokenize(&stream));
     }
-    Ok(dataset)
+    Ok((dataset, paths.len()))
 }
 
 /// Train (or resume) a model and save checkpoints along the way.
@@ -104,11 +146,22 @@ pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
     println!("Model parameters: {}", model.num_params());
 
     let tokenizer = MidiTokenizer::new();
-    let dataset = load_dataset(&options.tokens_dir, &tokenizer, options.max_streams)?;
+    let (dataset, streams) = load_dataset(
+        &options.tokens_dir,
+        &tokenizer,
+        options.max_streams,
+        &options.shard,
+    )?;
     if dataset.is_empty() {
-        bail!("no token streams found for training");
+        bail!("no token streams found for training shard");
     }
-    println!("Training tokens: {}", dataset.len());
+    println!(
+        "Shard {}/{}: {} streams, {} tokens",
+        options.shard.index,
+        options.shard.count,
+        streams,
+        dataset.len()
+    );
 
     let sample_rng = RefCell::new(StdRng::seed_from_u64(config.seed ^ 0x5eed));
     let callback_count = Cell::new(0usize);
@@ -191,7 +244,12 @@ pub fn evaluate_loss(options: &EvaluateOptions) -> Result<()> {
     let _ = load_checkpoint(&mut model, &options.checkpoint)?;
 
     let tokenizer = MidiTokenizer::new();
-    let dataset = load_dataset(&options.tokens_dir, &tokenizer, None)?;
+    let (dataset, _) = load_dataset(
+        &options.tokens_dir,
+        &tokenizer,
+        None,
+        &ShardOptions::default(),
+    )?;
     if dataset.is_empty() {
         bail!("no token streams found in {}", options.tokens_dir.display());
     }
@@ -212,4 +270,54 @@ pub fn evaluate_loss(options: &EvaluateOptions) -> Result<()> {
         |_| Ok(()),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shards_partition_the_dataset() {
+        let base = std::env::temp_dir().join(format!("sp-midi-shards-{}", std::process::id()));
+        fs::remove_dir_all(&base).ok();
+        let tokens = base.join("tokens");
+        fs::create_dir_all(&tokens).unwrap();
+        for i in 0..10 {
+            fs::write(tokens.join(format!("f{i:02}.tok")), "<BOS> N60 D4 <EOS>").unwrap();
+        }
+
+        let tokenizer = MidiTokenizer::new();
+        let (full, full_streams) =
+            load_dataset(&tokens, &tokenizer, None, &ShardOptions::default()).unwrap();
+        assert_eq!(full_streams, 10);
+        assert_eq!(full.len(), 40);
+
+        let mut streams = 0;
+        let mut ids = 0;
+        for index in 0..3 {
+            let shard = ShardOptions { index, count: 3 };
+            let (data, count) = load_dataset(&tokens, &tokenizer, None, &shard).unwrap();
+            assert!(!data.is_empty());
+            streams += count;
+            ids += data.len();
+        }
+        assert_eq!(streams, full_streams);
+        assert_eq!(ids, full.len());
+
+        assert!(load_dataset(
+            &tokens,
+            &tokenizer,
+            None,
+            &ShardOptions { index: 3, count: 3 }
+        )
+        .is_err());
+        assert!(load_dataset(
+            &tokens,
+            &tokenizer,
+            None,
+            &ShardOptions { index: 0, count: 0 }
+        )
+        .is_err());
+        fs::remove_dir_all(&base).ok();
+    }
 }

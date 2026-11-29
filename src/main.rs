@@ -90,6 +90,10 @@ enum Command {
         batch_size: usize,
         #[arg(long)]
         max_streams: Option<usize>,
+        #[arg(long, default_value_t = 0)]
+        shard_index: usize,
+        #[arg(long, default_value_t = 1)]
+        shard_count: usize,
         #[arg(long, default_value_t = 64)]
         sample_tokens: usize,
         #[arg(long, default_value_t = 0.5)]
@@ -217,6 +221,8 @@ fn main() -> Result<()> {
             steps,
             batch_size,
             max_streams,
+            shard_index,
+            shard_count,
             sample_tokens,
             temperature,
             checkpoint_every,
@@ -252,6 +258,10 @@ fn main() -> Result<()> {
                 steps,
                 batch_size,
                 max_streams,
+                shard: sp_midi::train::ShardOptions {
+                    index: shard_index,
+                    count: shard_count,
+                },
                 tokens_dir,
                 checkpoint,
                 sample_tokens,

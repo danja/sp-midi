@@ -35,6 +35,8 @@ EVAL_STEPS="${EVAL_STEPS:-200}"
 EVAL_BATCH_SIZE="${EVAL_BATCH_SIZE:-1}"
 SELECT_BEST="${SELECT_BEST:-1}"       # only used when VALIDATION_DIR is set
 SKIP_TRAIN="${SKIP_TRAIN:-0}"         # set to 1 to evaluate/generate from existing checkpoints
+SHARD_COUNT="${SHARD_COUNT:-1}"       # partition sorted token files across shards
+SHARD_INDEX="${SHARD_INDEX:-0}"
 
 mkdir -p "$RUN_DIR"
 cargo build --release
@@ -91,6 +93,9 @@ train_args=(
 )
 if [[ -n "${MAX_STREAMS:-}" ]]; then
   train_args+=(--max-streams "$MAX_STREAMS")
+fi
+if [[ "$SHARD_COUNT" -gt 1 ]]; then
+  train_args+=(--shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT")
 fi
 
 if [[ "$SKIP_TRAIN" == "1" ]]; then

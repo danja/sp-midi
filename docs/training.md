@@ -299,6 +299,22 @@ absolute gain than 5k→10k (~0.32). More data had not saturated at this scale.
 The final checkpoint was slightly worse than step 34,991, so best-checkpoint
 selection still matters.
 
+## Sharded training
+
+A single `Vec<usize>` for the full corpus (~1.5B tokens) would need ~12 GB, so
+`train` now supports `--shard-index N --shard-count M`. Token streams are
+assigned by their position in the sorted file list (`index % M`), giving
+disjoint, reproducible, roughly balanced shards; each process only holds one
+shard's tokens. `scripts/train-dev.sh` exposes the same knobs as
+`SHARD_INDEX`/`SHARD_COUNT`.
+
+Because femtoGPT keeps `OptimizerState.step` inside the checkpoint, resuming
+from `model.bin` on the next shard continues both the AdamW moments and the
+global LR schedule. Checkpoint numbering uses the global optimizer step, so
+retained checkpoints from consecutive segments do not collide. The only thing
+lost is windows that would cross a shard boundary; with shards of tens of
+millions of tokens that fraction is negligible. No femtoGPT patch is needed.
+
 ## Open questions
 
 * How to feed more data than fits in a single `&[usize]`: shard the corpus and

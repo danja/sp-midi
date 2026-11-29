@@ -16,7 +16,8 @@ steps improved it to `2.76`, 10,000 files with 15,000 steps to `2.44`, and
 25,000 files with 37,000 steps to `1.80`. Output is grammatically valid and
 increasingly varied, but still short and repetitive rather than musical; much of
 the earlier "rest collapse" was caused by misusing femtoGPT's CDF-cutoff
-temperature parameter.
+temperature parameter. Generation runs at ~66 tokens/s with ~19 MB RSS on this
+CPU, comfortably faster than real-time playback.
 
 ## Setup
 
@@ -50,8 +51,11 @@ STEPS=200 BATCH_SIZE=4 RUN_NAME=quick scripts/train-dev.sh
 
 Everything is overridable by environment variable (`STEPS`, `BATCH_SIZE`,
 `SEED`, `CONTEXT`, `TEMPERATURES`, `MAX_STREAMS`, `VALIDATION_DIR`,
-`SELECT_BEST`, `EVAL_STEPS`, ...). `TEMPERATURES` defaults to `0.8 0.95 1.0`;
-femtoGPT treats temperature as a CDF cutoff, so values above 1 are rejected.
+`SELECT_BEST`, `EVAL_STEPS`, `SHARD_INDEX`, `SHARD_COUNT`, ...).
+`SHARD_COUNT`/`SHARD_INDEX` split the sorted token files across processes so
+larger-than-memory corpora can be trained in segments. `TEMPERATURES` defaults
+to `0.8 0.95 1.0`; femtoGPT treats temperature as a CDF cutoff, so values above
+1 are rejected.
 Outputs go to
 `data/dev/runs/<RUN_NAME>/`. For a held-out evaluation with best-checkpoint
 selection:

@@ -56,8 +56,8 @@ The wrapper should expose two narrow interfaces:
 
 1. **Training input** — consume an iterator of canonical token strings from
    [data-prep.md](data-prep.md), encode them with the fixed vocabulary from
-   [tokenizer.md](tokenizer.md), and produce the flat `Vec<usize>` (or shards)
-   that femtoGPT expects.
+   [tokenizer.md](tokenizer.md), and produce one flat `Vec<usize>` per shard,
+   which is what femtoGPT expects.
 2. **Generation output** — load a checkpoint, seed a prompt, call `infer`, and
    forward each emitted token to a decoder/stream consumer as it arrives.
 
@@ -68,8 +68,13 @@ wrapper can call the same library API.
 
 * femtoGPT takes the whole training dataset as one `&[usize]` slice and samples
   random windows from it; a full Lakh corpus will not fit in memory as `usize`
-  values. The dev subset is the intended training target until a sharding or
-  chunking strategy is designed.
+  values. `sp-midi` now shards by token file: `--shard-index`/`--shard-count`
+  select streams by their position in the sorted file list, so each process
+  only materialises `1/count` of the corpus. The optimizer step lives in the
+  checkpoint's `TrainingState`, so resuming on the next shard preserves the
+  global AdamW state and LR schedule without patching femtoGPT. Windows do not
+  cross shard boundaries; with shards of tens of millions of tokens the loss
+  of boundary windows is negligible.
 * Model shape (vocab size, embedding degree, context, heads, head size) is
   effectively frozen once weights are saved; upstream only supports reusing
   weights across different layer counts. Version the config and refuse to load
@@ -89,12 +94,12 @@ held-out evaluation can pick the best one and copy it to `best.bin`/`best.json`.
 
 Training uses `CpuGraph` with `batch_size: None`, as upstream recommends for
 CPU. Generation uses the same model type with `infer`. The wrapper does not
-patch femtoGPT.
+patch femtoGPT: long runs call `train_cpu` once per shard/segment, resuming
+from `model.bin` each time. `scripts/train-dev.sh` exposes this as
+`SHARD_INDEX`/`SHARD_COUNT`.
 
 ## Open questions
 
-* Does streaming training require a fork/patch of femtoGPT, or is repeated
-  training on shards sufficient?
 * CPU vs GPU for the dev runs (GPU requires OpenCL; CPU is simpler and matches
   the upstream default).
 * Whether to train from scratch or warm-start from any existing upstream model

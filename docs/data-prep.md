@@ -105,6 +105,13 @@ Its split produced 115,094 training and 12,642 validation streams
 (`data/dev25/split.txt`); all streams passed `validate`. Token files occupy
 about 1.1 GB.
 
+A 50,000-file subset (`data/dev50-manifest.txt`) produced 254,677 streams,
+182,535,790 notes, 2,431 strict parse failures, and 8,572,448 clamped durations.
+Its split produced 229,222 training and 25,455 validation streams
+(`data/dev50/split.txt`); all streams passed `validate`. Token files occupy
+about 2.2 GB. This subset is trained with five shards to keep per-process memory
+bounded (see [training.md](training.md)).
+
 ## Open questions
 
 * How to treat drums (channel 10), multiple tracks, and controller/meta events.
