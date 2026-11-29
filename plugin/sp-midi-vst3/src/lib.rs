@@ -60,11 +60,11 @@ fn channel_matches(event: Channel, selected: u8) -> bool {
     event.number().is_none_or(|number| number == selected)
 }
 
-/// Offline renders call `process()` back-to-back without setting the VST3/CLAP
-/// "playing" flag. Treat that mode as playing so transport-synced generation
-/// still runs while REAPER renders a track.
-fn generation_active(playing: bool, process_mode: ProcessMode) -> bool {
-    playing || process_mode == ProcessMode::Offline
+/// Offline renders often call `process()` back-to-back without setting the
+/// VST3/CLAP "playing" flag. Treat that as playing so transport-synced
+/// generation still runs while REAPER renders a track.
+fn generation_active(playing: bool, offline: bool) -> bool {
+    playing || offline
 }
 
 /// Relative generator tick corresponding to the host's BBT position.
@@ -1452,7 +1452,9 @@ impl NiceEguiApp for SpMidiEditor {
                     format!("N{pitch}")
                 };
                 let clock = if self.shared.sync_active.load(Ordering::Relaxed) {
-                    let state = if self.shared.playing.load(Ordering::Relaxed) {
+                    let state = if self.shared.offline.load(Ordering::Relaxed) {
+                        "render"
+                    } else if self.shared.playing.load(Ordering::Relaxed) {
                         "play"
                     } else {
                         "stop"
@@ -1505,6 +1507,11 @@ pub struct SpMidiVst3 {
     transport_was_playing: bool,
     transport_was_sync: bool,
     transport_last_beats: Option<f64>,
+    /// Some hosts (including REAPER offline render) advance the transport
+    /// position without setting `playing`. Detect that pattern as offline.
+    last_pos_samples: Option<i64>,
+    stopped_advance_count: u32,
+    offline_inferred: bool,
     editor_state: Arc<EguiEditorState>,
     repaint_notifier: RepaintNotifier,
     initial_editor: Option<SpMidiEditor>,
@@ -1535,6 +1542,9 @@ impl Default for SpMidiVst3 {
             transport_was_playing: false,
             transport_was_sync: false,
             transport_last_beats: None,
+            last_pos_samples: None,
+            stopped_advance_count: 0,
+            offline_inferred: false,
             editor_state: EguiEditorState::from_size(MIN_WINDOW_SIZE, INITIAL_ZOOM_FACTOR),
             repaint_notifier: RepaintNotifier::new(),
         }
@@ -1599,6 +1609,9 @@ impl Plugin for SpMidiVst3 {
         self.transport_was_playing = false;
         self.transport_was_sync = false;
         self.transport_last_beats = None;
+        self.last_pos_samples = None;
+        self.stopped_advance_count = 0;
+        self.offline_inferred = false;
         self.shared.reset();
         let shared = self.shared.clone();
         let params = self.params.clone();
@@ -1684,24 +1697,46 @@ impl Plugin for SpMidiVst3 {
 
         // Publish the transport once per buffer. Standalone mode is treated as
         // free-running so the embedded model still plays without a DAW.
-        let (playing, tempo, beats, bar_start, pos_samples, sync_active) = {
+        let (playing, tempo, beats, bar_start, pos_samples, sync_active, offline) = {
             let transport = context.transport();
             let beats = transport.pos_beats();
+            let pos_samples = transport.pos_samples();
             let sync_active = self.params.transport_sync.value()
                 && context.plugin_api() != PluginApi::Standalone
                 && transport.tempo.is_some()
                 && beats.is_some();
+
+            // nice-plug does not always expose the offline process mode through
+            // activate(), and REAPER renders with the playing flag unset while
+            // still advancing the transport. Detect several consecutive sample
+            // advances in that state and infer offline rendering.
+            let advancing_while_stopped = !transport.playing
+                && matches!(
+                    (self.last_pos_samples, pos_samples),
+                    (Some(previous), Some(current)) if current > previous
+                );
+            self.stopped_advance_count = if advancing_while_stopped {
+                self.stopped_advance_count.saturating_add(1)
+            } else {
+                0
+            };
+            self.offline_inferred = self.stopped_advance_count >= 3;
+            let offline = self.process_mode == ProcessMode::Offline || self.offline_inferred;
+
             (
-                generation_active(transport.playing, self.process_mode),
+                generation_active(transport.playing, offline),
                 transport.tempo,
                 beats,
                 transport.bar_start_pos_beats(),
-                transport.pos_samples(),
+                pos_samples,
                 sync_active,
+                offline,
             )
         };
+        self.last_pos_samples = pos_samples;
         self.shared.sync_active.store(sync_active, Ordering::SeqCst);
         self.shared.playing.store(playing, Ordering::SeqCst);
+        self.shared.offline.store(offline, Ordering::SeqCst);
         if let Some(tempo) = tempo {
             store_f64(&self.shared.tempo, tempo);
         }
@@ -1733,7 +1768,7 @@ impl Plugin for SpMidiVst3 {
 
         // Offline renders are not realtime, so let the render wait for the
         // generator instead of outrunning it and dropping every late note.
-        if self.process_mode == ProcessMode::Offline && sync_active {
+        if offline && sync_active {
             loop {
                 if self.shared.stop.load(Ordering::SeqCst) {
                     return ProcessStatus::KeepAlive;
@@ -1958,11 +1993,10 @@ mod tests {
 
     #[test]
     fn offline_rendering_counts_as_playing() {
-        assert!(!generation_active(false, ProcessMode::Realtime));
-        assert!(generation_active(true, ProcessMode::Realtime));
-        assert!(generation_active(false, ProcessMode::Offline));
-        assert!(generation_active(true, ProcessMode::Offline));
-        assert!(!generation_active(false, ProcessMode::Buffered));
+        assert!(!generation_active(false, false));
+        assert!(generation_active(true, false));
+        assert!(generation_active(false, true));
+        assert!(generation_active(true, true));
         assert_eq!(playhead_tick(4.0, 0.0), 384);
         assert_eq!(playhead_tick(6.0, 4.0), 192);
         assert_eq!(playhead_tick(2.0, 4.0), 0);

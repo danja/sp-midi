@@ -38,8 +38,12 @@ plugin/sp-midi-vst3/assets/model.bin`:
   data, falls back to the free-running `Tempo` parameter.
 * Offline renders (VST3/CLAP `ProcessMode::Offline`, e.g. REAPER "render track")
   are treated as playing even when the host does not set the transport's playing
-  flag. BBT sync is still used when the host supplies tempo/position; otherwise
-  the render falls back to free-running tempo. Because offline renders can run
+  flag. Because nice-plug does not always pass the offline mode through
+  `activate()`, the plugin also infers offline rendering when the transport
+  position advances for several buffers while the playing flag is unset; the
+  status strip then reads `render`. BBT sync is still used when the host supplies
+  tempo/position; otherwise the render falls back to free-running tempo. Because
+  offline renders can run
   much faster than the generator (REAPER reported ~10× real time), `process()`
   blocks in offline mode until the worker has generated through the render
   playhead, and the worker skips live lookahead pacing. This prevents every note
