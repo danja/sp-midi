@@ -182,6 +182,31 @@ token(s). At `0.95`/`1.0` the output remains varied (23 pitches, nine durations,
 no repeated pair), reinforcing that upstream temperature interpretation matters
 as much as model quality. All samples still decode to valid MIDI.
 
+## Samples from the `dev50-75000` checkpoint
+
+The 50k model has the lowest held-out loss so far (`1.6332`), but the three
+fixed-seed samples are not uniformly better musically:
+
+| Temperature | Notes | Rests | Distinct pitches | Distinct durations | Longest exact repeat |
+| --- | --- | --- | --- | --- | --- |
+| 0.8 | 49 | 1 | 5 | 1 | 33 |
+| 0.95 | 48 | 2 | 18 | 6 | 1 |
+| 1.0 | 48 | 2 | 20 | 5 | 3 |
+
+At `0.8` the model collapses into 33 identical `N85 D10` pairs. `0.95` avoids
+exact repeats and is comparable to the 25k sample, but its pitches stay in a
+narrower range (37–70 versus 30–82). `1.0` has 20 pitches but several repeated
+pairs. A three-seed probe at the plugin's default `0.95` was similarly mixed:
+distinct-pitch counts were 5/11/2 for the 50k model versus 16/22/5 for the 25k
+model, with the 50k model producing one 40-pitch run. In short, cross-entropy
+improved reliably, but sample diversity did not.
+
+For that reason the live plugin in [runtime.md](runtime.md) still embeds the
+25k checkpoint. To swap it, export the 50k weights with
+`sp-midi strip-checkpoint` and rebuild; the transport is checkpoint-independent.
+Grammar-constrained sampling or a different loss remains the real fix for
+collapse, not simply more data.
+
 ## Size and real-time performance
 
 The small production model (all dev runs) has **218,259 parameters**: ~0.83 MB

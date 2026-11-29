@@ -12,12 +12,15 @@ publish = false
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
+egui = { version = "0.37.0", features = ["default_fonts"] }
 rand = "0.8.5"
 sp-midi = { path = "../.." }
 # Local nice-plug checkout from https://codeberg.org/RustAudio/nice-plug.
-# Change this path if your checkout lives elsewhere.
+# Change these paths if your checkout lives elsewhere.
 nice-plug = { path = "/home/danny/github/nice-plug/crates/nice-plug", default-features = false, features = [
+  "editor",
   "vst3",
   "standalone",
   "tracing-subscriber",
 ] }
+nice-plug-egui = { path = "/home/danny/github/nice-plug/crates/nice-plug-egui" }

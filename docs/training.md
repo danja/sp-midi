@@ -315,10 +315,69 @@ retained checkpoints from consecutive segments do not collide. The only thing
 lost is windows that would cross a shard boundary; with shards of tens of
 millions of tokens that fraction is negligible. No femtoGPT patch is needed.
 
+## Scaling to 50k files: `dev50-75000`
+
+The 50,000-file subset has 229,222 training streams / ~417M tokens and 25,455
+validation streams / ~47.7M tokens. The run used five shards, each trained in
+three 5,000-step segments (15 segments total, 75,000 optimizer steps). Each
+segment resumed from the shared `model.bin`, so AdamW moments and the global
+`DECAY=75000` schedule carried across shards; checkpoints were retained every
+500 callbacks (~5,000 steps). A final `SKIP_TRAIN=1` pass evaluated all retained
+checkpoints plus the final weights, then generated samples.
+
+Training loss: first `4.990623`, last `1.285192`, minimum `0.70202076`, mean
+`1.9103` over 75,000 steps. Validation results (100 sampled windows each):
+
+| Checkpoint | Held-out mean loss |
+| --- | --- |
+| step 4,991 | 2.5739 |
+| step 9,991 | 2.1181 |
+| step 14,991 | 1.9559 |
+| step 19,991 | 1.8578 |
+| step 24,991 | 1.9535 |
+| step 29,991 | 1.8824 |
+| step 34,991 | 1.8078 |
+| step 39,991 | 1.7529 |
+| step 44,991 | 1.7965 |
+| step 49,991 | 1.7806 |
+| step 54,991 | 1.7960 |
+| step 59,991 | 1.7483 |
+| step 64,991 | 1.7334 |
+| step 69,991 | 1.7158 |
+| step 74,991 | 1.6879 |
+| final (step 75,000) | **1.6332** |
+
+The final checkpoint beat every retained intermediate checkpoint, so
+`best-checkpoint.txt` points at `model.bin` rather than a step file. Its
+100-window final evaluation was `first_loss=1.1561854 last_loss=1.9472065
+min_loss=0.2050173 mean_loss=1.6332`. Loss decreased steadily but noisily;
+step 24,991 briefly regressed before the longer-decay tail took over.
+
+Cross-evaluation on the fixed hashed holdouts (100 windows each, batch 1):
+
+| Holdout | `dev25-37000` best | `dev50-75000` best |
+| --- | --- | --- |
+| 50k validation | 1.9028 | **1.6332** |
+| 25k validation | 1.8040 | **1.7277** |
+| 10k validation | 1.6972 | **1.6603** |
+| 5k validation | 1.9329 | **1.5047** |
+| 1k validation | 1.8762 | **1.7658** |
+
+The older holdouts remain valid comparisons: the hashed split uses
+`SHA256(seed:filename)`, so the same streams are assigned to validation in every
+nested subset, and none of them appear in the 50k training shards. The 50k model
+improves on the 25k model on every shared holdout. The gains are smaller on the
+10k/25k holdouts (~0.04–0.08 nats) and larger on 5k (~0.43) and on the 50k
+holdout itself (~0.27). These are sampled estimates: femtoGPT's `train_cpu`
+picks windows with `rand::thread_rng`, so repeating a 100-window evaluation
+varies by a few hundredths. Raw logs are in `cross-eval.txt` in the run folder.
+
+See [generative.md](generative.md) for sample-quality caveats: lower loss did
+**not** translate into reliably better musical output, and the VST3 plugin
+continues to embed the 25k checkpoint.
+
 ## Open questions
 
-* How to feed more data than fits in a single `&[usize]`: shard the corpus and
-  train sequential windows, or extend femtoGPT to accept an iterator.
 * Batch size and whether CPU `train_cpu` or GPU `train` is practical on the
   available hardware (GPU needs OpenCL).
 * Context length, given the quadratic attention cost and the token rate of the

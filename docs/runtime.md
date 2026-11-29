@@ -29,13 +29,27 @@ plugin/sp-midi-vst3/assets/model.bin`:
 * The model is built and owned entirely on a background thread because
   `CpuGraph` is not `Send`. Only a lock-free SPSC ring and atomics cross the
   thread boundary, so `process()` does not allocate or block.
-* Chunks of 64 generated tokens are decoded, sorted by `(stream, tick)`, and
-  paced to stay within 0.35 s of the audio playhead. Note-on and note-off events
-  carry distinct voice IDs and sample-accurate `timing` values.
-* Host MIDI NoteOn increments a control counter; the worker restarts generation
-  from `<BOS>` and the audio side drops events from the previous stream.
-* Exposed parameters: tempo (40–240 BPM) and temperature (0–1, a CDF cutoff).
-  Output is on MIDI channel 0 with fixed velocity 0.8.
+* `Transport Sync` is on by default. In VST3/CLAP hosts the plugin follows the
+  DAW's tempo, play state and BBT position: streams are anchored to the current
+  bar start, generation pauses when the transport stops, and a start/loop/locate
+  restarts the stream. Events earlier than the current BBT position are skipped
+  rather than fired in a burst. Standalone mode, or a host without usable BBT
+  data, falls back to the free-running `Tempo` parameter.
+* Routing switches: `MIDI Trigger` (on) uses an incoming NoteOn as the first
+  `N<key> D<velocity-mapped-bucket>` prompt pair; `MIDI Thru` (off) monitors
+  incoming notes to the output with separate voice IDs; `Self Feedback` (on)
+  feeds each generated chunk back as the next prompt. `<EOS>` always restarts
+  from `<BOS>`.
+* Engine controls: tempo (40–240 BPM, free-running only), temperature (0–1 CDF
+  cutoff), generated-note velocity (0–1), chunk size (16–128 tokens), lookahead
+  (0.05–1 s), incoming velocity gate (0–127) and RNG seed (0–9999). Output is on
+  MIDI channel 0.
+* Chunks are decoded, sorted by `(stream, tick)`, and paced to stay within the
+  lookahead: in musical beats when synced, in seconds when free-running.
+  Note-on and note-off events carry distinct voice IDs and sample-accurate
+  `timing` values.
+* The dark egui editor groups these as CLOCK, ROUTING and ENGINE panels, with
+  live stream/clock/note/trigger counters in a status strip.
 
 Build and test:
 
@@ -46,23 +60,34 @@ cargo test --release --manifest-path plugin/sp-midi-vst3/Cargo.toml
 plugin/sp-midi-vst3/target/release/sp-midi-vst3 --backend dummy
 ```
 
-The release `.so` is **~3.3 MB** and the standalone binary **~5.1 MB**, including
-the 858 KB inference-only checkpoint. The original training checkpoint is 2.6 MB
-because it carries AdamW moments/velocity, which the runtime never uses.
+With the egui editor and `nice-plug-egui` dependencies, the release `.so` is now
+**~11 MB** and the standalone binary **~13 MB**, including the 858 KB
+inference-only checkpoint. The original training checkpoint is 2.6 MB because
+it carries AdamW moments/velocity, which the runtime never uses.
 
-**Validation so far:** plugin tests cover the SPSC ring and embedding/loading;
-the standalone binary ran with the dummy backend; an end-to-end JACK run piped
-`sp-midi_generator:midi_output` into `jack_midi_dump` and produced correctly
-paired, sample-timed note-on/off messages. The notes were still the usual
-low-pitch, repetitive 25k-model output — this validates transport, not musical
-quality. No DAW was available for host-compatibility testing.
+**Validation so far:** plugin tests cover the SPSC ring, velocity-to-duration
+mapping, BBT scheduling, transport start/loop/locate detection, and embedded
+checkpoint generation; the standalone binary ran with the dummy backend; an
+end-to-end JACK run piped `sp-midi_generator:midi_output` into `jack_midi_dump`
+and produced correctly paired, sample-timed note-on/off messages. That JACK run
+is standalone/free-running, so it validates scheduling and output, not DAW
+transport. The notes were still the usual low-pitch, repetitive 25k-model output
+— this validates transport, not musical quality. No DAW was available for
+host-compatibility or real BBT-sync testing.
+
+**Checkpoint choice:** the 50k/75k-step run has a better held-out loss (`1.6332`
+vs `1.8040`) and improves every fixed holdout, but its samples are no more
+varied and collapse more often at the plugin's default temperature (see
+[generative.md](generative.md)). The plugin therefore keeps the 25k asset. The
+transport is checkpoint-independent; swap the asset with the
+`strip-checkpoint` command above if you prefer the lower-loss weights.
 
 **No installation was needed on this machine:** Rust 1.100.1 satisfies
 nice-plug's MSRV (1.88), JACK and ALSA libraries are present, and the local
 nice-plug checkout builds. A DAW is optional; `jack_midi_dump` was used for
-verification. The plugin's `Cargo.toml` points at
-`/home/danny/github/nice-plug/crates/nice-plug`; edit that path if the checkout
-moves.
+verification. The plugin's `Cargo.toml` points at the local
+`nice-plug` and `nice-plug-egui` checkouts under
+`/home/danny/github/nice-plug/crates/`; edit those paths if the checkout moves.
 
 ## Proposed future architecture: RTP-MIDI server + client
 
@@ -137,9 +162,9 @@ RFC 6295 defines a MIDI payload format, not a general RPC channel.
   reordering; RFC 6295 recommends 0–200 ms of media time per RTP packet.
 * Our events are `(note|rest, duration)` at 96 ticks/quarter. The sender must
   emit a note-on and a scheduled note-off, handle overlapping notes/polyphony,
-  and decide a fixed velocity. `repair_tokens` is batch-oriented today; a
-  streaming pair-state decoder is needed so partial pairs at the tail are not
-  dropped while generating.
+  and apply the configurable generated-note velocity. `repair_tokens` is
+  batch-oriented today; a streaming pair-state decoder is needed so partial
+  pairs at the tail are not dropped while generating.
 * `GPT::infer` already exposes a per-token callback, so no femtoGPT change is
   needed for streaming. The fixed 64-token context means long-term structure
   beyond ~32 events will still be weak until model quality improves.
@@ -180,9 +205,10 @@ any build flag.
   (strip `OptimizerState`) would be ~0.85 MB and could be embedded with
   `include_bytes!`.
 
-A self-contained plugin with embedded weights should therefore land around
-**2–4 MB**, far below typical commercial VST3 bundles (tens to hundreds of MB).
-Size is not the reason to prefer a server.
+That pre-GUI estimate suggested **2–4 MB**; the current egui editor brings the
+release bundle to ~11 MB (and the standalone binary to ~13 MB), still far below
+typical commercial VST3 bundles (tens to hundreds of MB). Size is not the reason
+to prefer a server.
 
 The real viability questions are runtime ones: generating at ~15 ms/token on a
 background thread uses a sizable fraction of one core if run flat out, so the

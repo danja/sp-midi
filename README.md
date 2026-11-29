@@ -12,12 +12,15 @@ extraction → token validation → deterministic train/validation split → fem
 training/checkpoints → token stream and MIDI generation → held-out evaluation.
 A 1,500-step run reduced loss from `4.99` to a ~`2.16` final training window;
 best-checkpoint held-out loss was `2.93`. Scaling to 5,000 files with 7,500
-steps improved it to `2.76`, 10,000 files with 15,000 steps to `2.44`, and
-25,000 files with 37,000 steps to `1.80`. Output is grammatically valid and
-increasingly varied, but still short and repetitive rather than musical; much of
-the earlier "rest collapse" was caused by misusing femtoGPT's CDF-cutoff
-temperature parameter. Generation runs at ~66 tokens/s with ~19 MB RSS on this
-CPU, comfortably faster than real-time playback.
+steps improved it to `2.76`, 10,000 files with 15,000 steps to `2.44`,
+25,000 files with 37,000 steps to `1.80`, and a sharded 50,000-file /
+75,000-step run to `1.63`. Output is grammatically valid and increasingly
+varied, but still short and repetitive rather than musical; much of the earlier
+"rest collapse" was caused by misusing femtoGPT's CDF-cutoff temperature
+parameter. The 50k model improves every fixed holdout, but its samples collapse
+more often, so the live plugin still embeds the 25k checkpoint. Generation runs
+at ~66 tokens/s with ~19 MB RSS on this CPU, comfortably faster than real-time
+playback.
 
 ## Setup
 
@@ -95,8 +98,17 @@ Run `cargo test` for unit tests.
 
 `plugin/sp-midi-vst3` is a self-contained VST3/CLAP instrument with the 25k best
 checkpoint embedded. It generates notes on a background thread and emits them to
-the host's MIDI output with sample-accurate timing. Tempo and temperature are
-exposed as parameters; a host NoteOn retriggers generation.
+the host's MIDI output with sample-accurate timing. `Transport Sync` is on by
+default: in VST3/CLAP hosts it follows DAW tempo, play state, and BBT position;
+standalone mode or a host without usable BBT falls back to the free-running
+`Tempo` parameter.
+
+The dark egui editor groups controls into CLOCK, ROUTING, and ENGINE panels.
+Routing switches include `MIDI Trigger` (NoteOn seeds the next prompt, on by
+default), `MIDI Thru` (off), and `Self Feedback` (on). Engine controls include
+temperature, generated-note velocity, chunk size, lookahead, incoming velocity
+gate, and seed; a status strip shows clock/play state, stream, notes out,
+triggers, and last note.
 
 ```sh
 scripts/build-plugin.sh                 # build .so + standalone
@@ -105,7 +117,8 @@ plugin/sp-midi-vst3/target/release/sp-midi-vst3 --backend dummy
 ```
 
 No extra installation was needed here: Rust 1.100.1 satisfies nice-plug's MSRV,
-JACK/ALSA libraries are present, and the local nice-plug checkout at
-`~/github/nice-plug` builds. A DAW is optional; JACK plus `jack_midi_dump` was
-used to verify note_on/note_off output. See [docs/runtime.md](docs/runtime.md)
-for the design and the RTP-MIDI server plan.
+JACK/ALSA libraries are present, and the local `nice-plug` and `nice-plug-egui`
+checkouts at `~/github/nice-plug` build. A DAW is optional; JACK plus
+`jack_midi_dump` was used to verify note_on/note_off output in standalone
+free-running mode. See [docs/runtime.md](docs/runtime.md) for the design and the
+RTP-MIDI server plan.

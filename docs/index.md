@@ -4,5 +4,5 @@
 * [Model](model.md)
 * [Training Harness](training.md)
 * [Generative Harness](generative.md)
-* [RTP-MIDI Runtime + VST3 Client (investigation)](runtime.md)
+* [Generative Runtime: VST3/CLAP Plugin + RTP-MIDI Investigation](runtime.md)
 
