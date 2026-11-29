@@ -42,15 +42,28 @@ plugin/sp-midi-vst3/assets/model.bin`:
   from `<BOS>`. `Input Channel` (default 1) filters trigger/thru notes;
   `Output Channel` (default 1) routes generated and thru notes. Host notes with
   a wildcard channel are accepted.
+* `Voice Stack` (default 2, range 1–4) runs that many independent model streams
+  inside one plugin instance. They share one tick timeline but have separate
+  decoders, prompts, polyphony tables and voice IDs, so they layer instead of
+  duplicating each other. Stacked voices are sent on consecutive MIDI channels
+  from `Output Channel`, wrapping at 16; only stack voice 0 is seeded by an
+  incoming NoteOn. Changing the stack size releases notes from the previous
+  layout and restarts all voices. Inference work scales linearly with the stack
+  size (1× to 4×).
 * Engine controls: tempo (40–240 BPM, free-running only), temperature (0–1 CDF
-  cutoff), generated-note velocity (0–1), chunk size (16–128 tokens), lookahead
-  (0.05–1 s), incoming velocity gate (0–127) and RNG seed (0–9999).
-* Chunks are decoded, sorted by `(stream, tick)`, and paced to stay within the
-  lookahead: in musical beats when synced, in seconds when free-running.
-  Note-on and note-off events carry distinct voice IDs and sample-accurate
-  `timing` values.
+  cutoff), generated-note velocity (0–1), `Density` (0–1, default 0.5), chunk
+  size (16–128 tokens), lookahead (0.05–1 s), incoming velocity gate (0–127)
+  and RNG seed (0–9999). `Density = 0` is pass-through; higher values cap note
+  durations to `round(96 - 72 × density)` ticks, fill gaps longer than
+  `round(48 - 24 × density)` ticks, and choose filler pitches from minor
+  pentatonic offsets `[0, 3, 5, 7, 10, 12]` clamped to MIDI 36–84. Filling and
+  splitting add no model calls, only event processing.
+* Chunks are decoded, converted to the shared tick timeline, sorted by
+  `(tick, voice)` and paced to stay within the lookahead: in musical beats when
+  synced, in seconds when free-running. Note-on and note-off events carry
+  distinct voice IDs and sample-accurate `timing` values.
 * The dark egui editor groups these as CLOCK, ROUTING and ENGINE panels, with
-  live stream/clock/note/trigger counters in a status strip.
+  live clock/voice-count/stream/note/trigger counters in a status strip.
 
 Build and test:
 
@@ -67,14 +80,18 @@ inference-only checkpoint. The original training checkpoint is 2.6 MB because
 it carries AdamW moments/velocity, which the runtime never uses.
 
 **Validation so far:** plugin tests cover the SPSC ring, velocity-to-duration
-mapping, one-based channel mapping and wildcard input, BBT scheduling, transport
-start/loop/locate detection, and embedded checkpoint generation; the standalone binary ran with the dummy backend; an
-end-to-end JACK run piped `sp-midi_generator:midi_output` into `jack_midi_dump`
-and produced correctly paired, sample-timed note-on/off messages on MIDI
-channel 1 (status bytes `0x90`/`0x80`). That JACK run is standalone/free-running,
-so it validates scheduling and output, not DAW transport. The notes were still the usual low-pitch, repetitive 25k-model output
-— this validates transport, not musical quality. No DAW was available for
-host-compatibility or real BBT-sync testing.
+mapping, one-based channel mapping and wildcard input, voice-stack channel
+wrapping, density pass-through/gap filling, BBT scheduling, transport
+start/loop/locate detection, and embedded checkpoint generation. The standalone
+binary ran with the dummy backend. An end-to-end JACK run piped
+`sp-midi_generator:midi_output` into `jack_midi_dump` with the new defaults and
+produced 58 correctly paired note-on/off messages on MIDI channels 1 and 2
+(status bytes `0x90`/`0x80` and `0x91`/`0x81`) in about six seconds — roughly
+double the note flow of the earlier single-voice run. That JACK run is
+standalone/free-running, so it validates scheduling and output, not DAW
+transport. The notes were still the usual low-pitch, repetitive 25k-model
+output: this validates routing and density, not musical quality. No DAW was
+available for host-compatibility or real BBT-sync testing.
 
 **Checkpoint choice:** the 50k/75k-step run has a better held-out loss (`1.6332`
 vs `1.8040`) and improves every fixed holdout, but its samples are no more

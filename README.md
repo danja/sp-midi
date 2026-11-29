@@ -107,9 +107,15 @@ The dark egui editor groups controls into CLOCK, ROUTING, and ENGINE panels.
 Routing switches include `MIDI Trigger` (NoteOn seeds the next prompt, on by
 default), `MIDI Thru` (off), and `Self Feedback` (on). `Input Channel` (default
 1) filters trigger/thru notes, and `Output Channel` (default 1) routes both
-generated and thru notes. Engine controls include temperature, generated-note
-velocity, chunk size, lookahead, incoming velocity gate, and seed; a status
-strip shows clock/play state, stream, notes out, triggers, and last note.
+generated and thru notes. `Voice Stack` (default 2, up to 4) runs independent
+lines on consecutive channels from `Output Channel`, wrapping at 16; only the
+first line is seeded by a host NoteOn. Engine controls include temperature,
+generated-note velocity, `Density` (default 0.5), chunk size, lookahead,
+incoming velocity gate, and seed. `Density = 0` passes tokens through unchanged;
+higher values split long notes and fill long gaps with short pentatonic notes.
+A status strip shows clock/play state, voice count, stream, notes out, triggers,
+and last note. Raising `Voice Stack` multiplies inference work by the voice
+count.
 
 ```sh
 scripts/build-plugin.sh                 # build .so + standalone

@@ -204,8 +204,11 @@ improved reliably, but sample diversity did not.
 For that reason the live plugin in [runtime.md](runtime.md) still embeds the
 25k checkpoint. To swap it, export the 50k weights with
 `sp-midi strip-checkpoint` and rebuild; the transport is checkpoint-independent.
-Grammar-constrained sampling or a different loss remains the real fix for
-collapse, not simply more data.
+The plugin now also offers `Density` and `Voice Stack` as post-processing /
+layering controls, which make the output perceptibly fuller without changing the
+model; they do not create new pitches or fix repetition. Grammar-constrained
+sampling or a different loss remains the real fix for collapse, not simply more
+data.
 
 ## Size and real-time performance
 

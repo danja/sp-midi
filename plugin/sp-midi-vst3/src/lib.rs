@@ -17,8 +17,8 @@ use nice_plug_egui::{
 };
 use rand::rngs::StdRng;
 use rand::SeedableRng;
-use sp_midi::runtime::{model_from_bytes, MusicEventKind, StreamingDecoder};
-use sp_midi::tokens::{BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START};
+use sp_midi::runtime::{model_from_bytes, MusicEvent, MusicEventKind, StreamingDecoder};
+use sp_midi::tokens::{BOS_ID, DURATION_ID_START, DURATION_TICKS, NOTE_ID_START};
 use std::cell::UnsafeCell;
 use std::cell::{Cell, RefCell};
 use std::mem::MaybeUninit;
@@ -37,6 +37,7 @@ const CONFIG: &str = include_str!("../assets/model.json");
 const TICKS_PER_QUARTER: f64 = 96.0;
 const CHUNK_TOKENS_DEFAULT: usize = 64;
 const RING_CAPACITY: usize = 4096;
+const MAX_VOICES: usize = 4;
 const NO_TRIGGER: u8 = u8::MAX;
 
 fn store_f64(atom: &AtomicU64, value: f64) {
@@ -57,7 +58,7 @@ fn channel_matches(event: Channel, selected: u8) -> bool {
     event.number().is_none_or(|number| number == selected)
 }
 
-const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(380.0, 640.0);
+const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(380.0, 780.0);
 const INITIAL_ZOOM_FACTOR: f32 = 1.0;
 const RESIZE_HINT: ResizeHint = ResizeHint::resizable().with_min_logical_size(MIN_WINDOW_SIZE);
 
@@ -81,6 +82,8 @@ enum RingEventKind {
 struct RingEvent {
     stream_id: u32,
     tick: u64,
+    /// Which stacked voice produced the event; also selects its MIDI channel.
+    voice: u8,
     kind: RingEventKind,
 }
 
@@ -89,6 +92,7 @@ struct RingEvent {
 struct PendingEvent {
     stream_id: u32,
     tick: u64,
+    voice: u8,
     kind: RingEventKind,
 }
 
@@ -176,6 +180,8 @@ struct Shared {
     notes_out: AtomicU64,
     /// Stream ID currently expected by the audio callback.
     active_stream: AtomicU32,
+    /// Number of active stacked voices.
+    voice_count: AtomicU8,
     /// Host transport state published by the audio callback. `sync_active` is
     /// false for free-running mode and for hosts without usable BBT info.
     playing: AtomicBool,
@@ -206,6 +212,7 @@ impl Shared {
             triggers: AtomicU64::new(0),
             notes_out: AtomicU64::new(0),
             active_stream: AtomicU32::new(0),
+            voice_count: AtomicU8::new(1),
             playing: AtomicBool::new(false),
             sync_active: AtomicBool::new(false),
             tempo: AtomicU64::new(0.0f64.to_bits()),
@@ -231,6 +238,7 @@ impl Shared {
         self.triggers.store(0, Ordering::SeqCst);
         self.notes_out.store(0, Ordering::SeqCst);
         self.active_stream.store(0, Ordering::SeqCst);
+        self.voice_count.store(1, Ordering::SeqCst);
         self.playing.store(false, Ordering::SeqCst);
         self.sync_active.store(false, Ordering::SeqCst);
         self.tempo.store(120.0f64.to_bits(), Ordering::SeqCst);
@@ -273,10 +281,14 @@ struct PluginParams {
     input_channel: IntParam,
     #[id = "output_channel"]
     output_channel: IntParam,
+    #[id = "voice_stack"]
+    voice_stack: IntParam,
     #[id = "self_feedback"]
     self_feedback: BoolParam,
     #[id = "velocity"]
     velocity: FloatParam,
+    #[id = "density"]
+    density: FloatParam,
     #[id = "velocity_gate"]
     velocity_gate: IntParam,
     #[id = "chunk_size"]
@@ -316,8 +328,18 @@ impl Default for PluginParams {
                 1,
                 IntRange::Linear { min: 1, max: 16 },
             ),
+            voice_stack: IntParam::new(
+                "Voice Stack",
+                2,
+                IntRange::Linear {
+                    min: 1,
+                    max: MAX_VOICES as i32,
+                },
+            ),
             self_feedback: BoolParam::new("Self Feedback", true),
             velocity: FloatParam::new("Velocity", 0.8, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_value_to_string(formatters::v2s_f32_rounded(2)),
+            density: FloatParam::new("Density", 0.5, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_value_to_string(formatters::v2s_f32_rounded(2)),
             velocity_gate: IntParam::new("Velocity Gate", 1, IntRange::Linear { min: 0, max: 127 }),
             chunk_size: IntParam::new(
@@ -355,12 +377,142 @@ fn duration_index_from_velocity(velocity: u8) -> usize {
     (1 + usize::from(velocity) * 10 / 127).min(DURATION_TICKS.len() - 1)
 }
 
-/// Decoder, prompt and scheduler identifiers for one in-flight stream.
+/// Stacked voices are laid out on consecutive MIDI channels from the base
+/// `Output Channel`, wrapping at 16. Returns a 0-based channel number.
+fn voice_channel_number(base: u8, voice: u8) -> u8 {
+    (base + voice % MAX_VOICES as u8) % 16
+}
+
+/// Turn raw decoded events into a denser monophonic line. Long notes are split
+/// into repeats and long rests are filled with short notes on a pentatonic
+/// offsets sequence. `density == 0` is a pass-through.
+struct DensityProcessor {
+    strength: f32,
+    max_ticks: u64,
+    fill_gap: u64,
+    last_pitch: u8,
+    note_index: usize,
+}
+
+impl DensityProcessor {
+    fn new(strength: f32) -> Self {
+        let mut processor = Self {
+            strength: 0.0,
+            max_ticks: TICKS_PER_QUARTER as u64,
+            fill_gap: TICKS_PER_QUARTER as u64 / 2,
+            last_pitch: 60,
+            note_index: 0,
+        };
+        processor.set_strength(strength);
+        processor
+    }
+
+    fn set_strength(&mut self, strength: f32) {
+        let strength = strength.clamp(0.0, 1.0);
+        if strength == self.strength {
+            return;
+        }
+        self.strength = strength;
+        self.max_ticks = (TICKS_PER_QUARTER - 72.0 * f64::from(strength))
+            .round()
+            .max(1.0) as u64;
+        self.fill_gap = (TICKS_PER_QUARTER / 2.0 - 24.0 * f64::from(strength))
+            .round()
+            .max(1.0) as u64;
+    }
+
+    fn filler_pitch(&mut self) -> u8 {
+        // Minor pentatonic offsets keep filler notes related to the last real
+        // pitch instead of scattering random notes across the keyboard.
+        const OFFSETS: [i16; 6] = [0, 3, 5, 7, 10, 12];
+        let offset = OFFSETS[self.note_index % OFFSETS.len()];
+        self.note_index = self.note_index.wrapping_add(1);
+        let pitch = (i16::from(self.last_pitch) + offset).clamp(36, 84) as u8;
+        self.last_pitch = pitch;
+        pitch
+    }
+
+    fn fill_gap(&mut self, start: u64, end: u64, out: &mut Vec<MusicEvent>) {
+        if self.strength <= 0.0 || end <= start {
+            return;
+        }
+        let mut cursor = start;
+        while cursor < end {
+            let remaining = end - cursor;
+            if remaining < self.fill_gap {
+                break;
+            }
+            let duration = remaining.min(self.max_ticks).max(1);
+            let pitch = self.filler_pitch();
+            out.push(MusicEvent {
+                tick: cursor,
+                kind: MusicEventKind::NoteOn {
+                    pitch,
+                    velocity: 0.8,
+                },
+            });
+            out.push(MusicEvent {
+                tick: cursor + duration,
+                kind: MusicEventKind::NoteOff { pitch },
+            });
+            cursor += self.fill_gap.max(duration);
+        }
+    }
+
+    fn process(&mut self, events: &[MusicEvent], start_tick: u64, out: &mut Vec<MusicEvent>) {
+        if self.strength <= 0.0 {
+            out.extend_from_slice(events);
+            return;
+        }
+        let mut cursor = start_tick;
+        let mut index = 0;
+        while index < events.len() {
+            match events[index].kind {
+                MusicEventKind::NoteOn { pitch, .. } => {
+                    self.fill_gap(cursor, events[index].tick, out);
+                    let end = match events.get(index + 1) {
+                        Some(next) if matches!(next.kind, MusicEventKind::NoteOff { .. }) => {
+                            next.tick.max(events[index].tick + 1)
+                        }
+                        _ => events[index].tick + 1,
+                    };
+                    self.last_pitch = pitch;
+                    let mut tick = events[index].tick;
+                    while tick < end {
+                        let duration = (end - tick).min(self.max_ticks).max(1);
+                        out.push(MusicEvent {
+                            tick,
+                            kind: MusicEventKind::NoteOn {
+                                pitch,
+                                velocity: 0.8,
+                            },
+                        });
+                        out.push(MusicEvent {
+                            tick: tick + duration,
+                            kind: MusicEventKind::NoteOff { pitch },
+                        });
+                        tick += duration;
+                    }
+                    cursor = end;
+                    index += 2;
+                }
+                MusicEventKind::NoteOff { .. } => index += 1,
+                MusicEventKind::Restart => {
+                    self.fill_gap(cursor, events[index].tick, out);
+                    cursor = events[index].tick;
+                    index += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Decoder and prompt for one stacked voice. All voices share a single global
+/// tick timeline, so their events can be merged into one ordered ring.
 struct StreamState {
     decoder: RefCell<StreamingDecoder>,
     prompt: Vec<usize>,
-    stream_id: u32,
-    next_voice: i32,
+    tick_offset: Cell<u64>,
 }
 
 impl StreamState {
@@ -368,61 +520,87 @@ impl StreamState {
         Self {
             decoder: RefCell::new(StreamingDecoder::new()),
             prompt: vec![BOS_ID],
-            stream_id: 0,
-            next_voice: 0,
+            tick_offset: Cell::new(0),
         }
     }
 
-    /// Start a fresh stream. Passing `seed_note` encodes a host NoteOn as the
-    /// first note of the prompt; `None` starts from `<BOS>` alone.
-    fn restart(
-        &mut self,
-        shared: &Shared,
-        sample_rate: f32,
-        lookahead_s: f32,
-        seed_note: Option<(u8, u8)>,
-    ) {
+    /// Restart this voice from `<BOS>`, optionally seeding the first note pair.
+    fn restart(&self, seed_note: Option<(u8, u8)>) -> Vec<usize> {
         self.decoder.replace(StreamingDecoder::new());
-        self.prompt = vec![BOS_ID];
+        self.tick_offset.set(0);
+        let mut prompt = vec![BOS_ID];
         if let Some((key, velocity)) = seed_note {
-            self.prompt.push(NOTE_ID_START + usize::from(key.min(127)));
-            self.prompt
-                .push(DURATION_ID_START + duration_index_from_velocity(velocity));
+            prompt.push(NOTE_ID_START + usize::from(key.min(127)));
+            prompt.push(DURATION_ID_START + duration_index_from_velocity(velocity));
         }
-        self.stream_id = self.stream_id.wrapping_add(1);
-        self.next_voice = self.next_voice.wrapping_add(1);
-        shared.active_stream.store(self.stream_id, Ordering::SeqCst);
-        shared.origin.store(
-            (shared.playhead.load(Ordering::SeqCst) + lookahead_samples(sample_rate, lookahead_s))
-                as i64,
-            Ordering::SeqCst,
-        );
-        let anchor = if shared.sync_active.load(Ordering::SeqCst) {
-            load_f64(&shared.bar_start_beats)
-        } else {
-            0.0
-        };
-        store_f64(&shared.anchor_beats, anchor);
-        shared.generation.fetch_add(1, Ordering::SeqCst);
+        prompt
+    }
+
+    fn global_tick(&self) -> u64 {
+        self.tick_offset
+            .get()
+            .saturating_add(self.decoder.borrow().tick())
+    }
+}
+
+/// Restart every stacked voice together. This is used for seed changes, host
+/// NoteOn triggers, transport restarts, and voice-stack size changes.
+#[allow(clippy::too_many_arguments)]
+fn restart_session(
+    shared: &Shared,
+    streams: &mut [StreamState],
+    stream_id: &mut u32,
+    next_voice: &mut i32,
+    sample_rate: f32,
+    lookahead_s: f32,
+    seed_note: Option<(u8, u8)>,
+) {
+    *stream_id = stream_id.wrapping_add(1);
+    *next_voice = next_voice.wrapping_add(MAX_VOICES as i32);
+    shared.active_stream.store(*stream_id, Ordering::SeqCst);
+    shared
+        .voice_count
+        .store(streams.len() as u8, Ordering::SeqCst);
+    shared.origin.store(
+        (shared.playhead.load(Ordering::SeqCst) + lookahead_samples(sample_rate, lookahead_s))
+            as i64,
+        Ordering::SeqCst,
+    );
+    let anchor = if shared.sync_active.load(Ordering::SeqCst) {
+        load_f64(&shared.bar_start_beats)
+    } else {
+        0.0
+    };
+    store_f64(&shared.anchor_beats, anchor);
+    shared.generation.fetch_add(1, Ordering::SeqCst);
+
+    for (index, stream) in streams.iter_mut().enumerate() {
+        // Only the first voice is seeded by a host note; the others stay
+        // independent so the stack sounds like layers, not copies.
+        let seed = if index == 0 { seed_note } else { None };
+        stream.prompt = stream.restart(seed);
     }
 }
 
 fn cancel_voices(
     context: &mut impl ProcessContext<SpMidiVst3>,
     timing: u32,
-    voices: &mut [Option<i32>; 128],
-    channel: Channel,
+    voices: &mut [[Option<i32>; 128]; MAX_VOICES],
+    base_channel: u8,
 ) {
-    for (key, voice) in voices.iter_mut().enumerate() {
-        if let Some(id) = *voice {
-            let _ = context.try_send_event(NoteEvent::NoteOff {
-                timing,
-                voice_id: VoiceID::ID(id),
-                channel,
-                key: Key::Number(key as u8),
-                velocity: 0.0,
-            });
-            *voice = None;
+    for (voice_index, voice_notes) in voices.iter_mut().enumerate() {
+        let channel = Channel::Number(voice_channel_number(base_channel, voice_index as u8));
+        for (key, voice) in voice_notes.iter_mut().enumerate() {
+            if let Some(id) = *voice {
+                let _ = context.try_send_event(NoteEvent::NoteOff {
+                    timing,
+                    voice_id: VoiceID::ID(id),
+                    channel,
+                    key: Key::Number(key as u8),
+                    velocity: 0.0,
+                });
+                *voice = None;
+            }
         }
     }
 }
@@ -448,11 +626,23 @@ fn generation_worker(
 
     let mut seed = params.seed.value() as u64;
     let mut rng = StdRng::seed_from_u64(seed);
-    let mut stream = StreamState::new();
+    let voice_count = params.voice_stack.value().clamp(1, MAX_VOICES as i32) as usize;
+    let mut streams: Vec<StreamState> = (0..voice_count).map(|_| StreamState::new()).collect();
+    let mut stream_id = 0u32;
+    let mut next_voice = 0i32;
+    let mut density = DensityProcessor::new(params.density.value());
     let mut last_control = shared.control.load(Ordering::SeqCst);
     let mut last_transport_revision = shared.transport_revision.load(Ordering::SeqCst);
 
-    stream.restart(&shared, sample_rate, params.lookahead.value(), None);
+    restart_session(
+        &shared,
+        &mut streams,
+        &mut stream_id,
+        &mut next_voice,
+        sample_rate,
+        params.lookahead.value(),
+        None,
+    );
 
     while !shared.stop.load(Ordering::SeqCst) {
         let new_seed = params.seed.value() as u64;
@@ -460,6 +650,12 @@ fn generation_worker(
         if seed_changed {
             seed = new_seed;
             rng = StdRng::seed_from_u64(seed);
+        }
+
+        let requested_voices = params.voice_stack.value().clamp(1, MAX_VOICES as i32) as usize;
+        let voices_changed = requested_voices != streams.len();
+        if voices_changed {
+            streams = (0..requested_voices).map(|_| StreamState::new()).collect();
         }
 
         let control = shared.control.load(Ordering::SeqCst);
@@ -473,7 +669,7 @@ fn generation_worker(
             last_transport_revision = revision;
         }
 
-        if seed_changed || control_changed || revision_changed {
+        if seed_changed || voices_changed || control_changed || revision_changed {
             let seed_note = if revision_changed || !params.midi_trigger.value() {
                 None
             } else {
@@ -481,8 +677,17 @@ fn generation_worker(
                 let velocity = shared.trigger_velocity.load(Ordering::SeqCst);
                 (pitch != NO_TRIGGER).then_some((pitch, velocity))
             };
-            stream.restart(&shared, sample_rate, params.lookahead.value(), seed_note);
+            restart_session(
+                &shared,
+                &mut streams,
+                &mut stream_id,
+                &mut next_voice,
+                sample_rate,
+                params.lookahead.value(),
+                seed_note,
+            );
         }
+        density.set_strength(params.density.value());
 
         // A stopped DAW transport pauses generation. Standalone and hosts
         // without BBT info stay free-running, so the plugin remains usable.
@@ -494,102 +699,138 @@ fn generation_worker(
             continue;
         }
 
-        // `infer` replays the prompt through its callback; those tokens belong
-        // to the previous chunk and must not be decoded a second time.
-        let skip = Cell::new(stream.prompt.len());
-        let initial_stream = stream.stream_id;
-        let sid = Cell::new(stream.stream_id);
-        let voice = Cell::new(stream.next_voice);
-        let saw_eos = Cell::new(false);
-        let abort = Cell::new(false);
-        let pending: RefCell<Vec<PendingEvent>> = RefCell::new(Vec::new());
-        let base_generation = shared.generation.load(Ordering::SeqCst);
         let temperature = params.temperature.value().clamp(0.0, 1.0);
         let bpm = params.tempo.value();
         let lookahead_s = params.lookahead.value();
         let chunk_size = params.chunk_size.value().clamp(16, 128) as usize;
         let velocity = params.velocity.value().clamp(0.0, 1.0);
+        let self_feedback = params.self_feedback.value();
+        let base_generation = shared.generation.load(Ordering::SeqCst);
+        let mut pending: Vec<PendingEvent> = Vec::new();
+        let mut next_prompts: Vec<Vec<usize>> = Vec::with_capacity(streams.len());
+        let aborted = Cell::new(false);
 
-        let generated =
-            match model.infer(&mut rng, &stream.prompt, chunk_size, temperature, |token| {
-                if abort.get() || shared.generation.load(Ordering::SeqCst) != base_generation {
-                    abort.set(true);
-                    return;
-                }
-                if skip.get() > 0 {
-                    skip.set(skip.get() - 1);
-                    return;
-                }
+        // Each stacked voice gets its own model call and decoder. Their events
+        // are converted to the shared tick timeline before being merged.
+        for (voice_index, stream) in streams.iter().enumerate() {
+            let skip = Cell::new(stream.prompt.len());
+            let start_offset = stream.tick_offset.get();
+            let start_tick = stream.global_tick();
+            let raw: RefCell<Vec<MusicEvent>> = RefCell::new(Vec::new());
+            let saw_eos = Cell::new(false);
 
-                let mut events = Vec::new();
-                stream.decoder.borrow_mut().push(token, &mut events);
-                let current_sid = sid.get();
-                for event in events {
-                    let kind = match event.kind {
-                        MusicEventKind::NoteOn { pitch, .. } => {
-                            let id = voice.get();
-                            voice.set(id.wrapping_add(1));
-                            RingEventKind::NoteOn {
-                                key: pitch,
-                                velocity,
-                                voice: id,
-                            }
+            // `infer` replays the prompt through its callback; those tokens
+            // belong to the previous chunk and must not be decoded twice.
+            let generated =
+                match model.infer(&mut rng, &stream.prompt, chunk_size, temperature, |token| {
+                    if aborted.get()
+                        || shared.stop.load(Ordering::SeqCst)
+                        || shared.generation.load(Ordering::SeqCst) != base_generation
+                    {
+                        aborted.set(true);
+                        return;
+                    }
+                    if skip.get() > 0 {
+                        skip.set(skip.get() - 1);
+                        return;
+                    }
+                    let mut events = Vec::new();
+                    stream.decoder.borrow_mut().push(token, &mut events);
+                    for event in events {
+                        if matches!(event.kind, MusicEventKind::Restart) {
+                            saw_eos.set(true);
                         }
-                        MusicEventKind::NoteOff { pitch } => RingEventKind::NoteOff {
-                            key: pitch,
-                            voice: previous_voice(pitch, &voice),
-                        },
-                        MusicEventKind::Restart => RingEventKind::Restart,
-                    };
-                    pending.borrow_mut().push(PendingEvent {
-                        stream_id: current_sid,
-                        tick: event.tick,
-                        kind,
-                    });
-                }
-
-                if token == EOS_ID {
-                    saw_eos.set(true);
-                    sid.set(current_sid.wrapping_add(1));
-                }
-            }) {
-                Ok(tokens) => tokens,
-                Err(error) => {
-                    eprintln!("sp-midi: generation failed: {error}");
-                    break;
-                }
-            };
-
-        if abort.get() {
-            continue;
-        }
-
-        // Overlapping notes can produce a note-off after a later note-on.
-        // Sorting by `(stream, tick)` before queueing keeps the ring ordered,
-        // which lets the audio callback stop at the first event that is not
-        // yet due.
-        let mut pending = pending.into_inner();
-        pending.sort_by_key(|event| (event.stream_id, event.tick));
-        let mut queued_stream = None;
-        for event in pending {
-            if shared.generation.load(Ordering::SeqCst) != base_generation {
+                        raw.borrow_mut().push(event);
+                    }
+                }) {
+                    Ok(tokens) => tokens,
+                    Err(error) => {
+                        eprintln!("sp-midi: generation failed: {error}");
+                        aborted.set(true);
+                        break;
+                    }
+                };
+            if aborted.get() {
                 break;
             }
-            if queued_stream != Some(event.stream_id) {
-                if event.stream_id != initial_stream && shared.sync_active.load(Ordering::SeqCst) {
-                    // `<EOS>` started a new stream; align its tick zero to the
-                    // transport's current bar start.
-                    store_f64(&shared.anchor_beats, load_f64(&shared.bar_start_beats));
+
+            // Convert decoder-local ticks to the shared timeline. An `<EOS>`
+            // restart keeps the voice at the same point on that timeline.
+            let mut offset = start_offset;
+            let mut converted = Vec::with_capacity(raw.borrow().len());
+            for event in raw.into_inner() {
+                let tick = offset.saturating_add(event.tick);
+                if matches!(event.kind, MusicEventKind::Restart) {
+                    offset = tick;
+                    continue;
                 }
-                queued_stream = Some(event.stream_id);
-                shared
-                    .active_stream
-                    .store(event.stream_id, Ordering::SeqCst);
-                shared.origin.store(
-                    (shared.playhead.load(Ordering::SeqCst)
-                        + lookahead_samples(sample_rate, lookahead_s)) as i64,
-                    Ordering::SeqCst,
-                );
+                converted.push(MusicEvent {
+                    tick,
+                    kind: event.kind,
+                });
+            }
+            stream.tick_offset.set(offset);
+
+            let mut dense = Vec::new();
+            density.process(&converted, start_tick, &mut dense);
+
+            // Density splitting/filling keeps note/off pairs adjacent, so a
+            // single rolling voice ID is enough for this voice's note-offs.
+            let mut active_id: Option<i32> = None;
+            for event in dense {
+                let kind = match event.kind {
+                    MusicEventKind::NoteOn { pitch, .. } => {
+                        let id = next_voice;
+                        next_voice = next_voice.wrapping_add(1);
+                        active_id = Some(id);
+                        RingEventKind::NoteOn {
+                            key: pitch,
+                            velocity,
+                            voice: id,
+                        }
+                    }
+                    MusicEventKind::NoteOff { pitch } => {
+                        let id = active_id
+                            .take()
+                            .unwrap_or_else(|| next_voice.wrapping_sub(1));
+                        RingEventKind::NoteOff {
+                            key: pitch,
+                            voice: id,
+                        }
+                    }
+                    MusicEventKind::Restart => RingEventKind::Restart,
+                };
+                pending.push(PendingEvent {
+                    stream_id,
+                    tick: event.tick,
+                    voice: voice_index as u8,
+                    kind,
+                });
+            }
+
+            next_prompts.push(if saw_eos.get() || !self_feedback {
+                vec![BOS_ID]
+            } else {
+                let from = generated.len().saturating_sub(config.num_tokens);
+                generated[from..].to_vec()
+            });
+        }
+
+        if aborted.get() {
+            continue;
+        }
+        for (stream, prompt) in streams.iter_mut().zip(next_prompts) {
+            stream.prompt = prompt;
+        }
+
+        // Global tick order is what makes the stacked voices line up as a
+        // chord/groove instead of arriving in generation order.
+        pending.sort_by_key(|event| (event.tick, event.voice));
+        for event in pending {
+            if shared.stop.load(Ordering::SeqCst)
+                || shared.generation.load(Ordering::SeqCst) != base_generation
+            {
+                break;
             }
 
             // Pace generation to playback: never queue notes further than the
@@ -636,6 +877,7 @@ fn generation_worker(
             let ring_event = RingEvent {
                 stream_id: event.stream_id,
                 tick: event.tick,
+                voice: event.voice,
                 kind: event.kind,
             };
             while !shared.ring.push(ring_event) {
@@ -650,26 +892,10 @@ fn generation_worker(
             }
         }
 
-        stream.stream_id = sid.get();
-        stream.next_voice = voice.get();
-        stream.prompt = if saw_eos.get() || !params.self_feedback.value() {
-            vec![BOS_ID]
-        } else {
-            let from = generated.len().saturating_sub(config.num_tokens);
-            generated[from..].to_vec()
-        };
-
         if editor_state.is_open() {
             repaint.request_repaint();
         }
     }
-}
-
-/// Note-offs need the same voice ID as their note-on. The decoder emits them in
-/// pairs, so tracking a single monotonic counter is enough; overlapping notes
-/// from repaired output still use distinct IDs.
-fn previous_voice(_pitch: u8, voice: &Cell<i32>) -> i32 {
-    voice.get().wrapping_sub(1)
 }
 
 fn cancel_thru_voices(
@@ -922,6 +1148,13 @@ impl NiceEguiApp for SpMidiEditor {
                     "Output Channel",
                     "generated and thru notes use MIDI channel 1–16",
                 );
+                param_row(
+                    ui,
+                    &setter,
+                    &self.params.voice_stack,
+                    "Voice Stack",
+                    "1–4 lines on consecutive channels from Output Channel",
+                );
 
                 ui.add_space(12.0);
                 ui.label(RichText::new("ENGINE").size(10.0).strong().color(ACCENT));
@@ -944,6 +1177,13 @@ impl NiceEguiApp for SpMidiEditor {
                     &self.params.velocity,
                     "Velocity",
                     "velocity of generated notes",
+                );
+                param_row(
+                    ui,
+                    &setter,
+                    &self.params.density,
+                    "Density",
+                    "0 = pass-through; higher splits long notes and fills gaps",
                 );
                 param_row(
                     ui,
@@ -976,6 +1216,7 @@ impl NiceEguiApp for SpMidiEditor {
 
                 ui.add_space(12.0);
                 let stream = self.shared.active_stream.load(Ordering::Relaxed);
+                let voices = self.shared.voice_count.load(Ordering::Relaxed);
                 let notes = self.shared.notes_out.load(Ordering::Relaxed);
                 let triggers = self.shared.triggers.load(Ordering::Relaxed);
                 let pitch = self.shared.trigger_pitch.load(Ordering::Relaxed);
@@ -1004,7 +1245,7 @@ impl NiceEguiApp for SpMidiEditor {
                             ui.label(RichText::new("sp-midi engine").size(11.0).color(TEXT));
                         });
                         ui.label(
-                            RichText::new(format!("{clock} · stream {stream}"))
+                            RichText::new(format!("{clock} · {voices} voices · stream {stream}"))
                                 .size(10.0)
                                 .color(MUTED),
                         );
@@ -1027,10 +1268,13 @@ pub struct SpMidiVst3 {
     sample_rate: f32,
     playhead: u64,
     active_stream: u32,
-    active_voices: [Option<i32>; 128],
+    /// Ring events for each stacked voice and MIDI key currently sounding.
+    active_voices: [[Option<i32>; 128]; MAX_VOICES],
+    active_voice_count: u8,
     thru_active: [bool; 128],
     last_input_channel: u8,
-    last_output_channel: Channel,
+    /// 0-based base channel; stacked voices occupy the following channels.
+    last_output_channel: u8,
     transport_was_playing: bool,
     transport_was_sync: bool,
     transport_last_beats: Option<f64>,
@@ -1055,10 +1299,11 @@ impl Default for SpMidiVst3 {
             sample_rate: 48_000.0,
             playhead: 0,
             active_stream: 0,
-            active_voices: [None; 128],
+            active_voices: [[None; 128]; MAX_VOICES],
+            active_voice_count: 1,
             thru_active: [false; 128],
             last_input_channel: 0,
-            last_output_channel: Channel::Number(0),
+            last_output_channel: 0,
             transport_was_playing: false,
             transport_was_sync: false,
             transport_last_beats: None,
@@ -1114,11 +1359,11 @@ impl Plugin for SpMidiVst3 {
         self.sample_rate = buffer_config.sample_rate;
         self.playhead = 0;
         self.active_stream = 0;
-        self.active_voices = [None; 128];
+        self.active_voices = [[None; 128]; MAX_VOICES];
+        self.active_voice_count = 1;
         self.thru_active = [false; 128];
         self.last_input_channel = channel_number(self.params.input_channel.value());
-        self.last_output_channel =
-            Channel::Number(channel_number(self.params.output_channel.value()));
+        self.last_output_channel = channel_number(self.params.output_channel.value());
         self.transport_was_playing = false;
         self.transport_was_sync = false;
         self.transport_last_beats = None;
@@ -1161,24 +1406,48 @@ impl Plugin for SpMidiVst3 {
         let midi_trigger = self.params.midi_trigger.value();
         let midi_thru = self.params.midi_thru.value();
         let input_channel = channel_number(self.params.input_channel.value());
-        let output_channel = Channel::Number(channel_number(self.params.output_channel.value()));
+        let output_base = channel_number(self.params.output_channel.value());
+        let output_channel = Channel::Number(output_base);
         let gate = self.params.velocity_gate.value();
 
         // Retrieving or changing a channel must not leave notes ringing on the
         // previous channel, so release them before applying the new routing.
-        if output_channel != self.last_output_channel {
+        if output_base != self.last_output_channel {
             cancel_voices(
                 context,
                 0,
                 &mut self.active_voices,
                 self.last_output_channel,
             );
-            cancel_thru_voices(context, self.last_output_channel, &mut self.thru_active);
-            self.last_output_channel = output_channel;
+            cancel_thru_voices(
+                context,
+                Channel::Number(self.last_output_channel),
+                &mut self.thru_active,
+            );
+            self.last_output_channel = output_base;
         }
         if input_channel != self.last_input_channel {
             cancel_thru_voices(context, output_channel, &mut self.thru_active);
             self.last_input_channel = input_channel;
+        }
+
+        // The worker restarts all stacked voices together. Cancel notes from
+        // the previous session before consuming events from the new stream.
+        let shared_stream = self.shared.active_stream.load(Ordering::Acquire);
+        let shared_voices = self
+            .shared
+            .voice_count
+            .load(Ordering::Acquire)
+            .clamp(1, MAX_VOICES as u8);
+        if shared_stream != self.active_stream || shared_voices != self.active_voice_count {
+            cancel_voices(
+                context,
+                0,
+                &mut self.active_voices,
+                self.last_output_channel,
+            );
+            self.active_stream = shared_stream;
+            self.active_voice_count = shared_voices;
         }
 
         // Publish the transport once per buffer. Standalone mode is treated as
@@ -1283,7 +1552,7 @@ impl Plugin for SpMidiVst3 {
         }
 
         if sync_active && !playing {
-            cancel_voices(context, 0, &mut self.active_voices, output_channel);
+            cancel_voices(context, 0, &mut self.active_voices, output_base);
             return ProcessStatus::KeepAlive;
         }
 
@@ -1312,7 +1581,8 @@ impl Plugin for SpMidiVst3 {
 
         while let Some(event) = self.shared.ring.peek() {
             if event.stream_id != active_stream {
-                // Events from before a retrigger/EOS; discard them.
+                // Events from before a retrigger; the notes were already
+                // released when the new stream was published.
                 self.shared.ring.pop();
                 continue;
             }
@@ -1340,10 +1610,10 @@ impl Plugin for SpMidiVst3 {
             }
             let timing = sample.saturating_sub(start).min((samples - 1) as u64) as u32;
 
-            if event.stream_id != self.active_stream {
-                cancel_voices(context, timing, &mut self.active_voices, output_channel);
-                self.active_stream = event.stream_id;
-            }
+            // Each stacked voice has its own channel and polyphony table, but
+            // all voices share the same tick timeline and stream ID.
+            let voice_index = usize::from(event.voice).min(MAX_VOICES - 1);
+            let event_channel = Channel::Number(voice_channel_number(output_base, event.voice));
 
             match event.kind {
                 RingEventKind::NoteOn {
@@ -1354,26 +1624,26 @@ impl Plugin for SpMidiVst3 {
                     let _ = context.try_send_event(NoteEvent::NoteOn {
                         timing,
                         voice_id: VoiceID::ID(voice),
-                        channel: output_channel,
+                        channel: event_channel,
                         key: Key::Number(key),
                         velocity,
                     });
-                    self.active_voices[usize::from(key)] = Some(voice);
+                    self.active_voices[voice_index][usize::from(key)] = Some(voice);
                 }
                 RingEventKind::NoteOff { key, voice } => {
                     let _ = context.try_send_event(NoteEvent::NoteOff {
                         timing,
                         voice_id: VoiceID::ID(voice),
-                        channel: output_channel,
+                        channel: event_channel,
                         key: Key::Number(key),
                         velocity: 0.0,
                     });
-                    if self.active_voices[usize::from(key)] == Some(voice) {
-                        self.active_voices[usize::from(key)] = None;
+                    if self.active_voices[voice_index][usize::from(key)] == Some(voice) {
+                        self.active_voices[voice_index][usize::from(key)] = None;
                     }
                 }
                 RingEventKind::Restart => {
-                    cancel_voices(context, timing, &mut self.active_voices, output_channel);
+                    cancel_voices(context, timing, &mut self.active_voices, output_base);
                 }
             }
             self.shared.ring.pop();
@@ -1412,6 +1682,7 @@ mod tests {
             assert!(ring.push(RingEvent {
                 stream_id: 1,
                 tick: tick as u64,
+                voice: 0,
                 kind: RingEventKind::Restart,
             }));
         }
@@ -1419,6 +1690,7 @@ mod tests {
         assert!(!ring.push(RingEvent {
             stream_id: 1,
             tick: 999,
+            voice: 0,
             kind: RingEventKind::Restart,
         }));
         for tick in 0..RING_CAPACITY {
@@ -1443,6 +1715,59 @@ mod tests {
         assert!(channel_matches(Channel::Wildcard, 0));
         assert!(channel_matches(Channel::Number(0), 0));
         assert!(!channel_matches(Channel::Number(1), 0));
+    }
+
+    #[test]
+    fn voice_stack_uses_consecutive_wrapping_channels() {
+        assert_eq!(voice_channel_number(0, 0), 0);
+        assert_eq!(voice_channel_number(0, 3), 3);
+        assert_eq!(voice_channel_number(14, 0), 14);
+        assert_eq!(voice_channel_number(14, 1), 15);
+        assert_eq!(voice_channel_number(14, 2), 0);
+        assert_eq!(voice_channel_number(14, 3), 1);
+    }
+
+    #[test]
+    fn density_passes_through_at_zero_and_fills_gaps_at_half() {
+        let events = vec![
+            MusicEvent {
+                tick: 0,
+                kind: MusicEventKind::NoteOn {
+                    pitch: 60,
+                    velocity: 0.8,
+                },
+            },
+            MusicEvent {
+                tick: 192,
+                kind: MusicEventKind::NoteOff { pitch: 60 },
+            },
+            MusicEvent {
+                tick: 240,
+                kind: MusicEventKind::NoteOn {
+                    pitch: 62,
+                    velocity: 0.8,
+                },
+            },
+            MusicEvent {
+                tick: 241,
+                kind: MusicEventKind::NoteOff { pitch: 62 },
+            },
+        ];
+
+        let mut pass = Vec::new();
+        DensityProcessor::new(0.0).process(&events, 0, &mut pass);
+        assert_eq!(pass, events);
+
+        let mut dense = Vec::new();
+        DensityProcessor::new(0.5).process(&events, 0, &mut dense);
+        let onsets: Vec<u64> = dense
+            .iter()
+            .filter_map(|event| match event.kind {
+                MusicEventKind::NoteOn { .. } => Some(event.tick),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(onsets, vec![0, 60, 120, 180, 192, 240]);
     }
 
     #[test]
