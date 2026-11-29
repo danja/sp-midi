@@ -47,7 +47,17 @@ fn load_f64(atom: &AtomicU64) -> f64 {
     f64::from_bits(atom.load(Ordering::SeqCst))
 }
 
-const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(380.0, 580.0);
+/// Param values are 1-based like MIDI channel labels; MIDI events are 0-based.
+fn channel_number(param_value: i32) -> u8 {
+    (param_value.clamp(1, 16) - 1) as u8
+}
+
+fn channel_matches(event: Channel, selected: u8) -> bool {
+    // A wildcard from the host means "unspecified", so let it through.
+    event.number().is_none_or(|number| number == selected)
+}
+
+const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(380.0, 640.0);
 const INITIAL_ZOOM_FACTOR: f32 = 1.0;
 const RESIZE_HINT: ResizeHint = ResizeHint::resizable().with_min_logical_size(MIN_WINDOW_SIZE);
 
@@ -259,6 +269,10 @@ struct PluginParams {
     midi_trigger: BoolParam,
     #[id = "midi_thru"]
     midi_thru: BoolParam,
+    #[id = "input_channel"]
+    input_channel: IntParam,
+    #[id = "output_channel"]
+    output_channel: IntParam,
     #[id = "self_feedback"]
     self_feedback: BoolParam,
     #[id = "velocity"]
@@ -296,6 +310,12 @@ impl Default for PluginParams {
             .with_value_to_string(formatters::v2s_f32_rounded(2)),
             midi_trigger: BoolParam::new("MIDI Trigger", true),
             midi_thru: BoolParam::new("MIDI Thru", false),
+            input_channel: IntParam::new("Input Channel", 1, IntRange::Linear { min: 1, max: 16 }),
+            output_channel: IntParam::new(
+                "Output Channel",
+                1,
+                IntRange::Linear { min: 1, max: 16 },
+            ),
             self_feedback: BoolParam::new("Self Feedback", true),
             velocity: FloatParam::new("Velocity", 0.8, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_value_to_string(formatters::v2s_f32_rounded(2)),
@@ -391,13 +411,14 @@ fn cancel_voices(
     context: &mut impl ProcessContext<SpMidiVst3>,
     timing: u32,
     voices: &mut [Option<i32>; 128],
+    channel: Channel,
 ) {
     for (key, voice) in voices.iter_mut().enumerate() {
         if let Some(id) = *voice {
             let _ = context.try_send_event(NoteEvent::NoteOff {
                 timing,
                 voice_id: VoiceID::ID(id),
-                channel: Channel::Number(0),
+                channel,
                 key: Key::Number(key as u8),
                 velocity: 0.0,
             });
@@ -651,6 +672,25 @@ fn previous_voice(_pitch: u8, voice: &Cell<i32>) -> i32 {
     voice.get().wrapping_sub(1)
 }
 
+fn cancel_thru_voices(
+    context: &mut impl ProcessContext<SpMidiVst3>,
+    channel: Channel,
+    thru_active: &mut [bool; 128],
+) {
+    for (key, active) in thru_active.iter_mut().enumerate() {
+        if *active {
+            let _ = context.try_send_event(NoteEvent::NoteOff {
+                timing: 0,
+                voice_id: VoiceID::ID(-1 - key as i32),
+                channel,
+                key: Key::Number(key as u8),
+                velocity: 0.0,
+            });
+            *active = false;
+        }
+    }
+}
+
 /// Map a stream tick to a sample offset from `start` using the host's BBT
 /// position. `None` means the event belongs to an earlier part of the current
 /// bar and should be dropped rather than fired in a burst.
@@ -867,6 +907,21 @@ impl NiceEguiApp for SpMidiEditor {
                     "generated tokens seed the next chunk",
                     ACCENT,
                 );
+                ui.add_space(8.0);
+                param_row(
+                    ui,
+                    &setter,
+                    &self.params.input_channel,
+                    "Input Channel",
+                    "trigger/thru listen on MIDI channel 1–16",
+                );
+                param_row(
+                    ui,
+                    &setter,
+                    &self.params.output_channel,
+                    "Output Channel",
+                    "generated and thru notes use MIDI channel 1–16",
+                );
 
                 ui.add_space(12.0);
                 ui.label(RichText::new("ENGINE").size(10.0).strong().color(ACCENT));
@@ -974,6 +1029,8 @@ pub struct SpMidiVst3 {
     active_stream: u32,
     active_voices: [Option<i32>; 128],
     thru_active: [bool; 128],
+    last_input_channel: u8,
+    last_output_channel: Channel,
     transport_was_playing: bool,
     transport_was_sync: bool,
     transport_last_beats: Option<f64>,
@@ -1000,6 +1057,8 @@ impl Default for SpMidiVst3 {
             active_stream: 0,
             active_voices: [None; 128],
             thru_active: [false; 128],
+            last_input_channel: 0,
+            last_output_channel: Channel::Number(0),
             transport_was_playing: false,
             transport_was_sync: false,
             transport_last_beats: None,
@@ -1057,6 +1116,9 @@ impl Plugin for SpMidiVst3 {
         self.active_stream = 0;
         self.active_voices = [None; 128];
         self.thru_active = [false; 128];
+        self.last_input_channel = channel_number(self.params.input_channel.value());
+        self.last_output_channel =
+            Channel::Number(channel_number(self.params.output_channel.value()));
         self.transport_was_playing = false;
         self.transport_was_sync = false;
         self.transport_last_beats = None;
@@ -1098,7 +1160,26 @@ impl Plugin for SpMidiVst3 {
     ) -> ProcessStatus {
         let midi_trigger = self.params.midi_trigger.value();
         let midi_thru = self.params.midi_thru.value();
+        let input_channel = channel_number(self.params.input_channel.value());
+        let output_channel = Channel::Number(channel_number(self.params.output_channel.value()));
         let gate = self.params.velocity_gate.value();
+
+        // Retrieving or changing a channel must not leave notes ringing on the
+        // previous channel, so release them before applying the new routing.
+        if output_channel != self.last_output_channel {
+            cancel_voices(
+                context,
+                0,
+                &mut self.active_voices,
+                self.last_output_channel,
+            );
+            cancel_thru_voices(context, self.last_output_channel, &mut self.thru_active);
+            self.last_output_channel = output_channel;
+        }
+        if input_channel != self.last_input_channel {
+            cancel_thru_voices(context, output_channel, &mut self.thru_active);
+            self.last_input_channel = input_channel;
+        }
 
         // Publish the transport once per buffer. Standalone mode is treated as
         // free-running so the embedded model still plays without a DAW.
@@ -1160,15 +1241,16 @@ impl Plugin for SpMidiVst3 {
                 } => {
                     let key_num = key.number().unwrap_or(60);
                     let vel_i32 = (velocity * 127.0).round() as i32;
-                    if midi_trigger && vel_i32 >= gate {
+                    let from_selected_channel = channel_matches(channel, input_channel);
+                    if from_selected_channel && midi_trigger && vel_i32 >= gate {
                         self.shared.trigger(key_num, velocity);
                     }
-                    if midi_thru && velocity > 0.0 {
+                    if from_selected_channel && midi_thru && velocity > 0.0 {
                         let voice = VoiceID::ID(-1 - i32::from(key_num));
                         let _ = context.try_send_event(NoteEvent::NoteOn {
                             timing,
                             voice_id: voice,
-                            channel,
+                            channel: output_channel,
                             key: Key::Number(key_num),
                             velocity,
                         });
@@ -1182,12 +1264,14 @@ impl Plugin for SpMidiVst3 {
                     ..
                 } => {
                     let key_num = key.number().unwrap_or(60);
-                    if self.thru_active[usize::from(key_num)] {
+                    if channel_matches(channel, input_channel)
+                        && self.thru_active[usize::from(key_num)]
+                    {
                         let voice = VoiceID::ID(-1 - i32::from(key_num));
                         let _ = context.try_send_event(NoteEvent::NoteOff {
                             timing,
                             voice_id: voice,
-                            channel,
+                            channel: output_channel,
                             key: Key::Number(key_num),
                             velocity: 0.0,
                         });
@@ -1199,7 +1283,7 @@ impl Plugin for SpMidiVst3 {
         }
 
         if sync_active && !playing {
-            cancel_voices(context, 0, &mut self.active_voices);
+            cancel_voices(context, 0, &mut self.active_voices, output_channel);
             return ProcessStatus::KeepAlive;
         }
 
@@ -1257,7 +1341,7 @@ impl Plugin for SpMidiVst3 {
             let timing = sample.saturating_sub(start).min((samples - 1) as u64) as u32;
 
             if event.stream_id != self.active_stream {
-                cancel_voices(context, timing, &mut self.active_voices);
+                cancel_voices(context, timing, &mut self.active_voices, output_channel);
                 self.active_stream = event.stream_id;
             }
 
@@ -1270,7 +1354,7 @@ impl Plugin for SpMidiVst3 {
                     let _ = context.try_send_event(NoteEvent::NoteOn {
                         timing,
                         voice_id: VoiceID::ID(voice),
-                        channel: Channel::Number(0),
+                        channel: output_channel,
                         key: Key::Number(key),
                         velocity,
                     });
@@ -1280,7 +1364,7 @@ impl Plugin for SpMidiVst3 {
                     let _ = context.try_send_event(NoteEvent::NoteOff {
                         timing,
                         voice_id: VoiceID::ID(voice),
-                        channel: Channel::Number(0),
+                        channel: output_channel,
                         key: Key::Number(key),
                         velocity: 0.0,
                     });
@@ -1289,7 +1373,7 @@ impl Plugin for SpMidiVst3 {
                     }
                 }
                 RingEventKind::Restart => {
-                    cancel_voices(context, timing, &mut self.active_voices);
+                    cancel_voices(context, timing, &mut self.active_voices, output_channel);
                 }
             }
             self.shared.ring.pop();
@@ -1348,6 +1432,17 @@ mod tests {
         assert_eq!(duration_index_from_velocity(0), 1);
         assert_eq!(duration_index_from_velocity(64), 6);
         assert_eq!(duration_index_from_velocity(127), 11);
+    }
+
+    #[test]
+    fn channels_are_one_based_and_wildcards_pass() {
+        assert_eq!(channel_number(1), 0);
+        assert_eq!(channel_number(16), 15);
+        assert_eq!(channel_number(0), 0);
+        assert_eq!(channel_number(17), 15);
+        assert!(channel_matches(Channel::Wildcard, 0));
+        assert!(channel_matches(Channel::Number(0), 0));
+        assert!(!channel_matches(Channel::Number(1), 0));
     }
 
     #[test]

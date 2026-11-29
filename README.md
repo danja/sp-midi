@@ -105,10 +105,11 @@ standalone mode or a host without usable BBT falls back to the free-running
 
 The dark egui editor groups controls into CLOCK, ROUTING, and ENGINE panels.
 Routing switches include `MIDI Trigger` (NoteOn seeds the next prompt, on by
-default), `MIDI Thru` (off), and `Self Feedback` (on). Engine controls include
-temperature, generated-note velocity, chunk size, lookahead, incoming velocity
-gate, and seed; a status strip shows clock/play state, stream, notes out,
-triggers, and last note.
+default), `MIDI Thru` (off), and `Self Feedback` (on). `Input Channel` (default
+1) filters trigger/thru notes, and `Output Channel` (default 1) routes both
+generated and thru notes. Engine controls include temperature, generated-note
+velocity, chunk size, lookahead, incoming velocity gate, and seed; a status
+strip shows clock/play state, stream, notes out, triggers, and last note.
 
 ```sh
 scripts/build-plugin.sh                 # build .so + standalone

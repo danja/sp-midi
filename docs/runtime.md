@@ -39,11 +39,12 @@ plugin/sp-midi-vst3/assets/model.bin`:
   `N<key> D<velocity-mapped-bucket>` prompt pair; `MIDI Thru` (off) monitors
   incoming notes to the output with separate voice IDs; `Self Feedback` (on)
   feeds each generated chunk back as the next prompt. `<EOS>` always restarts
-  from `<BOS>`.
+  from `<BOS>`. `Input Channel` (default 1) filters trigger/thru notes;
+  `Output Channel` (default 1) routes generated and thru notes. Host notes with
+  a wildcard channel are accepted.
 * Engine controls: tempo (40–240 BPM, free-running only), temperature (0–1 CDF
   cutoff), generated-note velocity (0–1), chunk size (16–128 tokens), lookahead
-  (0.05–1 s), incoming velocity gate (0–127) and RNG seed (0–9999). Output is on
-  MIDI channel 0.
+  (0.05–1 s), incoming velocity gate (0–127) and RNG seed (0–9999).
 * Chunks are decoded, sorted by `(stream, tick)`, and paced to stay within the
   lookahead: in musical beats when synced, in seconds when free-running.
   Note-on and note-off events carry distinct voice IDs and sample-accurate
@@ -66,12 +67,12 @@ inference-only checkpoint. The original training checkpoint is 2.6 MB because
 it carries AdamW moments/velocity, which the runtime never uses.
 
 **Validation so far:** plugin tests cover the SPSC ring, velocity-to-duration
-mapping, BBT scheduling, transport start/loop/locate detection, and embedded
-checkpoint generation; the standalone binary ran with the dummy backend; an
+mapping, one-based channel mapping and wildcard input, BBT scheduling, transport
+start/loop/locate detection, and embedded checkpoint generation; the standalone binary ran with the dummy backend; an
 end-to-end JACK run piped `sp-midi_generator:midi_output` into `jack_midi_dump`
-and produced correctly paired, sample-timed note-on/off messages. That JACK run
-is standalone/free-running, so it validates scheduling and output, not DAW
-transport. The notes were still the usual low-pitch, repetitive 25k-model output
+and produced correctly paired, sample-timed note-on/off messages on MIDI
+channel 1 (status bytes `0x90`/`0x80`). That JACK run is standalone/free-running,
+so it validates scheduling and output, not DAW transport. The notes were still the usual low-pitch, repetitive 25k-model output
 — this validates transport, not musical quality. No DAW was available for
 host-compatibility or real BBT-sync testing.
 
