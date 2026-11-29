@@ -24,8 +24,9 @@ in so the plugin builds even though `data/` is gitignored; regenerate it with
 plugin/sp-midi-vst3/assets/model.bin`:
 
 * `src/runtime.rs` in the main crate loads a `TrainingState` from bytes without
-  optimizer state and provides a streaming `(note|rest, duration)` decoder. No
-  femtoGPT patch is needed: `GPT::infer` already has a per-token callback.
+  optimizer state and provides a streaming `(note|rest, duration)` decoder. The
+  vendored femtoGPT fork adds `infer_with_sampler` while keeping the legacy
+  `infer` callback path, so both CLI and plugin build from this repository alone.
 * The model is built and owned entirely on a background thread because
   `CpuGraph` is not `Send`. Only a lock-free SPSC ring and atomics cross the
   thread boundary, so `process()` does not allocate or block.
@@ -193,9 +194,11 @@ RFC 6295 defines a MIDI payload format, not a general RPC channel.
   and apply the configurable generated-note velocity. `repair_tokens` is
   batch-oriented today; a streaming pair-state decoder is needed so partial
   pairs at the tail are not dropped while generating.
-* `GPT::infer` already exposes a per-token callback, so no femtoGPT change is
-  needed for streaming. The fixed 64-token context means long-term structure
-  beyond ~32 events will still be weak until model quality improves.
+* `GPT::infer` already exposes a per-token callback and the vendored
+  `GPT::infer_with_sampler` also exposes raw logits, so no further femtoGPT
+  change is needed for streaming or sampling. The fixed 64-token context means
+  long-term structure beyond ~32 events will still be weak until model quality
+  improves.
 
 ## Model-engine performance options
 

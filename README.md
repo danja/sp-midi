@@ -33,8 +33,10 @@ Rust is installed at `~/.cargo/bin`. If `cargo` is not on your PATH:
 export PATH="$HOME/.cargo/bin:$PATH"
 ```
 
-The LMD-full files are expected in `data/lmd_full` (gitignored). femtoGPT is a
-relative path dependency at `../femtoGPT`.
+The LMD-full files are expected in `data/lmd_full` (gitignored). A minimal
+femtoGPT v0.2.0 fork is vendored at `vendor/femto-gpt`, so no sibling checkout
+is needed. It adds only `GPT::infer_with_sampler`; the CLI still uses upstream's
+legacy `GPT::infer` CDF-cutoff sampler.
 
 ## Data pipeline
 

@@ -29,9 +29,10 @@ must equal `embedding_degree`), batch 32, dropout 0, AdamW optimizer.
 
 ## Decisions
 
-* Add femtoGPT as a **path dependency** initially (`femto-gpt` at
-  `~/github/femtoGPT`) rather than copying code into this repository. Fork or
-  patch upstream only if a hard blocker appears; record any such patch here.
+* Start with femtoGPT as a path dependency at `~/github/femtoGPT`, but vendor a
+  small fork once live sampling needed raw logits. The fork lives at
+  `vendor/femto-gpt` and adds only `GPT::infer_with_sampler`; everything else
+  stays upstream-compatible.
 * Add `midly` 0.5.3 for MIDI parsing/writing, with its `strict` feature enabled
   so malformed LMD files are detected (see [data-prep.md](data-prep.md)).
 * The project's own crate owns the vocabulary config, dataset manifest, and
@@ -44,8 +45,9 @@ must equal `embedding_degree`), batch 32, dropout 0, AdamW optimizer.
   tokens; 128 or 256 are the first candidates to benchmark.
 * Prerequisite: a Rust toolchain. Installed at `~/.cargo/bin`; non-login shells
   in this environment need `export PATH="$HOME/.cargo/bin:$PATH"`.
-* femtoGPT is now a relative path dependency (`../femtoGPT`), which resolves to
-  the same checkout as `~/github/femtoGPT`. No upstream changes were needed.
+* femtoGPT is now vendored at `vendor/femto-gpt`. A fresh clone therefore builds
+  without a sibling checkout. The only patch is the additive
+  `infer_with_sampler` API; `infer` still delegates to the legacy sampler.
 * `src/model.rs` implements `MidiTokenizer` against femtoGPT's `Tokenizer`
   trait, `ModelConfig` with version checks, checkpoint save/load
   (`TrainingState` via `bincode` + JSON sidecar), and the AdamW LR schedule.
@@ -93,9 +95,10 @@ harness also retains numbered `checkpoint-step-<step>.bin`/`.json` copies so a
 held-out evaluation can pick the best one and copy it to `best.bin`/`best.json`.
 
 Training uses `CpuGraph` with `batch_size: None`, as upstream recommends for
-CPU. Generation uses the same model type with `infer`. The wrapper does not
-patch femtoGPT: long runs call `train_cpu` once per shard/segment, resuming
-from `model.bin` each time. `scripts/train-dev.sh` exposes this as
+CPU. CLI generation uses the same model type with `infer`; the live plugin uses
+the vendored fork's `infer_with_sampler` for grammar-aware sampling. No further
+femtoGPT changes are needed: long runs call `train_cpu` once per shard/segment,
+resuming from `model.bin` each time. `scripts/train-dev.sh` exposes this as
 `SHARD_INDEX`/`SHARD_COUNT`.
 
 ## Open questions

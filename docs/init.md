@@ -8,6 +8,6 @@ The training will be done with data from the [Lakh Midi Dataset](https://colinra
 
 The midi files will have track data extracted into arrays that will ultimately be represented as a string of tokens formed from a construction like `((note, duration)(silence, duration))+`. There is a *lot* of data so the preparation code needs to be fast - it will be implemented in Rust. It will also be necessary to use a small subset of the data during system development - say 1,000 midi files. The plan for this should go in [data-prep.md](data-prep.md)
 
-The transformer model will be based on [femtoGPT](https://github.com/keyvank/femtoGPT), locally at `~/github/femtoGPT`
+The transformer model will be based on [femtoGPT](https://github.com/keyvank/femtoGPT). It began as a local checkout at `~/github/femtoGPT` and is now vendored in this repository at `vendor/femto-gpt` (with only an additive `infer_with_sampler` patch).
 
 In the first instance femtoGPT will be wrapped in an API such that a stream of data may be fed into it during training and generative phases, with an output stream available in the latter phase. 

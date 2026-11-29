@@ -73,8 +73,8 @@ unit test.
 Raw femtoGPT sampling is **not grammar-aware**: an untrained 5-step model
 produced 20 tokens of which 8 had to be dropped before decoding. `repair_tokens`
 keeps only complete pairs, so output is always valid but musically degraded
-until the model learns the grammar. The live plugin now patches femtoGPT with
-`infer_with_sampler` and masks invalid tokens; the CLI still uses `infer`.
+until the model learns the grammar. The live plugin uses the vendored femtoGPT
+fork's `infer_with_sampler` to mask invalid tokens; the CLI still uses `infer`.
 
 ## Evaluation of the `dev-1500` samples
 
