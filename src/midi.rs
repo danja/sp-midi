@@ -14,6 +14,8 @@ pub struct Note {
     pub onset: u32,
     pub pitch: u8,
     pub duration: u32,
+    /// MIDI velocity 1..=127.
+    pub velocity: u8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -45,18 +47,19 @@ fn normalized_tick(tick: u32, ppq: u16) -> u32 {
 }
 
 fn close_note(
-    active: &mut HashMap<(u8, u8), u32>,
+    active: &mut HashMap<(u8, u8), (u32, u8)>,
     notes: &mut Vec<Note>,
     key: (u8, u8),
     tick: u32,
 ) -> bool {
-    if let Some(onset) = active.remove(&key) {
+    if let Some((onset, velocity)) = active.remove(&key) {
         let duration = tick.saturating_sub(onset);
         if duration > 0 {
             notes.push(Note {
                 onset,
                 pitch: key.1,
                 duration,
+                velocity,
             });
         }
         true
@@ -84,7 +87,7 @@ pub fn extract_notes(bytes: &[u8]) -> Result<FileNotes> {
 
     for track in &smf.tracks {
         let mut track_notes = TrackNotes::default();
-        let mut active: HashMap<(u8, u8), u32> = HashMap::new();
+        let mut active: HashMap<(u8, u8), (u32, u8)> = HashMap::new();
         let mut tick = 0u32;
 
         for event in track {
@@ -107,7 +110,10 @@ pub fn extract_notes(bytes: &[u8]) -> Result<FileNotes> {
                     ) {
                         track_notes.dangling_closed += 1;
                     }
-                    active.insert(key, normalized_tick(tick, ppq));
+                    active.insert(
+                        key,
+                        (normalized_tick(tick, ppq), vel.as_int().clamp(1, 127)),
+                    );
                 }
                 MidiMessage::NoteOff { key, .. } | MidiMessage::NoteOn { key, vel: _ } => {
                     let key = (channel, key.as_int());
@@ -137,11 +143,11 @@ pub fn extract_notes(bytes: &[u8]) -> Result<FileNotes> {
 /// Write decoded note events back to a single-track Standard MIDI File.
 pub fn write_notes_midi(notes: &[Note], path: &Path) -> Result<()> {
     let channel = u4::try_from(0).expect("channel 0 is valid");
-    let velocity = u7::try_from(100).expect("velocity 100 is valid");
     let mut scheduled: Vec<(u32, u8, TrackEvent<'static>)> = Vec::with_capacity(notes.len() * 2);
 
     for note in notes {
         let key = u7::try_from(note.pitch).context("pitch out of MIDI range")?;
+        let velocity = u7::try_from(note.velocity.clamp(1, 127)).expect("velocity in range");
         let end = note.onset + note.duration.max(1);
         scheduled.push((
             note.onset,
@@ -209,11 +215,13 @@ mod tests {
                 onset: 0,
                 pitch: 60,
                 duration: 96,
+                velocity: 100,
             },
             Note {
                 onset: 96,
                 pitch: 64,
                 duration: 48,
+                velocity: 80,
             },
         ];
         let path = std::env::temp_dir().join(format!("sp-midi-{}.mid", std::process::id()));

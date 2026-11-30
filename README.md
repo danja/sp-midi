@@ -12,20 +12,21 @@ See [docs/index.md](docs/index.md) for the living design documents.
 The full dev path is wired end to end: inventory → seeded manifest → strict MIDI
 extraction → token validation → deterministic train/validation split → femtoGPT
 training/checkpoints → token stream and MIDI generation → held-out evaluation.
-A 1,500-step run reduced loss from `4.99` to a ~`2.16` final training window;
-best-checkpoint held-out loss was `2.93`. Scaling to 5,000 files with 7,500
-steps improved it to `2.76`, 10,000 files with 15,000 steps to `2.44`,
-25,000 files with 37,000 steps to `1.80`, and a sharded 50,000-file /
-75,000-step run to `1.63`. Output is grammatically valid and increasingly
-varied, but still short and repetitive rather than musical; much of the earlier
-"rest collapse" was caused by misusing femtoGPT's CDF-cutoff temperature
-parameter. The live plugin now samples from raw logits with a grammar mask,
-softmax temperature, top-k/top-p and repetition penalty; the CLI keeps the
-legacy CDF cutoff. The 50k model improves every fixed holdout, but its samples
-collapse more often, so the live plugin still embeds the 25k checkpoint.
-Generation runs
-at ~66 tokens/s with ~19 MB RSS on this CPU, comfortably faster than real-time
-playback.
+
+The token format is **vocab v2**: 166 symbols with note triples `N V D`
+(pitch, velocity bin, duration) and rest pairs `R D`. Velocity is quantized to 8
+bins and durations use 26 buckets up to 8192 ticks. V2 checkpoints/token streams
+are incompatible with v1 `N D` data.
+
+Prior v1 dev runs reached held-out loss `2.93` (1.5k), `2.76` (5k/7.5k), `2.44`
+(10k/15k), `1.80` (25k/37k), and `1.63` (50k/75k). Those results are useful as
+baselines, but a full v2 training run is needed before comparing quality.
+
+The live plugin samples from raw logits with a grammar mask, softmax
+temperature, top-k/top-p and repetition penalty; the CLI keeps the legacy
+CDF-cutoff sampler. The embedded plugin checkpoint is currently a tiny v2 smoke
+checkpoint for build/test compatibility; replace it with a trained v2 checkpoint
+before musical evaluation.
 
 ## Setup
 
@@ -97,26 +98,30 @@ cargo run --release -- generate --checkpoint data/dev/probe.bin \
 
 Training resumes when `--checkpoint` already exists and the config matches.
 Generation writes `sample.tok` and `sample.mid`. `sp-midi strip-checkpoint
---input data/dev/runs/dev25-37000/best.bin --output inference.bin` exports a
-weight-only checkpoint (858 KB vs 2.6 MB) for embedding in the plugin.
+--input <run>/best.bin --output inference.bin` exports a weight-only checkpoint
+(optimizer state removed) for embedding in the plugin.
 
 Run `cargo test` for unit tests.
 
 ## Live VST3 plugin
 
-`plugin/sp-midi-vst3` is a self-contained VST3/CLAP instrument with the 25k best
-checkpoint embedded. It generates notes on a background thread and emits them to
-the host's MIDI output with sample-accurate timing. `Transport Sync` is on by
-default: in VST3/CLAP hosts it follows DAW tempo, play state, and BBT position;
-standalone mode or a host without usable BBT falls back to the free-running
-`Tempo` parameter. No offline switch is needed: a synced host that processes
-much faster than real time, submits an unusually large buffer, or advances the
-sample position while stopped is treated as rendering for that block; a playing
-transport with frozen/stepping host clocks is detected too. The plugin asks the
-generator for the ticks it needs, restarts the sample timeline at frame 0 while
-remembering the stream tick where it began, and drains the event ring while
-waiting. Normal playback never takes the waiting path. Incoming NoteOns seed the
-next generated chunk without discarding notes already queued.
+`plugin/sp-midi-vst3` is a self-contained VST3/CLAP instrument with an embedded
+checkpoint. It generates notes on a background thread and emits them to the
+host's MIDI output with sample-accurate timing. The checked-in asset is
+currently a tiny v2 smoke checkpoint; replace it with a trained v2 checkpoint
+for real musical output.
+
+`Transport Sync` is on by default: in VST3/CLAP hosts it follows DAW tempo, play
+state, and BBT position; standalone mode or a host without usable BBT falls back
+to the free-running `Tempo` parameter. No offline switch is needed: a synced
+host that processes much faster than real time, submits an unusually large
+buffer, or advances the sample position while stopped is treated as rendering
+for that block; a playing transport with frozen/stepping host clocks is detected
+too. The plugin asks the generator for the ticks it needs, restarts the sample
+timeline at frame 0 while remembering the stream tick where it began, and drains
+the event ring while waiting. Normal playback never takes the waiting path.
+Incoming NoteOns seed the next generated chunk without discarding notes already
+queued.
 
 The dark egui editor uses two columns: CLOCK/ROUTING on the left and ENGINE on
 the right, with the live status strip pinned above them.
@@ -128,10 +133,9 @@ lines on consecutive channels from `Output Channel`, wrapping at 16; only the
 first line is seeded by a host NoteOn. Engine controls include softmax
 `Temperature` (default 0.9 T), `Top K` (40), `Top P` (0.92),
 `Repetition Penalty` (1.08), generated-note velocity, `Density` (default 0.5),
-chunk size, lookahead, incoming velocity gate, and seed. Sampling masks out tokens that
-would break the `(note|rest, duration)` grammar. `Density = 0` passes tokens
-through unchanged; higher values split long notes and fill long gaps with
-short pentatonic notes.
+chunk size, lookahead, incoming velocity gate, and seed. Sampling masks out tokens that would break the `N V D` / `R D` grammar.
+`Density = 0` passes tokens through unchanged; higher values split long notes
+and fill long gaps with short pentatonic notes.
 The status strip shows clock/play state, queued-versus-sent/refused notes,
 triggers, voice count, stream, and last note. Counters are cumulative for the
 plugin instance, so render figures survive activation cycles. Raising `Voice Stack`

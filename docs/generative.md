@@ -30,12 +30,12 @@ compared.
    versions must match.
 2. Encode the prompt into `Vec<usize>`; reject unknown symbols.
 3. Call `infer_with_sampler` with a grammar-aware top-k/top-p sampler. The
-   sampler masks tokens that would break the `(note|rest, duration)` grammar and
-   applies a repetition penalty. Streaming at this boundary is deliberate: the
-   same callback can later feed a plugin or audio thread rather than a file writer.
-4. Repair the raw token IDs into valid `(note|rest, duration)` pairs as a safety
-   net, decode to event arrays, map quantized ticks back to MIDI timing, and
-   write the file.
+   sampler masks tokens that would break the `N V D` / `R D` grammar and applies
+   a repetition penalty. Streaming at this boundary is deliberate: the same
+   callback can later feed a plugin or audio thread rather than a file writer.
+4. Repair the raw token IDs into valid `N V D` / `R D` events as a safety net,
+   decode to event arrays, map quantized ticks/velocities back to MIDI, and write
+   the file.
 
 ## Quality checks
 

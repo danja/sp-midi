@@ -1,11 +1,11 @@
 {
   "config_version": 1,
-  "vocab_version": 1,
-  "vocab_size": 147,
-  "embedding_degree": 64,
-  "num_tokens": 64,
-  "num_layers": 4,
-  "num_heads": 4,
+  "vocab_version": 2,
+  "vocab_size": 166,
+  "embedding_degree": 32,
+  "num_tokens": 32,
+  "num_layers": 2,
+  "num_heads": 2,
   "head_size": 16,
   "dropout": 0.0,
   "seed": 42

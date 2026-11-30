@@ -20,7 +20,8 @@ use std::path::Path;
 
 use crate::model::{build_model, ModelConfig};
 use crate::tokens::{
-    BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, PAD_ID, REST_ID, VOCAB_SIZE,
+    velocity_bin_value, BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, PAD_ID,
+    REST_ID, VELOCITY_ID_START, VOCAB_SIZE,
 };
 
 /// Sampling options for grammar-aware generation.
@@ -45,22 +46,22 @@ impl Default for SamplingOptions {
     }
 }
 
-/// The token grammar is strict: `N*`/`R` must be followed by `D*`, and `D*` by
-/// another note/rest or a stream boundary. Masking at sampling time avoids
-/// wasting tokens on pairs the decoder would have to repair.
+/// The token grammar is strict: notes are `N V D`, rests are `R D`.
+/// Masking at sampling time avoids wasting tokens on invalid sequences.
 pub fn token_allowed(last: usize, token: usize) -> bool {
     if token == PAD_ID || token >= VOCAB_SIZE {
         return false;
     }
-    let expects_duration = last == REST_ID || (NOTE_ID_START..DURATION_ID_START).contains(&last);
-    if expects_duration {
-        (DURATION_ID_START..VOCAB_SIZE).contains(&token)
-    } else {
-        token == BOS_ID
-            || token == EOS_ID
-            || token == REST_ID
-            || (NOTE_ID_START..DURATION_ID_START).contains(&token)
+    if (NOTE_ID_START..VELOCITY_ID_START).contains(&last) {
+        return (VELOCITY_ID_START..DURATION_ID_START).contains(&token);
     }
+    if (VELOCITY_ID_START..DURATION_ID_START).contains(&last) || last == REST_ID {
+        return (DURATION_ID_START..VOCAB_SIZE).contains(&token);
+    }
+    token == BOS_ID
+        || token == EOS_ID
+        || token == REST_ID
+        || (NOTE_ID_START..VELOCITY_ID_START).contains(&token)
 }
 
 /// Grammar-aware top-k/top-p sampler over raw model logits.
@@ -155,15 +156,14 @@ pub struct MusicEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {
-    Note(u8),
+    Note { pitch: u8, velocity: Option<u8> },
     Rest,
 }
 
 /// Streaming equivalent of [`crate::tokens::repair_tokens`].
 ///
-/// Feed every token from `GPT::infer`'s callback into `push()`. Incomplete pairs
-/// at the tail are simply dropped, which is why a generated stream is always a
-/// sequence of complete musical events.
+/// Feed every token from `GPT::infer`'s callback into `push()`. Incomplete note
+/// triples or rest pairs at the tail are simply dropped.
 #[derive(Debug, Default)]
 pub struct StreamingDecoder {
     tick: u64,
@@ -196,28 +196,44 @@ impl StreamingDecoder {
                 self.reset();
             }
             REST_ID => self.pending = Some(Pending::Rest),
-            token if (NOTE_ID_START..DURATION_ID_START).contains(&token) => {
-                self.pending = Some(Pending::Note((token - NOTE_ID_START) as u8));
+            token if (NOTE_ID_START..VELOCITY_ID_START).contains(&token) => {
+                self.pending = Some(Pending::Note {
+                    pitch: (token - NOTE_ID_START) as u8,
+                    velocity: None,
+                });
+            }
+            token if (VELOCITY_ID_START..DURATION_ID_START).contains(&token) => {
+                if let Some(Pending::Note { pitch, .. }) = self.pending {
+                    self.pending = Some(Pending::Note {
+                        pitch,
+                        velocity: Some((token - VELOCITY_ID_START) as u8),
+                    });
+                }
             }
             token if (DURATION_ID_START..VOCAB_SIZE).contains(&token) => {
                 if let Some(pending) = self.pending.take() {
                     let ticks = u64::from(DURATION_TICKS[token - DURATION_ID_START]);
-                    if let Pending::Note(pitch) = pending {
-                        out.push(MusicEvent {
-                            tick: self.tick,
-                            kind: MusicEventKind::NoteOn {
-                                pitch,
-                                velocity: 0.8,
-                            },
-                        });
-                        out.push(MusicEvent {
-                            tick: self.tick + ticks,
-                            kind: MusicEventKind::NoteOff { pitch },
-                        });
+                    match pending {
+                        Pending::Note { pitch, velocity } => {
+                            let velocity = velocity
+                                .map(|v| velocity_bin_value(v as usize))
+                                .unwrap_or(80);
+                            out.push(MusicEvent {
+                                tick: self.tick,
+                                kind: MusicEventKind::NoteOn {
+                                    pitch,
+                                    velocity: velocity as f32 / 127.0,
+                                },
+                            });
+                            out.push(MusicEvent {
+                                tick: self.tick + ticks,
+                                kind: MusicEventKind::NoteOff { pitch },
+                            });
+                        }
+                        Pending::Rest => {}
                     }
                     self.tick += ticks;
                 }
-                // A duration without a note/rest is dropped, as in repair_tokens.
             }
             _ => {}
         }
@@ -309,14 +325,16 @@ mod tests {
     }
 
     #[test]
-    fn decodes_note_rest_and_duration_pairs() {
+    fn decodes_note_rest_and_duration_triples() {
         let tokens = [
             BOS_ID,
             NOTE_ID_START + 60,
+            VELOCITY_ID_START + 6,
             DURATION_ID_START + 12, // 96 ticks
             REST_ID,
             DURATION_ID_START + 4, // 6 ticks
             NOTE_ID_START + 67,
+            VELOCITY_ID_START + 4,
             DURATION_ID_START + 5, // 8 ticks
         ];
         let events = push_all(&mut StreamingDecoder::new(), &tokens);
@@ -326,7 +344,7 @@ mod tests {
             events[0].kind,
             MusicEventKind::NoteOn {
                 pitch: 60,
-                velocity: 0.8
+                velocity: velocity_bin_value(6) as f32 / 127.0
             }
         );
         assert_eq!(events[1].tick, 96);
@@ -336,7 +354,7 @@ mod tests {
             events[2].kind,
             MusicEventKind::NoteOn {
                 pitch: 67,
-                velocity: 0.8
+                velocity: velocity_bin_value(4) as f32 / 127.0
             }
         );
         assert_eq!(events[3].tick, 110);
@@ -368,8 +386,9 @@ mod tests {
     fn drops_unpaired_tokens_like_repair_tokens() {
         let tokens = [
             BOS_ID,
-            NOTE_ID_START + 60,
-            NOTE_ID_START + 61, // replaces the unpaired note
+            NOTE_ID_START + 60, // missing V,D - replaced
+            NOTE_ID_START + 61,
+            VELOCITY_ID_START + 5,
             DURATION_ID_START + 2,
             DURATION_ID_START + 3, // bare duration is ignored
         ];
@@ -379,7 +398,7 @@ mod tests {
             events[0].kind,
             MusicEventKind::NoteOn {
                 pitch: 61,
-                velocity: 0.8
+                velocity: velocity_bin_value(5) as f32 / 127.0
             }
         );
     }
@@ -389,10 +408,12 @@ mod tests {
         let tokens = [
             BOS_ID,
             NOTE_ID_START + 60,
+            VELOCITY_ID_START + 4,
             DURATION_ID_START + 1,
             EOS_ID,
             BOS_ID,
             NOTE_ID_START + 64,
+            VELOCITY_ID_START + 4,
             DURATION_ID_START + 1,
         ];
         let events = push_all(&mut StreamingDecoder::new(), &tokens);
@@ -404,16 +425,18 @@ mod tests {
                 && event.kind
                     == MusicEventKind::NoteOn {
                         pitch: 64,
-                        velocity: 0.8,
+                        velocity: velocity_bin_value(4) as f32 / 127.0,
                     }
         }));
     }
 
     #[test]
-    fn sampler_grammar_requires_note_duration_pairs() {
+    fn sampler_grammar_requires_note_velocity_duration_triples() {
         assert!(token_allowed(BOS_ID, NOTE_ID_START));
         assert!(token_allowed(BOS_ID, REST_ID));
-        assert!(token_allowed(NOTE_ID_START, DURATION_ID_START));
+        assert!(token_allowed(NOTE_ID_START, VELOCITY_ID_START));
+        assert!(!token_allowed(NOTE_ID_START, DURATION_ID_START));
+        assert!(token_allowed(VELOCITY_ID_START, DURATION_ID_START));
         assert!(token_allowed(REST_ID, DURATION_ID_START));
         assert!(!token_allowed(NOTE_ID_START, NOTE_ID_START));
         assert!(token_allowed(DURATION_ID_START, NOTE_ID_START));

@@ -8,10 +8,15 @@ use crate::midi::Note;
 /// Normalized timing resolution: ticks per quarter note.
 pub const TICKS_PER_QUARTER: u32 = 96;
 
-/// Duration buckets in normalized ticks, from a 96th note to two whole notes.
-pub const DURATION_TICKS: [u32; 15] = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192];
+/// Duration buckets in normalized ticks. Extended beyond two whole notes to
+/// reduce clamping on long notes in the full LMD corpus.
+pub const DURATION_TICKS: [u32; 26] = [
+    1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048,
+    3072, 4096, 6144, 8192,
+];
 
 pub const NOTE_COUNT: usize = 128;
+pub const VELOCITY_BINS: usize = 8;
 pub const REST_TOKEN: &str = "R";
 pub const BOS_TOKEN: &str = "<BOS>";
 pub const EOS_TOKEN: &str = "<EOS>";
@@ -25,7 +30,8 @@ pub const EOS_ID: usize = 1;
 pub const PAD_ID: usize = 2;
 pub const REST_ID: usize = 3;
 pub const NOTE_ID_START: usize = REST_ID + 1;
-pub const DURATION_ID_START: usize = NOTE_ID_START + NOTE_COUNT;
+pub const VELOCITY_ID_START: usize = NOTE_ID_START + NOTE_COUNT;
+pub const DURATION_ID_START: usize = VELOCITY_ID_START + VELOCITY_BINS;
 pub const VOCAB_SIZE: usize = DURATION_ID_START + DURATION_TICKS.len();
 
 /// Quantize a duration to the nearest bucket.
@@ -53,17 +59,37 @@ pub fn note_token(pitch: u8) -> String {
     format!("N{pitch}")
 }
 
+pub fn velocity_token(index: usize) -> String {
+    format!("V{index}")
+}
+
 pub fn duration_token(index: usize) -> String {
     format!("D{index}")
 }
 
+/// Quantize a MIDI velocity (1..=127) into a velocity bin.
+pub fn quantize_velocity(velocity: u8) -> usize {
+    let velocity = velocity.clamp(1, 127) as usize;
+    ((velocity - 1) * VELOCITY_BINS / 127).min(VELOCITY_BINS - 1)
+}
+
+/// Representative MIDI velocity for a velocity bin.
+pub fn velocity_bin_value(index: usize) -> u8 {
+    let index = index.min(VELOCITY_BINS - 1);
+    let value = 1 + (index * 127 + VELOCITY_BINS / 2) / VELOCITY_BINS;
+    value.clamp(1, 127) as u8
+}
+
 /// All symbols in ID order. Keep this stable: checkpoints depend on it.
 pub fn vocabulary() -> Vec<String> {
-    let mut symbols = Vec::with_capacity(3 + 1 + NOTE_COUNT + DURATION_TICKS.len());
+    let mut symbols = Vec::with_capacity(3 + 1 + NOTE_COUNT + VELOCITY_BINS + DURATION_TICKS.len());
     symbols.extend(SPECIAL_TOKENS.iter().map(|s| (*s).to_string()));
     symbols.push(REST_TOKEN.to_string());
     for pitch in 0..NOTE_COUNT {
         symbols.push(note_token(pitch as u8));
+    }
+    for index in 0..VELOCITY_BINS {
+        symbols.push(velocity_token(index));
     }
     for index in 0..DURATION_TICKS.len() {
         symbols.push(duration_token(index));
@@ -106,10 +132,12 @@ pub fn encode_stream(notes: &[Note]) -> (String, usize) {
             continue;
         }
 
-        let (index, ticks, overflowed) = quantize_duration(duration);
+        let (duration_index, ticks, overflowed) = quantize_duration(duration);
         overflows += usize::from(overflowed);
+        let velocity_index = quantize_velocity(note.velocity);
         pieces.push(note_token(note.pitch));
-        pieces.push(duration_token(index));
+        pieces.push(velocity_token(velocity_index));
+        pieces.push(duration_token(duration_index));
         cursor = note.onset + ticks;
     }
 
@@ -120,7 +148,7 @@ pub fn encode_stream(notes: &[Note]) -> (String, usize) {
 /// Decode a canonical stream back into note events.
 ///
 /// This validates the grammar and is used to check generated output. Timing is
-/// approximate because durations were quantized on encoding.
+/// approximate because durations and velocities were quantized on encoding.
 pub fn decode_stream(stream: &str) -> Result<Vec<Note>, String> {
     let mut parts = stream.split_whitespace();
     if parts.next() != Some(BOS_TOKEN) {
@@ -151,6 +179,22 @@ pub fn decode_stream(stream: &str) -> Result<Vec<Note>, String> {
             return Err(format!("expected note or rest, found: {symbol}"));
         };
 
+        let velocity = if pitch.is_some() {
+            let velocity_symbol = parts
+                .next()
+                .ok_or_else(|| format!("missing velocity after {symbol}"))?;
+            let index: usize = velocity_symbol
+                .strip_prefix('V')
+                .and_then(|raw| raw.parse().ok())
+                .ok_or_else(|| format!("bad velocity symbol: {velocity_symbol}"))?;
+            if index >= VELOCITY_BINS {
+                return Err(format!("velocity bucket out of range: {velocity_symbol}"));
+            }
+            velocity_bin_value(index)
+        } else {
+            0
+        };
+
         let duration_symbol = parts
             .next()
             .ok_or_else(|| format!("missing duration after {symbol}"))?;
@@ -167,6 +211,7 @@ pub fn decode_stream(stream: &str) -> Result<Vec<Note>, String> {
                 onset: cursor,
                 pitch,
                 duration: ticks,
+                velocity,
             });
         }
         cursor += ticks;
@@ -176,10 +221,8 @@ pub fn decode_stream(stream: &str) -> Result<Vec<Note>, String> {
 
 /// Extract a valid token sequence from arbitrary model output.
 ///
-/// Raw sampling can emit two notes in a row or a duration without a note. This
-/// pass keeps only complete `(note|rest, duration)` pairs and wraps them in
-/// `<BOS>`/`<EOS>` so the decoder and MIDI writer never see broken grammar.
-/// Returns the repaired IDs and the number of dropped tokens.
+/// Keeps only complete note triples `(N, V, D)` and rest pairs `(R, D)`, wrapped
+/// in `<BOS>`/`<EOS>`. Returns the repaired IDs and the number of dropped tokens.
 pub fn repair_tokens(tokens: &[usize]) -> (Vec<usize>, usize) {
     let mut repaired = vec![BOS_ID];
     let mut dropped = 0usize;
@@ -191,19 +234,34 @@ pub fn repair_tokens(tokens: &[usize]) -> (Vec<usize>, usize) {
             index += 1;
             continue;
         }
-        let is_event = token == REST_ID || (NOTE_ID_START..DURATION_ID_START).contains(&token);
-        if !is_event {
+        if token == REST_ID {
+            if let Some(next) = tokens.get(index + 1).copied() {
+                if (DURATION_ID_START..VOCAB_SIZE).contains(&next) {
+                    repaired.push(token);
+                    repaired.push(next);
+                    index += 2;
+                    continue;
+                }
+            }
             dropped += 1;
             index += 1;
             continue;
         }
-        if let Some(next) = tokens.get(index + 1).copied() {
-            if (DURATION_ID_START..VOCAB_SIZE).contains(&next) {
+        if (NOTE_ID_START..VELOCITY_ID_START).contains(&token) {
+            let vel = tokens.get(index + 1).copied();
+            let dur = tokens.get(index + 2).copied();
+            if matches!(vel, Some(v) if (VELOCITY_ID_START..DURATION_ID_START).contains(&v))
+                && matches!(dur, Some(d) if (DURATION_ID_START..VOCAB_SIZE).contains(&d))
+            {
                 repaired.push(token);
-                repaired.push(next);
-                index += 2;
+                repaired.push(vel.unwrap());
+                repaired.push(dur.unwrap());
+                index += 3;
                 continue;
             }
+            dropped += 1;
+            index += 1;
+            continue;
         }
         dropped += 1;
         index += 1;
@@ -221,17 +279,21 @@ mod tests {
     fn quantizes_known_durations() {
         assert_eq!(quantize_duration(96), (12, 96, false));
         assert_eq!(quantize_duration(1), (0, 1, false));
-        assert_eq!(quantize_duration(500), (14, 192, true));
+        assert_eq!(quantize_duration(500), (17, 512, false));
+        assert_eq!(quantize_duration(20_000), (25, 8192, true));
     }
 
     #[test]
     fn vocabulary_size_and_order() {
         let vocab = vocabulary();
-        assert_eq!(vocab.len(), 3 + 1 + 128 + 15);
+        assert_eq!(vocab.len(), 3 + 1 + 128 + 8 + 26);
         assert_eq!(&vocab[..4], &["<BOS>", "<EOS>", "<PAD>", "R"]);
-        assert_eq!(vocab[4], "N0");
-        assert_eq!(vocab[131], "N127");
-        assert_eq!(vocab[132], "D0");
+        assert_eq!(vocab[NOTE_ID_START], "N0");
+        assert_eq!(vocab[NOTE_ID_START + 127], "N127");
+        assert_eq!(vocab[VELOCITY_ID_START], "V0");
+        assert_eq!(vocab[VELOCITY_ID_START + 7], "V7");
+        assert_eq!(vocab[DURATION_ID_START], "D0");
+        assert_eq!(vocab[VOCAB_SIZE - 1], "D25");
     }
 
     #[test]
@@ -241,21 +303,24 @@ mod tests {
                 onset: 0,
                 pitch: 60,
                 duration: 96,
+                velocity: 100,
             },
             Note {
                 onset: 0,
                 pitch: 64,
                 duration: 96,
+                velocity: 80,
             },
             Note {
                 onset: 192,
                 pitch: 67,
                 duration: 48,
+                velocity: 64,
             },
         ];
         let (stream, overflows) = encode_stream(&notes);
         assert_eq!(overflows, 0);
-        assert_eq!(stream, "<BOS> N60 D12 N64 D12 R D12 N67 D10 <EOS>");
+        assert_eq!(stream, "<BOS> N60 V6 D12 N64 V4 D12 R D12 N67 V3 D10 <EOS>");
     }
 
     #[test]
@@ -265,11 +330,13 @@ mod tests {
                 onset: 0,
                 pitch: 60,
                 duration: 96,
+                velocity: 100,
             },
             Note {
                 onset: 192,
                 pitch: 67,
                 duration: 48,
+                velocity: 64,
             },
         ];
         let (stream, _) = encode_stream(&notes);
@@ -279,14 +346,19 @@ mod tests {
         assert_eq!(decoded[1].pitch, 67);
         assert_eq!(decoded[0].duration, 96);
         assert_eq!(decoded[1].onset, 192);
+        assert_eq!(
+            decoded[0].velocity,
+            velocity_bin_value(quantize_velocity(100))
+        );
     }
 
     #[test]
     fn rejects_malformed_streams() {
-        assert!(decode_stream("N60 D12 <EOS>").is_err());
-        assert!(decode_stream("<BOS> N60 <EOS>").is_err());
-        assert!(decode_stream("<BOS> N60 D99 <EOS>").is_err());
-        assert!(decode_stream("<BOS> N60 D12").is_err());
+        assert!(decode_stream("N60 V6 D12 <EOS>").is_err());
+        assert!(decode_stream("<BOS> N60 D12 <EOS>").is_err());
+        assert!(decode_stream("<BOS> N60 V9 D12 <EOS>").is_err());
+        assert!(decode_stream("<BOS> N60 V6 D99 <EOS>").is_err());
+        assert!(decode_stream("<BOS> N60 V6 D12").is_err());
     }
 
     #[test]
@@ -295,27 +367,39 @@ mod tests {
             BOS_ID,
             NOTE_ID_START + 60,
             NOTE_ID_START + 61,
+            VELOCITY_ID_START + 4,
             DURATION_ID_START + 12,
             PAD_ID,
             REST_ID,
             DURATION_ID_START + 4,
-            EOS_ID,
             DURATION_ID_START + 2,
+            EOS_ID,
         ];
         let (repaired, dropped) = repair_tokens(&raw);
         assert_eq!(dropped, 2);
-        let vocab = vocabulary();
-        let stream = repaired
-            .iter()
-            .map(|id| vocab[*id].as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let notes = decode_stream(&stream).expect("repaired stream decodes");
-        assert_eq!(notes.len(), 1);
+        assert_eq!(
+            repaired,
+            vec![
+                BOS_ID,
+                NOTE_ID_START + 61,
+                VELOCITY_ID_START + 4,
+                DURATION_ID_START + 12,
+                REST_ID,
+                DURATION_ID_START + 4,
+                EOS_ID,
+            ]
+        );
     }
 
     #[test]
     fn vocabulary_constants_agree() {
-        assert_eq!(vocabulary().len(), VOCAB_SIZE);
+        let vocab = vocabulary();
+        assert_eq!(vocab.len(), VOCAB_SIZE);
+        assert_eq!(vocab[BOS_ID], BOS_TOKEN);
+        assert_eq!(vocab[EOS_ID], EOS_TOKEN);
+        assert_eq!(vocab[REST_ID], REST_TOKEN);
+        assert_eq!(vocab[NOTE_ID_START], "N0");
+        assert_eq!(vocab[VELOCITY_ID_START], "V0");
+        assert_eq!(vocab[DURATION_ID_START], "D0");
     }
 }

@@ -16,17 +16,17 @@ The server design below is kept for the multi-client/shared-control case.
 
 ## Implemented: self-contained VST3/CLAP plugin
 
-`plugin/sp-midi-vst3` is a nice-plug plugin that embeds a stripped copy of the
-25k best checkpoint (`plugin/sp-midi-vst3/assets/model.bin`, 858 KB) with
-`include_bytes!` and generates MIDI notes continuously. This asset is checked
-in so the plugin builds even though `data/` is gitignored; regenerate it with
+`plugin/sp-midi-vst3` is a nice-plug plugin that embeds a checkpoint
+(`plugin/sp-midi-vst3/assets/model.bin`) with `include_bytes!` and generates
+MIDI notes continuously. The checked-in asset is currently a tiny v2 smoke
+checkpoint for build/test compatibility; regenerate a production asset with
 `sp-midi strip-checkpoint --input <run>/best.bin --output
-plugin/sp-midi-vst3/assets/model.bin`:
+plugin/sp-midi-vst3/assets/model.bin` (and matching `.json`).
 
 * `src/runtime.rs` in the main crate loads a `TrainingState` from bytes without
-  optimizer state and provides a streaming `(note|rest, duration)` decoder. The
-  vendored femtoGPT fork adds `infer_with_sampler` while keeping the legacy
-  `infer` callback path, so both CLI and plugin build from this repository alone.
+  optimizer state and provides a streaming `N V D` / `R D` decoder. The vendored
+  femtoGPT fork adds `infer_with_sampler` while keeping the legacy `infer`
+  callback path, so both CLI and plugin build from this repository alone.
 * The model is built and owned entirely on a background thread. Only a lock-free
   SPSC ring and atomics cross the thread boundary, so `process()` never
   allocates. The generator is pull-based: each block publishes the tick it will
@@ -60,14 +60,15 @@ plugin/sp-midi-vst3/assets/model.bin`:
   inference. Free-running mode needs no render detection because there is no host
   BBT to go stale.
 * Routing switches: `MIDI Trigger` (on) uses an incoming NoteOn as the first
-  `N<key> D<velocity-mapped-bucket>` prompt pair at the next chunk boundary. It
-  does not invalidate queued notes or change the stream ID, so dense input
-  cannot make the audio thread discard every generated event. `MIDI Thru` (off)
-  monitors incoming notes to the output with separate voice IDs; `Self Feedback`
-  (on) feeds each generated chunk back as the next prompt. `<EOS>` always
-  restarts from `<BOS>`. `Input Channel` (default 1) filters trigger/thru notes;
-  `Output Channel` (default 1) routes generated and thru notes. Host notes with
-  a wildcard channel are accepted.
+  `N V D` prompt triple at the next chunk boundary (velocity quantized to a v2
+  bin; duration bucket derived from incoming velocity). It does not invalidate
+  queued notes or change the stream ID, so dense input cannot make the audio
+  thread discard every generated event. `MIDI Thru` (off) monitors incoming notes
+  to the output with separate voice IDs; `Self Feedback` (on) feeds each
+  generated chunk back as the next prompt. `<EOS>` always restarts from `<BOS>`.
+  `Input Channel` (default 1) filters trigger/thru notes; `Output Channel`
+  (default 1) routes generated and thru notes. Host notes with a wildcard channel
+  are accepted.
 * `Voice Stack` (default 2, range 1–4) runs that many independent model streams
   inside one plugin instance. They share one tick timeline but have separate
   decoders, prompts, polyphony tables and voice IDs, so they layer instead of
@@ -77,7 +78,7 @@ plugin/sp-midi-vst3/assets/model.bin`:
   layout and restarts all voices. Inference work scales linearly with the stack
   size (1× to 4×).
 * Engine controls: tempo (40–240 BPM, free-running only), softmax `Temperature`
-  (0.1–1.5 T, default 0.9), `Top K` (0–147, default 40; 0 = off), `Top P`
+  (0.1–1.5 T, default 0.9), `Top K` (0–`VOCAB_SIZE`, default 40; 0 = off), `Top P`
   (0–1, default 0.92; 1 = off), `Repetition Penalty` (1–1.5, default 1.08),
   generated-note velocity (0–1), `Density` (0–1, default 0.5), chunk size
   (16–128 tokens), lookahead (0.05–1 s), incoming velocity gate (0–127)
@@ -86,11 +87,10 @@ plugin/sp-midi-vst3/assets/model.bin`:
   tokens are masked, repetition penalty is applied before temperature, then
   the sorted candidates are filtered by top-k and nucleus mass. The CLI still
   uses femtoGPT's legacy 0–1 CDF cutoff. `Density = 0` is pass-through;
-  higher values cap note
-  durations to `round(96 - 72 × density)` ticks, fill gaps longer than
-  `round(48 - 24 × density)` ticks, and choose filler pitches from minor
-  pentatonic offsets `[0, 3, 5, 7, 10, 12]` clamped to MIDI 36–84. Filling and
-  splitting add no model calls, only event processing.
+  higher values cap note durations to `round(96 - 72 × density)` ticks, fill
+  gaps longer than `round(48 - 24 × density)` ticks, and choose filler pitches
+  from minor pentatonic offsets `[0, 3, 5, 7, 10, 12]` clamped to MIDI 36–84.
+  Filling and splitting add no model calls, only event processing.
 * Chunks are decoded, converted to the shared tick timeline, sorted by
   `(tick, voice)` and pushed to the ring only as needed to satisfy the audio
   block's target tick. Note-on and note-off events carry distinct voice IDs and
@@ -112,34 +112,25 @@ cargo test --release --manifest-path plugin/sp-midi-vst3/Cargo.toml
 plugin/sp-midi-vst3/target/release/sp-midi-vst3 --backend dummy
 ```
 
-With the egui editor and `nice-plug-egui` dependencies, the release `.so` is now
-**~11 MB** and the standalone binary **~13 MB**, including the 858 KB
-inference-only checkpoint. The original training checkpoint is 2.6 MB because
-it carries AdamW moments/velocity, which the runtime never uses.
+With the egui editor and `nice-plug-egui` dependencies, the release `.so` and
+standalone binary are roughly 11–13 MB including the embedded checkpoint. A
+stripped inference-only checkpoint is much smaller than a training checkpoint
+because it omits AdamW moments/velocity.
 
-**Validation so far:** plugin tests cover the SPSC ring, velocity-to-duration
-mapping, one-based channel mapping and wildcard input, voice-stack channel
-wrapping, density pass-through/gap filling, BBT scheduling, transport
-start/loop/locate detection, sampler grammar masks, top-k/repetition behaviour,
-and embedded checkpoint generation. The standalone binary ran with the dummy
-backend. Earlier end-to-end JACK runs piped
-`sp-midi_generator:midi_output` into `jack_midi_dump` and produced 58 correctly
-paired note-on/off messages on MIDI channels 1 and 2 in about six seconds —
-roughly double the note flow of the earlier single-voice run. After wiring the
-new sampler, a fresh seven-second JACK run emitted 54 note-on and 53 note-off
-messages on channels 1/2 (status bytes `0x90`/`0x80` and `0x91`/`0x81`), with a
-noticeably wider pitch spread on channel 1 than the old fixed-CDF output. These
-JACK runs are standalone/free-running, so they validate scheduling and output,
-not DAW transport. Output is still repetitive enough that this validates
-routing, density and sampler plumbing rather than musical quality. No DAW was
-available for host-compatibility or real BBT-sync testing.
+**Validation so far:** plugin tests cover the SPSC ring, channel mapping/wildcard
+input, voice-stack channel wrapping, density pass-through/gap filling, BBT
+scheduling, transport start/loop/locate detection, sampler grammar masks,
+top-k/repetition behaviour, and embedded checkpoint generation. The standalone
+binary ran with the dummy backend. Earlier v1 JACK runs validated standalone
+scheduling and MIDI output; those runs are not DAW transport tests and predate
+the v2 vocabulary/velocity change. No DAW was available for host-compatibility
+or real BBT-sync testing.
 
-**Checkpoint choice:** the 50k/75k-step run has a better held-out loss (`1.6332`
-vs `1.8040`) and improves every fixed holdout, but its samples are no more
-varied and collapse more often under fixed-seed sampling (see
-[generative.md](generative.md)). The plugin therefore keeps the 25k asset. The
-transport is checkpoint-independent; swap the asset with the
-`strip-checkpoint` command above if you prefer the lower-loss weights.
+**Checkpoint choice:** prior v1 experiments favored the 25k checkpoint over the
+lower-loss 50k checkpoint for musical diversity (see
+[generative.md](generative.md)). Vocab v2 is incompatible with those checkpoints.
+The currently embedded asset is a tiny v2 smoke checkpoint for build/test only;
+select and embed a trained v2 checkpoint after full-run evaluation.
 
 **No installation was needed on this machine:** Rust 1.100.1 satisfies
 nice-plug's MSRV (1.88), JACK and ALSA libraries are present, and the local
@@ -216,14 +207,15 @@ RFC 6295 defines a MIDI payload format, not a general RPC channel.
 
 ## Latency and streaming constraints
 
-* ~15 ms/token and two tokens per note/rest event means one event takes ~30 ms
-  to generate. A 1–2 s scheduling lookahead should absorb jitter and network
-  reordering; RFC 6295 recommends 0–200 ms of media time per RTP packet.
-* Our events are `(note|rest, duration)` at 96 ticks/quarter. The sender must
-  emit a note-on and a scheduled note-off, handle overlapping notes/polyphony,
-  and apply the configurable generated-note velocity. `repair_tokens` is
-  batch-oriented today; a streaming pair-state decoder is needed so partial
-  pairs at the tail are not dropped while generating.
+* Token latency depends on model size/hardware; v2 note events are `N V D`
+  triples (3 tokens) and rests are `R D` pairs (2 tokens). A scheduling lookahead
+  should absorb jitter and network reordering; RFC 6295 recommends 0–200 ms of
+  media time per RTP packet.
+* Our events are normalized at 96 ticks/quarter. The sender must emit a note-on
+  and a scheduled note-off, handle overlapping notes/polyphony, and preserve
+  generated velocity. `repair_tokens` is batch-oriented today; a streaming
+  grammar-aware decoder is needed so incomplete tails are not dropped while
+  generating.
 * `GPT::infer` already exposes a per-token callback and the vendored
   `GPT::infer_with_sampler` also exposes raw logits, so no further femtoGPT
   change is needed for streaming or sampling. The fixed 64-token context means

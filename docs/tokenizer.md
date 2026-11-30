@@ -23,13 +23,15 @@ construction in [init.md](init.md):
   values are **quantized into named buckets**, not emitted as arbitrary
   numbers, so the vocabulary stays small enough for a tiny model.
 * Normalize all timing to **96 ticks per quarter note** during data
-  preparation. The initial duration table is the tick multiples
-  `1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192` (from a 96th note
-  to two whole notes); values outside the table round to the nearest bucket,
-  with overflow logged. Revise the table once the extraction histograms exist.
-* Keep the full MIDI pitch range 0..127 initially. With 15 shared duration
-  buckets plus rest and three specials, the vocabulary is exactly 147 symbols —
-  small enough for femtoGPT's embedding table.
+  preparation. The duration table is the tick multiples
+  `1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768,
+  1024, 1536, 2048, 3072, 4096, 6144, 8192` (from a 96th note to ~85 quarter
+  notes); values outside the table round to the nearest bucket, with overflow
+  logged.
+* Keep the full MIDI pitch range 0..127 and quantize MIDI velocity 1..127 into
+  **8 bins** (`V0..V7`). With 128 notes, 8 velocities, 26 duration buckets, rest,
+  and three specials, the vocabulary is exactly 166 symbols — small enough for
+  femtoGPT's embedding table.
 * Emit **one stream per non-empty track**, not one merged stream per song.
   Tracks with no notes are dropped. This keeps polyphony within a track
   well-defined; merging across instruments remains an open question.
@@ -38,17 +40,18 @@ construction in [init.md](init.md):
 
 | Symbol class | Example | Notes |
 | --- | --- | --- |
-| Note | `N60` | MIDI pitch 0..127; range may be narrowed after statistics. |
-| Note duration | `D3` | Index into a fixed table of tick durations. |
-| Silence | `R` | Begins a rest/run of silence. |
-| Silence duration | `D2` | Uses the same duration bucket table as notes, pending evaluation. |
+| Note | `N60` | MIDI pitch 0..127. |
+| Velocity | `V6` | Quantized velocity bin 0..7 from MIDI velocity 1..127. |
+| Duration | `D12` | Index into the fixed tick-duration table. |
+| Rest | `R` | Begins a rest/run of silence; followed by a duration. |
 | Special | `<BOS>`, `<EOS>`, `<PAD>` | Boundary and fixed-context padding; IDs reserved. |
 
 A canonical stream therefore looks like
-`<BOS> N60 D3 R D1 N64 D2 <EOS>`. The ID order is currently defined in
-`src/tokens.rs` (specials, rest, notes 0..127, duration buckets 0..14). A
+`<BOS> N60 V6 D12 R D4 N64 V5 D10 <EOS>`. Notes are encoded as `N V D` triples;
+rests are encoded as `R D` pairs. The ID order is defined in `src/tokens.rs`
+(specials, rest, notes 0..127, velocities 0..7, duration buckets 0..25). A
 serialized, versioned config must accompany checkpoints before training starts;
-a checkpoint will be invalid if the vocabulary version differs.
+a checkpoint will be invalid if the vocabulary/config version differs.
 
 ## Serialization rules
 
@@ -83,13 +86,17 @@ Invariants to test:
 ## Current implementation
 
 `src/tokens.rs` provides `encode_stream(&[Note])` and `decode_stream(&str)`, the
-147-symbol `vocabulary()`, and `quantize_duration()`. `cargo run --release --
-validate` decodes every emitted stream; all 5,039 dev streams passed. Decoded
-timing is approximate because durations were quantized, so exact note-for-note
-round trips are not expected — grammatical validity is.
+166-symbol `vocabulary()`, velocity quantization, and `quantize_duration()`.
+`VOCAB_VERSION` is 2 in `src/model.rs`; v1 `N D` checkpoints/token streams are
+incompatible with v2 `N V D` streams.
+
+`cargo run --release -- validate` decodes every emitted stream. Decoded timing
+and velocity are approximate because durations and velocities were quantized, so
+exact note-for-note round trips are not expected — grammatical validity is.
 
 ## Open questions
 
-* Is velocity worth a small set of dynamic symbols, or does it stay discarded?
 * Do we need separate drum/note symbols, or is one unified pitch range enough?
 * Should tracks be merged into one song-level stream for generation?
+* Is 8 velocity bins enough, or should dynamics get a finer/coarser table after
+  listening tests?

@@ -68,8 +68,10 @@ atomically as `model.bin` plus `model.json`.
 
 A 100-step probe on 16 streams (context 64, embedding 64, 4 layers/4 heads,
 batch 4) took about 0.17 s/step on CPU and reduced loss from ~4.99 (random
-baseline for a 147-token vocabulary) to ~3.5. Resuming continued at optimizer
-step 101. This is a wiring check, not evidence of musical quality.
+baseline for the then 147-token v1 vocabulary) to ~3.5. Resuming continued at
+optimizer step 101. This is a wiring check, not evidence of musical quality. V2
+uses 166 tokens (`N V D`/`R D`), so random baseline and throughput figures
+should be re-measured on v2 data.
 
 ## Reusable long run
 

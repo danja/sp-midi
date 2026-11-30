@@ -115,8 +115,8 @@ bounded (see [training.md](training.md)).
 ## Open questions
 
 * How to treat drums (channel 10), multiple tracks, and controller/meta events.
-* Whether velocity and instrument/program information is retained at all, or
-  discarded in favour of the minimal note/silence grammar.
+* Velocity is now retained as 8 quantized bins in vocab v2; whether instrument/
+  program information should be retained remains open.
 * Quantization grid size, minimum note length, and handling of notes longer
   than a bar.
 * Whether the hashed split should be stratified by track length or source

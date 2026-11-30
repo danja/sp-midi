@@ -21,7 +21,9 @@ use sp_midi::runtime::{
     model_from_bytes, sample_next_token, MusicEvent, MusicEventKind, SamplingOptions,
     StreamingDecoder,
 };
-use sp_midi::tokens::{BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, VOCAB_SIZE};
+use sp_midi::tokens::{
+    BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, VELOCITY_ID_START, VOCAB_SIZE,
+};
 use std::cell::UnsafeCell;
 use std::cell::{Cell, RefCell};
 use std::mem::MaybeUninit;
@@ -621,6 +623,7 @@ impl StreamState {
         let mut prompt = vec![BOS_ID];
         if let Some((key, velocity)) = seed_note {
             prompt.push(NOTE_ID_START + usize::from(key.min(127)));
+            prompt.push(VELOCITY_ID_START + sp_midi::tokens::quantize_velocity(velocity));
             prompt.push(DURATION_ID_START + duration_index_from_velocity(velocity));
         }
         prompt
@@ -2034,7 +2037,9 @@ nice_export_vst3!(SpMidiVst3);
 mod tests {
     use super::*;
     use sp_midi::runtime::{sample_next_token, token_allowed, SamplingOptions};
-    use sp_midi::tokens::{BOS_ID, DURATION_ID_START, NOTE_ID_START, PAD_ID, REST_ID, VOCAB_SIZE};
+    use sp_midi::tokens::{
+        BOS_ID, DURATION_ID_START, NOTE_ID_START, PAD_ID, REST_ID, VELOCITY_ID_START, VOCAB_SIZE,
+    };
 
     #[test]
     fn ring_preserves_order_and_reports_full() {
@@ -2103,6 +2108,10 @@ mod tests {
         streams[0]
             .decoder
             .borrow_mut()
+            .push(VELOCITY_ID_START + 4, &mut events);
+        streams[0]
+            .decoder
+            .borrow_mut()
             .push(DURATION_ID_START + 3, &mut events);
         let before = streams[0].global_tick();
         seed_streams(&mut streams, Some((60, 100)));
@@ -2132,10 +2141,12 @@ mod tests {
     }
 
     #[test]
-    fn sampler_grammar_requires_note_duration_pairs() {
+    fn sampler_grammar_requires_note_velocity_duration_triples() {
         assert!(token_allowed(BOS_ID, NOTE_ID_START));
         assert!(token_allowed(BOS_ID, REST_ID));
-        assert!(token_allowed(NOTE_ID_START, DURATION_ID_START));
+        assert!(token_allowed(NOTE_ID_START, VELOCITY_ID_START));
+        assert!(!token_allowed(NOTE_ID_START, DURATION_ID_START));
+        assert!(token_allowed(VELOCITY_ID_START, DURATION_ID_START));
         assert!(token_allowed(REST_ID, DURATION_ID_START));
         assert!(!token_allowed(NOTE_ID_START, NOTE_ID_START));
         assert!(token_allowed(DURATION_ID_START, NOTE_ID_START));

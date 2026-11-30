@@ -39,6 +39,9 @@ must equal `embedding_degree`), batch 32, dropout 0, AdamW optimizer.
   checkpoint metadata; femtoGPT owns only weights and the computation graph.
 * A checkpoint is a bundle: serialized `TrainingState` plus the hyperparameters
   and tokenizer/vocabulary version needed to reconstruct the same `GPT`.
+* `VOCAB_VERSION` is bumped when the token grammar/vocabulary changes. V2 uses
+  166 symbols with `N V D` note triples and `R D` rest pairs; v1 checkpoints and
+  token streams are incompatible and must be regenerated/retrained.
 * Initial hyperparameters follow upstream for the first end-to-end test.
   Increase context length only after profiling: attention cost grows
   quadratically with `num_tokens`. Musical phrases plausibly need more than 64
