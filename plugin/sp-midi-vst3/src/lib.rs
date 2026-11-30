@@ -67,11 +67,14 @@ fn generation_active(playing: bool, offline: bool) -> bool {
 }
 
 /// Absolute sample for a stream tick on the current sample timeline.
-fn tick_sample(anchor_samples: i64, tick: u64, samples_per_tick: f64) -> u64 {
-    if anchor_samples < 0 {
+///
+/// `origin_tick` is normally zero, but an offline render keeps the generator's
+/// tick timeline while restarting the audible sample timeline at frame 0.
+fn tick_sample(origin_sample: i64, origin_tick: u64, tick: u64, samples_per_tick: f64) -> u64 {
+    if origin_sample < 0 {
         return 0;
     }
-    (anchor_samples as f64 + tick as f64 * samples_per_tick)
+    (origin_sample as f64 + tick.saturating_sub(origin_tick) as f64 * samples_per_tick)
         .max(0.0)
         .round() as u64
 }
@@ -1553,6 +1556,15 @@ pub struct SpMidiVst3 {
     /// how much faster calls arrive than the audio they represent, because
     /// REAPER does not always advance BBT or `pos_samples` while rendering.
     last_process_time: Option<Instant>,
+    /// Local sample clock used only while rendering. Host BBT/sample positions
+    /// can stay frozen during a render, so using this clock spaces MIDI events
+    /// across the rendered audio instead of piling them onto frame 0.
+    render_playhead: u64,
+    /// Where the render's local sample clock meets the generator's ongoing tick
+    /// timeline: `(render sample, stream tick)`. Keeping both halves lets the
+    /// worker keep generating from its current tick while events are stamped on
+    /// the render clock.
+    render_origin: Option<(u64, u64)>,
     editor_state: Arc<EguiEditorState>,
     repaint_notifier: RepaintNotifier,
     initial_editor: Option<SpMidiEditor>,
@@ -1584,6 +1596,8 @@ impl Default for SpMidiVst3 {
             transport_last_beats: None,
             last_pos_samples: None,
             last_process_time: None,
+            render_playhead: 0,
+            render_origin: None,
             editor_state: EguiEditorState::from_size(MIN_WINDOW_SIZE, INITIAL_ZOOM_FACTOR),
             repaint_notifier: RepaintNotifier::new(),
         }
@@ -1601,11 +1615,12 @@ impl SpMidiVst3 {
         start: u64,
         end: u64,
         samples: usize,
-        anchor_samples: i64,
+        origin_sample: i64,
+        origin_tick: u64,
         rate: f64,
         output_base: u8,
     ) {
-        if samples == 0 || anchor_samples < 0 {
+        if samples == 0 || origin_sample < 0 {
             return;
         }
         let active_stream = self.shared.active_stream.load(Ordering::Acquire);
@@ -1617,7 +1632,7 @@ impl SpMidiVst3 {
                 self.shared.ring.pop();
                 continue;
             }
-            let sample = tick_sample(anchor_samples, event.tick, rate);
+            let sample = tick_sample(origin_sample, origin_tick, event.tick, rate);
             if sample > end {
                 // The ring is ordered by tick, so nothing else is due yet.
                 break;
@@ -1733,6 +1748,8 @@ impl Plugin for SpMidiVst3 {
         self.transport_last_beats = None;
         self.last_pos_samples = None;
         self.last_process_time = None;
+        self.render_playhead = 0;
+        self.render_origin = None;
         // Diagnostics are intentionally not cleared: REAPER can activate the
         // plugin again after a render, which would otherwise erase all evidence.
         self.shared.reset();
@@ -1822,37 +1839,58 @@ impl Plugin for SpMidiVst3 {
         // Publish the transport once per buffer. Standalone mode is treated as
         // free-running so the embedded model still plays without a DAW.
         let wall_now = Instant::now();
-        let (playing, tempo, beats, bar_start, pos_samples, sync_active, offline) = {
+        let (
+            host_playing,
+            generation_on,
+            tempo,
+            beats,
+            bar_start,
+            pos_samples,
+            sync_active,
+            offline,
+        ) = {
             let transport = context.transport();
             let beats = transport.pos_beats();
             let pos_samples = transport.pos_samples();
+            let host_playing = transport.playing;
             let sync_active = self.params.transport_sync.value()
                 && context.plugin_api() != PluginApi::Standalone
                 && transport.tempo.is_some()
                 && beats.is_some();
 
             // REAPER's render calls are not reliably marked by a playing flag,
-            // BBT, or sample position. Detect them from a stopped transport plus
-            // either an advancing sample position, an unusually large buffer, or
-            // process calls arriving much faster than the audio they represent.
+            // BBT, or sample position. Detect them from process calls arriving
+            // much faster than the audio they represent, an unusually large
+            // buffer, or a stopped transport whose sample position advances.
             // This is recomputed every block and never latched, so playback
             // cannot inherit the blocking render path.
-            let advancing_while_stopped = matches!(
-                (self.last_pos_samples, pos_samples),
-                (Some(previous), Some(current)) if current > previous
+            let pos_delta = match (self.last_pos_samples, pos_samples) {
+                (Some(previous), Some(current)) => Some(current.saturating_sub(previous)),
+                _ => None,
+            };
+            let advancing_while_stopped = !host_playing && pos_delta.is_some_and(|delta| delta > 0);
+            let pos_advancing_by_block = pos_delta.is_some_and(|delta| delta >= samples as i64);
+            let beats_frozen = matches!(
+                (self.transport_last_beats, beats),
+                (Some(previous), Some(current)) if (current - previous).abs() <= f64::EPSILON
             );
+            let host_clock_stalled = pos_delta == Some(0) || beats_frozen;
             let block_seconds = samples as f64 / self.sample_rate as f64;
             let faster_than_realtime = self.last_process_time.is_some_and(|previous| {
                 let elapsed = wall_now.duration_since(previous).as_secs_f64();
                 block_seconds > 0.0 && elapsed < block_seconds * 0.5
             });
-            let large_stopped_buffer = block_seconds >= 0.25;
+            let large_buffer = block_seconds >= 0.25;
+            let render_pacing = faster_than_realtime || large_buffer;
             let offline = sync_active
-                && !transport.playing
-                && (advancing_while_stopped || faster_than_realtime || large_stopped_buffer);
+                && ((!host_playing && (advancing_while_stopped || render_pacing))
+                    || (host_playing
+                        && render_pacing
+                        && (pos_advancing_by_block || host_clock_stalled)));
 
             (
-                generation_active(transport.playing, offline),
+                host_playing,
+                generation_active(host_playing, offline),
                 transport.tempo,
                 beats,
                 transport.bar_start_pos_beats(),
@@ -1864,7 +1902,7 @@ impl Plugin for SpMidiVst3 {
         self.last_pos_samples = pos_samples;
         self.last_process_time = Some(wall_now);
         self.shared.sync_active.store(sync_active, Ordering::SeqCst);
-        self.shared.playing.store(playing, Ordering::SeqCst);
+        self.shared.playing.store(generation_on, Ordering::SeqCst);
         self.shared.offline.store(offline, Ordering::SeqCst);
         if let Some(tempo) = tempo {
             store_f64(&self.shared.tempo, tempo);
@@ -1878,11 +1916,13 @@ impl Plugin for SpMidiVst3 {
         if let Some(samples) = pos_samples {
             self.shared.pos_samples.store(samples, Ordering::SeqCst);
         }
+        // Render detection must not look like a transport start: the generator
+        // keeps its current stream and tick timeline into the render.
         if sync_active
             && transport_restarted(
                 self.transport_was_sync,
                 self.transport_was_playing,
-                playing,
+                host_playing,
                 self.transport_last_beats,
                 beats,
             )
@@ -1893,8 +1933,12 @@ impl Plugin for SpMidiVst3 {
             self.shared.generated_through.store(-1, Ordering::SeqCst);
         }
         self.transport_was_sync = sync_active;
-        self.transport_was_playing = playing;
-        self.transport_last_beats = if sync_active && playing { beats } else { None };
+        self.transport_was_playing = host_playing;
+        self.transport_last_beats = if sync_active && host_playing {
+            beats
+        } else {
+            None
+        };
 
         while let Some(event) = context.next_event() {
             match event {
@@ -1948,7 +1992,7 @@ impl Plugin for SpMidiVst3 {
             }
         }
 
-        if sync_active && !playing {
+        if sync_active && !generation_on {
             cancel_voices(context, 0, &mut self.active_voices, output_base);
             return ProcessStatus::KeepAlive;
         }
@@ -1956,14 +2000,69 @@ impl Plugin for SpMidiVst3 {
         if samples == 0 {
             return ProcessStatus::Normal;
         }
-        let start = if sync_active {
-            let host_start = self.shared.pos_samples.load(Ordering::Acquire).max(0) as u64;
-            self.playhead = host_start + samples as u64;
-            host_start
+        let bpm = if sync_active {
+            load_f64(&self.shared.tempo) as f32
         } else {
-            let start = self.playhead;
-            self.playhead += samples as u64;
-            start
+            self.params.tempo.value()
+        };
+        let rate = samples_per_tick(self.sample_rate, bpm);
+
+        // During a render the host position can be frozen or run at many times
+        // real time. Keep the generator's tick timeline, but restart the audible
+        // sample timeline at frame 0 so events are spaced across the render
+        // instead of being stamped at frame 0 with zero-length notes.
+        let (start, end, end_tick, target_tick, origin_sample, origin_tick) = if offline {
+            let origin = *self.render_origin.get_or_insert_with(|| {
+                let host_start = pos_samples.unwrap_or(self.playhead as i64).max(0) as u64;
+                let stream_anchor = self.shared.anchor_samples.load(Ordering::Acquire);
+                (
+                    self.render_playhead,
+                    playhead_tick(host_start, stream_anchor, rate),
+                )
+            });
+            let (origin_sample, origin_tick) = origin;
+            let start = self.render_playhead;
+            self.render_playhead = start.saturating_add(samples as u64);
+            self.playhead = self.render_playhead;
+            let end = start.saturating_add(samples as u64);
+            let horizon = end.saturating_add(lookahead_samples(
+                self.sample_rate,
+                self.params.lookahead.value(),
+            ));
+            (
+                start,
+                end,
+                origin_tick.saturating_add(playhead_tick(end, origin_sample as i64, rate)),
+                origin_tick.saturating_add(playhead_tick(horizon, origin_sample as i64, rate)),
+                origin_sample as i64,
+                origin_tick,
+            )
+        } else {
+            self.render_origin = None;
+            self.render_playhead = 0;
+            let start = if sync_active {
+                let host_start = self.shared.pos_samples.load(Ordering::Acquire).max(0) as u64;
+                self.playhead = host_start + samples as u64;
+                host_start
+            } else {
+                let start = self.playhead;
+                self.playhead = self.playhead.saturating_add(samples as u64);
+                start
+            };
+            let end = start.saturating_add(samples as u64);
+            let anchor = self.shared.anchor_samples.load(Ordering::Acquire);
+            let horizon = end.saturating_add(lookahead_samples(
+                self.sample_rate,
+                self.params.lookahead.value(),
+            ));
+            (
+                start,
+                end,
+                playhead_tick(end, anchor, rate),
+                playhead_tick(horizon, anchor, rate),
+                anchor,
+                0,
+            )
         };
         self.shared.playhead.store(self.playhead, Ordering::Release);
 
@@ -1971,20 +2070,6 @@ impl Plugin for SpMidiVst3 {
             return ProcessStatus::KeepAlive;
         }
 
-        let bpm = if sync_active {
-            load_f64(&self.shared.tempo) as f32
-        } else {
-            self.params.tempo.value()
-        };
-        let rate = samples_per_tick(self.sample_rate, bpm);
-        let anchor = self.shared.anchor_samples.load(Ordering::Acquire);
-        let end = start + samples as u64;
-        let end_tick = playhead_tick(end, anchor, rate);
-        let horizon = end.saturating_add(lookahead_samples(
-            self.sample_rate,
-            self.params.lookahead.value(),
-        ));
-        let target_tick = playhead_tick(horizon, anchor, rate);
         self.shared
             .target_tick
             .store(target_tick as i64, Ordering::SeqCst);
@@ -1998,11 +2083,29 @@ impl Plugin for SpMidiVst3 {
                 if self.shared.stop.load(Ordering::SeqCst) {
                     return ProcessStatus::KeepAlive;
                 }
-                self.emit_due_events(context, start, end, samples, anchor, rate, output_base);
+                self.emit_due_events(
+                    context,
+                    start,
+                    end,
+                    samples,
+                    origin_sample,
+                    origin_tick,
+                    rate,
+                    output_base,
+                );
                 thread::sleep(Duration::from_millis(1));
             }
         }
-        self.emit_due_events(context, start, end, samples, anchor, rate, output_base);
+        self.emit_due_events(
+            context,
+            start,
+            end,
+            samples,
+            origin_sample,
+            origin_tick,
+            rate,
+            output_base,
+        );
 
         ProcessStatus::KeepAlive
     }
@@ -2220,10 +2323,26 @@ mod tests {
         // 96 ticks = one quarter note, 24_000 samples at 120 BPM / 48 kHz.
         let rate = samples_per_tick(48_000.0, 120.0);
         assert_eq!(rate, 250.0);
-        assert_eq!(tick_sample(0, 96, rate), 24_000);
-        assert_eq!(tick_sample(48_000, 96, rate), 72_000);
+        assert_eq!(tick_sample(0, 0, 96, rate), 24_000);
+        assert_eq!(tick_sample(48_000, 0, 96, rate), 72_000);
         assert_eq!(playhead_tick(24_000, 0, rate), 96);
         assert_eq!(playhead_tick(24_000, 48_000, rate), 0);
+    }
+
+    #[test]
+    fn render_keeps_tick_timeline_when_restarting_sample_clock() {
+        // The render begins on the stream's tick 192, but at its own frame 0.
+        let rate = samples_per_tick(48_000.0, 120.0);
+        let (origin_sample, origin_tick) = (0u64, 192u64);
+        assert_eq!(tick_sample(origin_sample as i64, origin_tick, 192, rate), 0);
+        assert_eq!(
+            tick_sample(origin_sample as i64, origin_tick, 288, rate),
+            24_000
+        );
+        assert_eq!(
+            origin_tick + playhead_tick(24_000, origin_sample as i64, rate),
+            288
+        );
     }
 
     #[test]

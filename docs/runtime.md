@@ -41,18 +41,24 @@ plugin/sp-midi-vst3/assets/model.bin`:
   a later block; events behind the block start are clamped to its first sample,
   as in bassgen and melevolve. Standalone mode, or a host without usable BBT
   data, falls back to the free-running `Tempo` parameter.
-* Offline rendering needs no switch. A synced, stopped transport is treated as
-  rendering for one block when `pos_samples` advances, the buffer is unusually
-  large, or process calls arrive much faster than the audio they represent.
-  REAPER renders this way even when it does not report `playing` or advance BBT.
-  The state is recomputed every block and never latched, so normal playback
-  cannot inherit it. The block's process call asks the worker for the ticks
-  through the end of the buffer and drains the ring on every wait iteration.
-  Previously the worker could block on a full ring while `process()` waited for
-  progress; the pull-based handoff removes that deadlock. Rendering therefore
-  runs at roughly generation speed instead of 10×, but no note is dropped merely
-  because the host rendered faster than inference. Free-running mode needs no
-  render detection because there is no host BBT to go stale.
+* Offline rendering needs no switch. A synced host is treated as rendering for
+  one block when process calls arrive much faster than the audio they represent,
+  the buffer is unusually large, or a stopped transport's `pos_samples` advances.
+  A playing transport with frozen/stepping host clocks is also detected, because
+  REAPER renders this way even when it reports `playing`. The state is recomputed
+  every block and never latched, so normal playback cannot inherit it. Render
+  detection does not restart the stream: the generator keeps its current tick
+  timeline into the render. The block's process call asks the worker for the
+  ticks through the end of the buffer and drains the ring on every wait
+  iteration. Previously the worker could block on a full ring while `process()`
+  waited for progress; the pull-based handoff removes that deadlock. Rendering
+  restarts the sample timeline at frame 0 while remembering the stream tick where
+  that timeline began, instead of relying on host BBT/`pos_samples`, which REAPER
+  can leave frozen. This prevents every note from being stamped at frame 0 with
+  zero duration. Rendering therefore runs at roughly generation speed instead of
+  10×, but no note is dropped merely because the host rendered faster than
+  inference. Free-running mode needs no render detection because there is no host
+  BBT to go stale.
 * Routing switches: `MIDI Trigger` (on) uses an incoming NoteOn as the first
   `N<key> D<velocity-mapped-bucket>` prompt pair at the next chunk boundary. It
   does not invalidate queued notes or change the stream ID, so dense input

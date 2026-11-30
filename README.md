@@ -108,10 +108,12 @@ checkpoint embedded. It generates notes on a background thread and emits them to
 the host's MIDI output with sample-accurate timing. `Transport Sync` is on by
 default: in VST3/CLAP hosts it follows DAW tempo, play state, and BBT position;
 standalone mode or a host without usable BBT falls back to the free-running
-`Tempo` parameter. No offline switch is needed: a stopped synced host that
-advances the sample position, submits an unusually large buffer, or processes
-much faster than real time is treated as rendering for that block. The plugin
-asks the generator for the ticks it needs and drains the event ring while
+`Tempo` parameter. No offline switch is needed: a synced host that processes
+much faster than real time, submits an unusually large buffer, or advances the
+sample position while stopped is treated as rendering for that block; a playing
+transport with frozen/stepping host clocks is detected too. The plugin asks the
+generator for the ticks it needs, restarts the sample timeline at frame 0 while
+remembering the stream tick where it began, and drains the event ring while
 waiting. Normal playback never takes the waiting path. Incoming NoteOns seed the
 next generated chunk without discarding notes already queued.
 
