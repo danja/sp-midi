@@ -91,7 +91,8 @@ cargo run --release -- train --steps 100 --batch-size 4 --max-streams 16 \
   --warmup 1 --decay 1000 --checkpoint data/dev/probe.bin
 
 cargo run --release -- generate --checkpoint data/dev/probe.bin \
-  --count 100 --output data/dev/sample.tok
+  --count 100 --temperature 0.95 --top-k 40 --top-p 0.92 \
+  --repetition-penalty 1.08 --output data/dev/sample.tok
 ```
 
 Training resumes when `--checkpoint` already exists and the config matches.

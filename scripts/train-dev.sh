@@ -11,7 +11,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 RUN_NAME="${RUN_NAME:-dev-1500}"
-RUN_DIR="data/dev/runs/$RUN_NAME"
+RUNS_DIR="${RUNS_DIR:-data/dev/runs}"
+RUN_DIR="${RUN_DIR:-$RUNS_DIR/$RUN_NAME}"
 TOKENS_DIR="${TOKENS_DIR:-data/dev/tokens}"
 STEPS="${STEPS:-1500}"
 BATCH_SIZE="${BATCH_SIZE:-8}"
@@ -29,7 +30,10 @@ CHECKPOINT_EVERY="${CHECKPOINT_EVERY:-50}"
 SAMPLE_EVERY="${SAMPLE_EVERY:-25}"
 SAMPLE_TOKENS="${SAMPLE_TOKENS:-64}"
 COUNT="${COUNT:-100}"
-TEMPERATURES="${TEMPERATURES:-0.8 0.95 1.0}"  # femtoGPT temperature is a CDF cutoff; >1 panics
+TEMPERATURES="${TEMPERATURES:-0.8 0.95 1.0}"  # softmax temperature for grammar-aware sampling
+TOP_K="${TOP_K:-40}"
+TOP_P="${TOP_P:-0.92}"
+REPETITION_PENALTY="${REPETITION_PENALTY:-1.08}"
 VALIDATION_DIR="${VALIDATION_DIR:-}"  # e.g. data/dev/val-tokens
 EVAL_STEPS="${EVAL_STEPS:-200}"
 EVAL_BATCH_SIZE="${EVAL_BATCH_SIZE:-1}"
@@ -101,8 +105,8 @@ fi
 if [[ "$SKIP_TRAIN" == "1" ]]; then
   echo "Skipping training; evaluating existing checkpoints in $RUN_DIR"
 else
-  echo "Starting $RUN_NAME: steps=$STEPS batch=$BATCH_SIZE checkpoint=$RUN_DIR/model.bin"
-  "$BIN" train "${train_args[@]}" 2>&1 | tee "$RUN_DIR/train.log"
+  echo "Starting $RUN_NAME: steps=$STEPS batch=$BATCH_SIZE shard=${SHARD_INDEX:-0}/${SHARD_COUNT:-1} checkpoint=$RUN_DIR/model.bin" | tee -a "$RUN_DIR/run.log"
+  "$BIN" train "${train_args[@]}" 2>&1 | tee -a "$RUN_DIR/train.log"
 fi
 
 SAMPLE_CHECKPOINT="$RUN_DIR/model.bin"
@@ -150,6 +154,9 @@ for temperature in "${temperatures[@]}"; do
     --checkpoint "$SAMPLE_CHECKPOINT" \
     --count "$COUNT" \
     --temperature "$temperature" \
+    --top-k "$TOP_K" \
+    --top-p "$TOP_P" \
+    --repetition-penalty "$REPETITION_PENALTY" \
     --seed "$SEED" \
     --output "$RUN_DIR/sample-t${temperature}.tok" 2>&1 \
     | tee "$RUN_DIR/generate-t${temperature}.log"

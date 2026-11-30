@@ -15,8 +15,9 @@ term goal is real-time generation inside a plugin, as stated in
   supplies hyperparameters and vocabulary version.
 * `--prompt` — canonical token string from [tokenizer.md](tokenizer.md)
   (default `<BOS>`).
-* `--count`, `--temperature`, `--seed` — generation controls passed to
-  femtoGPT's `infer`.
+* `--count`, `--temperature`, `--top-k`, `--top-p`, `--repetition-penalty`,
+  `--seed` — grammar-aware sampling controls passed to femtoGPT's
+  `infer_with_sampler`.
 
 Output: a MIDI file written with `midly`'s `Smf` writer (the same crate used
 for parsing in [data-prep.md](data-prep.md)) plus a plain token stream for
@@ -28,13 +29,13 @@ compared.
 1. Load and validate checkpoint metadata: hyperparameter and vocabulary
    versions must match.
 2. Encode the prompt into `Vec<usize>`; reject unknown symbols.
-3. Call `infer` with a callback that forwards each generated token immediately
-   to the decoder. Streaming at this boundary is deliberate: the same callback
-   can later feed a plugin or audio thread rather than a file writer.
-4. Repair the raw token IDs into valid `(note|rest, duration)` pairs, decode to
-   event arrays, map quantized ticks back to MIDI timing, and write the file.
-   The CLI still needs this repair; the live plugin samples with a grammar mask
-   that makes most invalid pairs impossible.
+3. Call `infer_with_sampler` with a grammar-aware top-k/top-p sampler. The
+   sampler masks tokens that would break the `(note|rest, duration)` grammar and
+   applies a repetition penalty. Streaming at this boundary is deliberate: the
+   same callback can later feed a plugin or audio thread rather than a file writer.
+4. Repair the raw token IDs into valid `(note|rest, duration)` pairs as a safety
+   net, decode to event arrays, map quantized ticks back to MIDI timing, and
+   write the file.
 
 ## Quality checks
 
@@ -63,18 +64,18 @@ This is explicitly a later phase: get the CLI path working first.
 
 ```sh
 cargo run --release -- generate --checkpoint data/dev/model.bin \
-  --count 100 --temperature 0.95 --output data/dev/sample.tok
+  --count 100 --temperature 0.95 --top-k 40 --top-p 0.92 \
+  --repetition-penalty 1.08 --output data/dev/sample.tok
 ```
 
 This writes both `sample.tok` and `sample.mid`. The MIDI is a single track at
 96 PPQ, built with `midly`'s `Smf` writer and verified by re-parsing it in a
 unit test.
 
-Raw femtoGPT sampling is **not grammar-aware**: an untrained 5-step model
-produced 20 tokens of which 8 had to be dropped before decoding. `repair_tokens`
-keeps only complete pairs, so output is always valid but musically degraded
-until the model learns the grammar. The live plugin uses the vendored femtoGPT
-fork's `infer_with_sampler` to mask invalid tokens; the CLI still uses `infer`.
+Both the CLI and the live plugin use the vendored femtoGPT fork's
+`infer_with_sampler` with the same grammar mask, top-k/top-p, and repetition
+penalty. `repair_tokens` remains as a safety net, but the grammar mask makes
+most invalid pairs impossible.
 
 ## Evaluation of the `dev-1500` samples
 
@@ -123,19 +124,19 @@ The best checkpoint still collapses to pure rests at temperature 0.3. Grammar
 constraints, a larger model, or a different tokenisation are needed before
 trusting low-temperature output; held-out loss alone does not fix it.
 
-## Temperature is a CDF cutoff, not a softmax divisor
+## Legacy note: temperature used to be a CDF cutoff
 
-Inspecting femtoGPT's `select` reveals that `--temperature` is the upper bound
+Inspecting femtoGPT's `select` reveals that `--temperature` was the upper bound
 of a uniform draw used against the *cumulative* probability distribution after
 sorting tokens by `(probability * 1000) as usize`. It is not the usual
-logits-dividing temperature. Values below 1 truncate the distribution: at
-`0.3` only the very top token(s) can win, which is why the trained models
-emitted nothing but rests. Values above 1 can exceed the total probability mass
+logits-dividing temperature. Values below 1 truncated the distribution: at
+`0.3` only the very top token(s) could win, which is why earlier trained models
+emitted nothing but rests. Values above 1 could exceed the total probability mass
 and trigger an upstream `panic!()`.
 
-`sp-midi generate` and `sp-midi train` now reject temperatures outside
-`0.0..=1.0` with a clear error, and `scripts/train-dev.sh` defaults to
-`0.8 0.95 1.0`.
+The CLI and training in-run samples now use normal softmax temperature with
+grammar-aware top-k/top-p sampling via `infer_with_sampler`. The historical
+sections below keep their original CDF-cutoff results for comparison.
 
 From the `dev5-7500` best checkpoint (step 7,482), raising temperature fixes
 the rest collapse:
@@ -244,9 +245,9 @@ effect; engine optimisation options are catalogued in [runtime.md](runtime.md).
 
 * Whether multiple tracks/instruments are written to the output file.
 * Stop conditions: `<EOS>`, token count, or both.
-* Whether to bring the plugin's top-k/top-p and grammar-masked sampler to the
-  CLI; upstream femtoGPT only offers the CDF cutoff described above.
-* Whether the plugin's repetition penalty and nucleus settings improve
-  musicality enough to justify replacing the 25k checkpoint.
+* Whether the shared grammar-aware sampler settings should be tuned per
+  checkpoint, or exposed as presets.
+* Whether the repetition penalty and nucleus settings improve musicality enough
+  to justify replacing the 25k checkpoint.
 * Real-time delivery via an RTP-MIDI server and VST3 client — see the
   investigation note in [runtime.md](runtime.md).

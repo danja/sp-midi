@@ -16,11 +16,12 @@ use nice_plug_egui::{
     RepaintNotifier,
 };
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
-use sp_midi::runtime::{model_from_bytes, MusicEvent, MusicEventKind, StreamingDecoder};
-use sp_midi::tokens::{
-    BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, PAD_ID, REST_ID, VOCAB_SIZE,
+use rand::SeedableRng;
+use sp_midi::runtime::{
+    model_from_bytes, sample_next_token, MusicEvent, MusicEventKind, SamplingOptions,
+    StreamingDecoder,
 };
+use sp_midi::tokens::{BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, VOCAB_SIZE};
 use std::cell::UnsafeCell;
 use std::cell::{Cell, RefCell};
 use std::mem::MaybeUninit;
@@ -594,107 +595,7 @@ impl DensityProcessor {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct SamplingOptions {
-    /// Proper softmax temperature, applied after repetition penalty.
-    temperature: f32,
-    /// Zero disables top-k filtering.
-    top_k: usize,
-    /// One disables nucleus filtering.
-    top_p: f32,
-    /// One disables repetition penalty.
-    repetition_penalty: f32,
-}
-
-/// The token grammar is strict: `N*`/`R` must be followed by `D*`, and `D*` by
-/// another note/rest or a stream boundary. Masking at sampling time avoids
-/// wasting tokens on pairs the decoder would have to repair.
-fn token_allowed(last: usize, token: usize) -> bool {
-    if token == PAD_ID || token >= VOCAB_SIZE {
-        return false;
-    }
-    let expects_duration = last == REST_ID || (NOTE_ID_START..DURATION_ID_START).contains(&last);
-    if expects_duration {
-        (DURATION_ID_START..VOCAB_SIZE).contains(&token)
-    } else {
-        token == BOS_ID
-            || token == EOS_ID
-            || token == REST_ID
-            || (NOTE_ID_START..DURATION_ID_START).contains(&token)
-    }
-}
-
-/// Grammar-aware top-k/top-p sampler over raw model logits.
-fn sample_next_token<R: Rng>(
-    rng: &mut R,
-    logits: &[f32],
-    last_token: usize,
-    counts: &[u32; VOCAB_SIZE],
-    options: SamplingOptions,
-) -> usize {
-    let mut candidates: Vec<(usize, f32)> = (0..VOCAB_SIZE)
-        .filter(|id| token_allowed(last_token, *id))
-        .map(|id| {
-            let mut logit = logits.get(id).copied().unwrap_or(f32::NEG_INFINITY);
-            if !logit.is_finite() {
-                logit = f32::NEG_INFINITY;
-            } else if options.repetition_penalty > 1.0 && counts[id] > 0 {
-                logit = if logit >= 0.0 {
-                    logit / options.repetition_penalty
-                } else {
-                    logit * options.repetition_penalty
-                };
-            }
-            (id, logit / options.temperature.max(0.05))
-        })
-        .collect();
-    if candidates.is_empty() {
-        return if token_allowed(last_token, EOS_ID) {
-            EOS_ID
-        } else {
-            DURATION_ID_START
-        };
-    }
-    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
-    if options.top_k > 0 && candidates.len() > options.top_k {
-        candidates.truncate(options.top_k);
-    }
-
-    let max = candidates[0].1;
-    if !max.is_finite() {
-        return candidates[0].0;
-    }
-    let fallback = candidates[0].0;
-    let mut weights: Vec<f32> = candidates
-        .iter()
-        .map(|(_, logit)| (*logit - max).exp())
-        .collect();
-    let total: f32 = weights.iter().sum();
-    if options.top_p < 1.0 {
-        let limit = total * options.top_p.clamp(0.0, 1.0);
-        let mut cumulative = 0.0;
-        let mut keep = 1;
-        for (index, weight) in weights.iter().enumerate() {
-            cumulative += *weight;
-            if cumulative >= limit {
-                keep = index + 1;
-                break;
-            }
-        }
-        candidates.truncate(keep);
-        weights.truncate(keep);
-    }
-
-    let sum: f32 = weights.iter().sum();
-    let mut dice = rng.gen_range(0.0..sum.max(f32::MIN_POSITIVE));
-    for ((id, _), weight) in candidates.into_iter().zip(weights) {
-        dice -= weight;
-        if dice <= 0.0 {
-            return id;
-        }
-    }
-    fallback
-}
+// Sampling is shared with the CLI in `sp_midi::runtime`.
 
 /// Decoder and prompt for one stacked voice. All voices share a single global
 /// tick timeline, so their events can be merged into one ordered ring.
@@ -2132,6 +2033,8 @@ nice_export_vst3!(SpMidiVst3);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sp_midi::runtime::{sample_next_token, token_allowed, SamplingOptions};
+    use sp_midi::tokens::{BOS_ID, DURATION_ID_START, NOTE_ID_START, PAD_ID, REST_ID, VOCAB_SIZE};
 
     #[test]
     fn ring_preserves_order_and_reports_full() {

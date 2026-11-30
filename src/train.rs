@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use crate::model::{
     build_model, load_checkpoint, save_checkpoint, LrSchedule, MidiTokenizer, ModelConfig,
 };
+use crate::runtime::{sample_next_token, SamplingOptions};
+use crate::tokens::VOCAB_SIZE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShardOptions {
@@ -52,7 +54,7 @@ pub struct TrainOptions {
     pub tokens_dir: PathBuf,
     pub checkpoint: PathBuf,
     pub sample_tokens: usize,
-    pub temperature: f32,
+    pub sampling: SamplingOptions,
     pub checkpoint_every: usize,
     pub sample_every: usize,
     pub schedule: LrSchedule,
@@ -68,7 +70,10 @@ impl Default for TrainOptions {
             tokens_dir: PathBuf::from("data/dev/tokens"),
             checkpoint: PathBuf::from("data/dev/model.bin"),
             sample_tokens: 64,
-            temperature: 0.5,
+            sampling: SamplingOptions {
+                temperature: 0.95,
+                ..SamplingOptions::default()
+            },
             checkpoint_every: 1,
             sample_every: 5,
             schedule: LrSchedule::default(),
@@ -126,8 +131,18 @@ pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
     if options.steps == 0 || options.batch_size == 0 {
         bail!("steps and batch_size must be positive");
     }
-    if !options.temperature.is_finite() || !(0.0..=1.0).contains(&options.temperature) {
-        bail!("temperature must be between 0 and 1 (femtoGPT samples a CDF cutoff)");
+    if !options.sampling.temperature.is_finite()
+        || !(0.05..=2.0).contains(&options.sampling.temperature)
+    {
+        bail!("sampling temperature must be between 0.05 and 2.0");
+    }
+    if !options.sampling.top_p.is_finite() || !(0.0..=1.0).contains(&options.sampling.top_p) {
+        bail!("sampling top_p must be between 0 and 1");
+    }
+    if !options.sampling.repetition_penalty.is_finite()
+        || !(1.0..=2.0).contains(&options.sampling.repetition_penalty)
+    {
+        bail!("sampling repetition_penalty must be between 1.0 and 2.0");
     }
 
     let mut init_rng = StdRng::seed_from_u64(config.seed);
@@ -169,7 +184,7 @@ pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
     let checkpoint_every = options.checkpoint_every;
     let sample_every = options.sample_every;
     let sample_tokens = options.sample_tokens;
-    let temperature = options.temperature;
+    let sampling = options.sampling;
     let schedule = options.schedule;
 
     let callback = |model: &mut GPT<CpuGraph>| -> Result<(), GraphError> {
@@ -188,12 +203,27 @@ pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
         }
         if count.is_multiple_of(sample_every) {
             let mut rng = sample_rng.borrow_mut();
-            let tokens = model.infer(
+            let prompt = [tokenizer.bos_id()];
+            let mut counts = [0u32; VOCAB_SIZE];
+            for &token in &prompt {
+                if token < VOCAB_SIZE {
+                    counts[token] = counts[token].saturating_add(1);
+                }
+            }
+            let mut last_token = prompt[0];
+            let tokens = model.infer_with_sampler(
                 &mut *rng,
-                &[tokenizer.bos_id()],
+                &prompt,
                 sample_tokens,
-                temperature,
                 |_| {},
+                |rng, logits| {
+                    let token = sample_next_token(rng, logits, last_token, &counts, sampling);
+                    last_token = token;
+                    if token < VOCAB_SIZE {
+                        counts[token] = counts[token].saturating_add(1);
+                    }
+                    Ok(token)
+                },
             )?;
             println!("Sample:\n{}\n", tokenizer.untokenize(&tokens));
         }

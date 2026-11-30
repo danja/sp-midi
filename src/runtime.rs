@@ -12,7 +12,7 @@ use femto_gpt::graph::CpuGraph;
 use femto_gpt::optimizer::OptimizerState;
 use femto_gpt::tensor::Tensor;
 use rand::rngs::StdRng;
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -20,8 +20,120 @@ use std::path::Path;
 
 use crate::model::{build_model, ModelConfig};
 use crate::tokens::{
-    BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, REST_ID, VOCAB_SIZE,
+    BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, PAD_ID, REST_ID, VOCAB_SIZE,
 };
+
+/// Sampling options for grammar-aware generation.
+///
+/// Temperature is normal softmax temperature (not femtoGPT's legacy CDF cutoff).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SamplingOptions {
+    pub temperature: f32,
+    pub top_k: usize,
+    pub top_p: f32,
+    pub repetition_penalty: f32,
+}
+
+impl Default for SamplingOptions {
+    fn default() -> Self {
+        Self {
+            temperature: 0.95,
+            top_k: 40,
+            top_p: 0.92,
+            repetition_penalty: 1.08,
+        }
+    }
+}
+
+/// The token grammar is strict: `N*`/`R` must be followed by `D*`, and `D*` by
+/// another note/rest or a stream boundary. Masking at sampling time avoids
+/// wasting tokens on pairs the decoder would have to repair.
+pub fn token_allowed(last: usize, token: usize) -> bool {
+    if token == PAD_ID || token >= VOCAB_SIZE {
+        return false;
+    }
+    let expects_duration = last == REST_ID || (NOTE_ID_START..DURATION_ID_START).contains(&last);
+    if expects_duration {
+        (DURATION_ID_START..VOCAB_SIZE).contains(&token)
+    } else {
+        token == BOS_ID
+            || token == EOS_ID
+            || token == REST_ID
+            || (NOTE_ID_START..DURATION_ID_START).contains(&token)
+    }
+}
+
+/// Grammar-aware top-k/top-p sampler over raw model logits.
+pub fn sample_next_token<R: Rng>(
+    rng: &mut R,
+    logits: &[f32],
+    last_token: usize,
+    counts: &[u32; VOCAB_SIZE],
+    options: SamplingOptions,
+) -> usize {
+    let mut candidates: Vec<(usize, f32)> = (0..VOCAB_SIZE)
+        .filter(|id| token_allowed(last_token, *id))
+        .map(|id| {
+            let mut logit = logits.get(id).copied().unwrap_or(f32::NEG_INFINITY);
+            if !logit.is_finite() {
+                logit = f32::NEG_INFINITY;
+            } else if options.repetition_penalty > 1.0 && counts[id] > 0 {
+                logit = if logit >= 0.0 {
+                    logit / options.repetition_penalty
+                } else {
+                    logit * options.repetition_penalty
+                };
+            }
+            (id, logit / options.temperature.max(0.05))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return if token_allowed(last_token, EOS_ID) {
+            EOS_ID
+        } else {
+            DURATION_ID_START
+        };
+    }
+    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if options.top_k > 0 && candidates.len() > options.top_k {
+        candidates.truncate(options.top_k);
+    }
+
+    let max = candidates[0].1;
+    if !max.is_finite() {
+        return candidates[0].0;
+    }
+    let fallback = candidates[0].0;
+    let mut weights: Vec<f32> = candidates
+        .iter()
+        .map(|(_, logit)| (*logit - max).exp())
+        .collect();
+    let total: f32 = weights.iter().sum();
+    if options.top_p < 1.0 {
+        let limit = total * options.top_p.clamp(0.0, 1.0);
+        let mut cumulative = 0.0;
+        let mut keep = 1;
+        for (index, weight) in weights.iter().enumerate() {
+            cumulative += *weight;
+            if cumulative >= limit {
+                keep = index + 1;
+                break;
+            }
+        }
+        candidates.truncate(keep);
+        weights.truncate(keep);
+    }
+
+    let sum: f32 = weights.iter().sum();
+    let mut dice = rng.gen_range(0.0..sum.max(f32::MIN_POSITIVE));
+    for ((id, _), weight) in candidates.into_iter().zip(weights) {
+        dice -= weight;
+        if dice <= 0.0 {
+            return id;
+        }
+    }
+    fallback
+}
 
 /// One musical action produced while streaming tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -295,5 +407,52 @@ mod tests {
                         velocity: 0.8,
                     }
         }));
+    }
+
+    #[test]
+    fn sampler_grammar_requires_note_duration_pairs() {
+        assert!(token_allowed(BOS_ID, NOTE_ID_START));
+        assert!(token_allowed(BOS_ID, REST_ID));
+        assert!(token_allowed(NOTE_ID_START, DURATION_ID_START));
+        assert!(token_allowed(REST_ID, DURATION_ID_START));
+        assert!(!token_allowed(NOTE_ID_START, NOTE_ID_START));
+        assert!(token_allowed(DURATION_ID_START, NOTE_ID_START));
+        assert!(!token_allowed(DURATION_ID_START, DURATION_ID_START));
+        assert!(!token_allowed(BOS_ID, PAD_ID));
+        assert!(!token_allowed(BOS_ID, VOCAB_SIZE));
+    }
+
+    #[test]
+    fn sampler_respects_top_k_and_repetition_penalty() {
+        let counts = [0u32; VOCAB_SIZE];
+        let options = SamplingOptions {
+            temperature: 1.0,
+            top_k: 1,
+            top_p: 1.0,
+            repetition_penalty: 1.0,
+        };
+        let mut logits = vec![f32::NEG_INFINITY; VOCAB_SIZE];
+        logits[NOTE_ID_START] = 5.0;
+        logits[NOTE_ID_START + 1] = 4.0;
+        let mut rng = StdRng::seed_from_u64(7);
+        for _ in 0..16 {
+            assert_eq!(
+                sample_next_token(&mut rng, &logits, BOS_ID, &counts, options),
+                NOTE_ID_START
+            );
+        }
+
+        let mut counts = [0u32; VOCAB_SIZE];
+        counts[NOTE_ID_START] = 20;
+        let options = SamplingOptions {
+            repetition_penalty: 1.5,
+            top_k: 0,
+            ..options
+        };
+        logits[NOTE_ID_START + 1] = 5.0;
+        assert_eq!(
+            sample_next_token(&mut rng, &logits, BOS_ID, &counts, options),
+            NOTE_ID_START + 1
+        );
     }
 }

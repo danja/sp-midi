@@ -96,8 +96,14 @@ enum Command {
         shard_count: usize,
         #[arg(long, default_value_t = 64)]
         sample_tokens: usize,
-        #[arg(long, default_value_t = 0.5)]
+        #[arg(long, default_value_t = 0.95)]
         temperature: f32,
+        #[arg(long, default_value_t = 40)]
+        top_k: usize,
+        #[arg(long, default_value_t = 0.92)]
+        top_p: f32,
+        #[arg(long, default_value_t = 1.08)]
+        repetition_penalty: f32,
         #[arg(long, default_value_t = 1)]
         checkpoint_every: usize,
         #[arg(long, default_value_t = 5)]
@@ -131,8 +137,14 @@ enum Command {
         prompt: String,
         #[arg(long, default_value_t = 100)]
         count: usize,
-        #[arg(long, default_value_t = 0.5)]
+        #[arg(long, default_value_t = 0.95)]
         temperature: f32,
+        #[arg(long, default_value_t = 40)]
+        top_k: usize,
+        #[arg(long, default_value_t = 0.92)]
+        top_p: f32,
+        #[arg(long, default_value_t = 1.08)]
+        repetition_penalty: f32,
         #[arg(long, default_value_t = 42)]
         seed: u64,
         #[arg(long, default_value = "data/dev/sample.tok")]
@@ -232,6 +244,9 @@ fn main() -> Result<()> {
             shard_count,
             sample_tokens,
             temperature,
+            top_k,
+            top_p,
+            repetition_penalty,
             checkpoint_every,
             sample_every,
             context,
@@ -272,7 +287,12 @@ fn main() -> Result<()> {
                 tokens_dir,
                 checkpoint,
                 sample_tokens,
-                temperature,
+                sampling: sp_midi::runtime::SamplingOptions {
+                    temperature,
+                    top_k,
+                    top_p,
+                    repetition_penalty,
+                },
                 checkpoint_every,
                 sample_every,
                 schedule,
@@ -284,6 +304,9 @@ fn main() -> Result<()> {
             prompt,
             count,
             temperature,
+            top_k,
+            top_p,
+            repetition_penalty,
             seed,
             output,
         } => {
@@ -291,7 +314,12 @@ fn main() -> Result<()> {
                 checkpoint,
                 prompt,
                 count,
-                temperature,
+                sampling: sp_midi::runtime::SamplingOptions {
+                    temperature,
+                    top_k,
+                    top_p,
+                    repetition_penalty,
+                },
                 seed,
                 output,
             };

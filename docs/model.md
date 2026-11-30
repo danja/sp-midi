@@ -95,10 +95,11 @@ harness also retains numbered `checkpoint-step-<step>.bin`/`.json` copies so a
 held-out evaluation can pick the best one and copy it to `best.bin`/`best.json`.
 
 Training uses `CpuGraph` with `batch_size: None`, as upstream recommends for
-CPU. CLI generation uses the same model type with `infer`; the live plugin uses
-the vendored fork's `infer_with_sampler` for grammar-aware sampling. No further
-femtoGPT changes are needed: long runs call `train_cpu` once per shard/segment,
-resuming from `model.bin` each time. `scripts/train-dev.sh` exposes this as
+CPU. CLI generation and in-training samples use the vendored fork's
+`infer_with_sampler` with grammar-aware top-k/top-p sampling; the live plugin
+uses the same sampler in its background worker. No further femtoGPT changes are
+needed: long runs call `train_cpu` once per shard/segment, resuming from
+`model.bin` each time. `scripts/train-dev.sh` exposes this as
 `SHARD_INDEX`/`SHARD_COUNT`.
 
 ## Open questions

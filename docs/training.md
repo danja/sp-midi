@@ -376,6 +376,38 @@ See [generative.md](generative.md) for sample-quality caveats: lower loss did
 **not** translate into reliably better musical output, and the VST3 plugin
 continues to embed the 25k checkpoint.
 
+## Full dataset preparation and training
+
+For a from-scratch full LMD-full run, the prepared scripts are:
+
+```sh
+# 1) Inventory, extract, validate, and split the full corpus.
+#    Resumable: extraction skips existing .tok files.
+bash scripts/prepare-full.sh
+
+# 2) Train across sharded token files, resuming the same checkpoint.
+#    Defaults are conservative; tune for your machine.
+RUN_NAME=full-400k STEPS=50000 DECAY=400000 SHARD_COUNT=8 \
+  CHECKPOINT_EVERY=500 SAMPLE_EVERY=2000 EVAL_STEPS=200 \
+  bash scripts/train-full.sh
+```
+
+`prepare-full.sh` writes under `data/full/` by default: `inventory.txt`,
+`full-manifest.txt`, `tokens/`, `errors.tsv`, `summary.json`, `split.txt`,
+`train-tokens/`, and `val-tokens/`. Set `VAL_FRACTION=0.02` (default) to keep a
+small fixed holdout while maximizing training data; use `SEED=42` for
+reproducibility.
+
+`train-full.sh` wraps `scripts/train-dev.sh` with `RUNS_DIR=data/full/runs`,
+`TOKENS_DIR=data/full/train-tokens`, and `VALIDATION_DIR=data/full/val-tokens`.
+It runs shards sequentially, each resuming from `model.bin` so AdamW moments and
+the LR schedule carry across shards. `DECAY` should cover the total planned
+optimizer steps across all shards.
+
+Before a long run, record the exact command, git revision, manifest hash, and
+data summary. Keep `train.log`, retained checkpoints, `best-checkpoint.txt`, and
+validation summaries; they are the audit trail for the run.
+
 ## Open questions
 
 * Batch size and whether CPU `train_cpu` or GPU `train` is practical on the
@@ -383,3 +415,5 @@ continues to embed the 25k checkpoint.
 * Context length, given the quadratic attention cost and the token rate of the
   chosen grammar.
 * Early-stopping criterion and how often to sample during long runs.
+* Whether the grammar-aware CLI sampler changes which checkpoints look best by
+  ear compared with the old CDF-cutoff samples.
