@@ -106,12 +106,15 @@ checkpoint embedded. It generates notes on a background thread and emits them to
 the host's MIDI output with sample-accurate timing. `Transport Sync` is on by
 default: in VST3/CLAP hosts it follows DAW tempo, play state, and BBT position;
 standalone mode or a host without usable BBT falls back to the free-running
-`Tempo` parameter. Offline renders (e.g. REAPER track rendering) are treated as
-playing even when the host leaves the transport's playing flag unset, and the
-render waits for the generator so fast offline rendering does not drop every
-note as late.
+`Tempo` parameter. For offline rendering (e.g. REAPER track rendering), turn on
+the explicit `Offline Render` switch: the plugin then treats the render as
+playing even when the host leaves the transport's playing flag unset, and waits
+for the generator so fast rendering does not drop every note as late. The switch
+is off by default and ignored whenever the transport is playing, so it cannot
+stall normal playback.
 
-The dark egui editor groups controls into CLOCK, ROUTING, and ENGINE panels.
+The dark egui editor uses two columns: CLOCK/ROUTING on the left and ENGINE on
+the right, with the live status strip pinned above them.
 Routing switches include `MIDI Trigger` (NoteOn seeds the next prompt, on by
 default), `MIDI Thru` (off), and `Self Feedback` (on). `Input Channel` (default
 1) filters trigger/thru notes, and `Output Channel` (default 1) routes both
@@ -124,9 +127,9 @@ chunk size, lookahead, incoming velocity gate, and seed. Sampling masks out toke
 would break the `(note|rest, duration)` grammar. `Density = 0` passes tokens
 through unchanged; higher values split long notes and fill long gaps with
 short pentatonic notes.
-A status strip shows clock/play state, voice count, stream, notes out, triggers,
-and last note. Raising `Voice Stack` multiplies inference work by the voice
-count.
+The status strip shows clock/play state, queued-versus-sent notes, triggers,
+voice count, stream, and last note. Raising `Voice Stack` multiplies inference
+work by the voice count.
 
 ```sh
 scripts/build-plugin.sh                 # build .so + standalone

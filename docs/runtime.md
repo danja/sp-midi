@@ -36,20 +36,20 @@ plugin/sp-midi-vst3/assets/model.bin`:
   restarts the stream. Events earlier than the current BBT position are skipped
   rather than fired in a burst. Standalone mode, or a host without usable BBT
   data, falls back to the free-running `Tempo` parameter.
-* Offline renders (VST3/CLAP `ProcessMode::Offline`, e.g. REAPER "render track")
-  are treated as playing even when the host does not set the transport's playing
-  flag. Because nice-plug does not always pass the offline mode through
-  `activate()`, the plugin also infers offline rendering when the transport
-  position advances for several buffers while the playing flag is unset; the
-  status strip then reads `render`. BBT sync is still used when the host supplies
-  tempo/position; otherwise the render falls back to free-running tempo. Because
-  offline renders can run
-  much faster than the generator (REAPER reported ~10× real time), `process()`
-  blocks in offline mode until the worker has generated through the render
-  playhead (including the end of a large single buffer), and the worker skips
-  live lookahead pacing. This prevents every note from being dropped as "late";
-  the cost is that offline rendering runs at roughly generation speed rather
-  than 10×, with a visible stall while the first buffer is prepared.
+* Offline rendering is an explicit opt-in (`Offline Render`, default off). It is
+  deliberately not inferred from the host's process mode: nice-plug can pass a
+  stale `ProcessMode` into `activate()`, and false inference previously stalled
+  normal playback. The switch is also ignored while the transport reports
+  `playing`, so leaving it on cannot block ordinary playback. REAPER renders
+  with the playing flag unset, which is the supported case. BBT sync is still
+  used when the host supplies tempo/position; otherwise the render falls back to
+  free-running tempo. Because offline renders can run much faster than the
+  generator (REAPER reported ~10× real time), `process()` blocks in explicit
+  offline mode until the worker has generated through the render playhead
+  (including the end of a large single buffer), and the worker skips live
+  lookahead pacing. This prevents every note from being dropped as "late"; the
+  cost is that offline rendering runs at roughly generation speed rather than
+  10×, with a visible stall while the first buffer is prepared.
 * Routing switches: `MIDI Trigger` (on) uses an incoming NoteOn as the first
   `N<key> D<velocity-mapped-bucket>` prompt pair; `MIDI Thru` (off) monitors
   incoming notes to the output with separate voice IDs; `Self Feedback` (on)
@@ -84,9 +84,10 @@ plugin/sp-midi-vst3/assets/model.bin`:
   `(tick, voice)` and paced to stay within the lookahead: in musical beats when
   synced, in seconds when free-running. Note-on and note-off events carry
   distinct voice IDs and sample-accurate `timing` values.
-* The dark egui editor groups these as CLOCK, ROUTING and ENGINE panels, with
-  live clock/voice-count/stream/queued-vs-sent-note/trigger counters in a status
-  strip. The clock reads `render` when offline rendering is inferred.
+* The dark egui editor uses two columns: CLOCK and ROUTING on the left, ENGINE
+  on the right. A status strip pinned above the controls shows live
+  clock/play state, queued-vs-sent-note, trigger, voice-count and stream
+  counters. The clock reads `render` only when `Offline Render` is active.
 
 Build and test:
 

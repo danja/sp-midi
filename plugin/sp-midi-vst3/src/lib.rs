@@ -60,9 +60,8 @@ fn channel_matches(event: Channel, selected: u8) -> bool {
     event.number().is_none_or(|number| number == selected)
 }
 
-/// Offline renders often call `process()` back-to-back without setting the
-/// VST3/CLAP "playing" flag. Treat that as playing so transport-synced
-/// generation still runs while REAPER renders a track.
+/// An explicit offline render acts as playing because hosts such as REAPER
+/// render with the transport's playing flag unset.
 fn generation_active(playing: bool, offline: bool) -> bool {
     playing || offline
 }
@@ -74,7 +73,7 @@ fn playhead_tick(pos_beats: f64, anchor_beats: f64) -> u64 {
         .round() as u64
 }
 
-const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(380.0, 860.0);
+const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(720.0, 560.0);
 const INITIAL_ZOOM_FACTOR: f32 = 1.0;
 const RESIZE_HINT: ResizeHint = ResizeHint::resizable().with_min_logical_size(MIN_WINDOW_SIZE);
 
@@ -203,8 +202,8 @@ struct Shared {
     /// false for free-running mode and for hosts without usable BBT info.
     playing: AtomicBool,
     sync_active: AtomicBool,
-    /// Offline renders are not realtime: process() may block while the worker
-    /// catches up, and the worker does not apply lookahead pacing.
+    /// Explicit offline render mode. Only then may process() block while the
+    /// worker catches up and the worker skip lookahead pacing.
     offline: AtomicBool,
     /// Relative tick through which the worker has generated events. `-1` means
     /// no chunk has been published for the current session yet.
@@ -290,6 +289,7 @@ impl Shared {
         );
         self.triggers.fetch_add(1, Ordering::Relaxed);
         self.control.fetch_add(1, Ordering::SeqCst);
+        self.generated_through.store(-1, Ordering::SeqCst);
         self.origin.store(-1, Ordering::SeqCst);
     }
 }
@@ -298,6 +298,8 @@ impl Shared {
 struct PluginParams {
     #[id = "transport_sync"]
     transport_sync: BoolParam,
+    #[id = "offline_render"]
+    offline_render: BoolParam,
     #[id = "tempo"]
     tempo: FloatParam,
     #[id = "temperature"]
@@ -338,6 +340,7 @@ impl Default for PluginParams {
     fn default() -> Self {
         Self {
             transport_sync: BoolParam::new("Transport Sync", true),
+            offline_render: BoolParam::new("Offline Render", false),
             tempo: FloatParam::new(
                 "Tempo",
                 120.0,
@@ -1020,8 +1023,8 @@ fn generation_worker(
                 break;
             }
 
-            // Offline renders call process() back-to-back, so pacing to the
-            // host clock here would let the render outrun generation. process()
+            // Explicit offline renders call process() back-to-back, so pacing
+            // to the host clock here would let the render outrun generation. process()
             // blocks instead until the worker has generated through the render
             // playhead.
             let offline = shared.offline.load(Ordering::SeqCst);
@@ -1248,6 +1251,69 @@ fn param_row<P: Param>(
     ui.label(RichText::new(hint).size(10.0).color(MUTED));
 }
 
+fn section_label(ui: &mut egui::Ui, title: &str) {
+    ui.label(RichText::new(title).size(10.0).strong().color(ACCENT));
+    ui.add_space(4.0);
+}
+
+/// Pinned above the controls so the counters are visible without scrolling.
+fn status_strip(ui: &mut egui::Ui, shared: &Shared) {
+    let stream = shared.active_stream.load(Ordering::Relaxed);
+    let voices = shared.voice_count.load(Ordering::Relaxed);
+    let notes = shared.notes_out.load(Ordering::Relaxed);
+    let host_notes = shared.host_notes.load(Ordering::Relaxed);
+    let triggers = shared.triggers.load(Ordering::Relaxed);
+    let pitch = shared.trigger_pitch.load(Ordering::Relaxed);
+    let last = if pitch == NO_TRIGGER {
+        "—".to_string()
+    } else {
+        format!("N{pitch}")
+    };
+    let sync_active = shared.sync_active.load(Ordering::Relaxed);
+    let clock = if sync_active {
+        let state = if shared.offline.load(Ordering::Relaxed) {
+            "render"
+        } else if shared.playing.load(Ordering::Relaxed) {
+            "play"
+        } else {
+            "stop"
+        };
+        format!("host {:.0} BPM · {state}", load_f64(&shared.tempo))
+    } else {
+        "free running".to_string()
+    };
+
+    egui::Frame::new()
+        .fill(PANEL)
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (dot, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4.0, ACCENT);
+                ui.label(
+                    RichText::new("sp-midi engine")
+                        .size(11.0)
+                        .strong()
+                        .color(TEXT),
+                );
+                ui.label(RichText::new(clock).size(11.0).color(ACCENT));
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "{notes} queued / {host_notes} sent · {triggers} triggers · last {last}"
+                ))
+                .size(11.0)
+                .color(TEXT),
+            );
+            ui.label(
+                RichText::new(format!("{voices} voices · stream {stream}"))
+                    .size(10.0)
+                    .color(MUTED),
+            );
+        });
+}
+
 impl NiceEguiApp for SpMidiEditor {
     fn build(
         &mut self,
@@ -1300,195 +1366,161 @@ impl NiceEguiApp for SpMidiEditor {
                     });
                 });
                 ui.add_space(8.0);
+                status_strip(ui, &self.shared);
+                ui.add_space(10.0);
 
-                ui.label(RichText::new("CLOCK").size(10.0).strong().color(ACCENT));
-                ui.add_space(4.0);
-                toggle_card(
-                    ui,
-                    &setter,
-                    &self.params.transport_sync,
-                    "Transport Sync",
-                    "follow DAW tempo, BBT position and play state",
-                    MAGENTA,
-                );
-
-                ui.add_space(12.0);
-                ui.label(RichText::new("ROUTING").size(10.0).strong().color(ACCENT));
-                ui.add_space(4.0);
-                toggle_card(
-                    ui,
-                    &setter,
-                    &self.params.midi_trigger,
-                    "MIDI Trigger",
-                    "host NoteOn seeds the next prompt",
-                    ACCENT,
-                );
-                ui.add_space(5.0);
-                toggle_card(
-                    ui,
-                    &setter,
-                    &self.params.midi_thru,
-                    "MIDI Thru",
-                    "monitor incoming notes to the output",
-                    MAGENTA,
-                );
-                ui.add_space(5.0);
-                toggle_card(
-                    ui,
-                    &setter,
-                    &self.params.self_feedback,
-                    "Self Feedback",
-                    "generated tokens seed the next chunk",
-                    ACCENT,
-                );
-                ui.add_space(8.0);
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.input_channel,
-                    "Input Channel",
-                    "trigger/thru listen on MIDI channel 1–16",
-                );
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.output_channel,
-                    "Output Channel",
-                    "generated and thru notes use MIDI channel 1–16",
-                );
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.voice_stack,
-                    "Voice Stack",
-                    "1–4 lines on consecutive channels from Output Channel",
-                );
-
-                ui.add_space(12.0);
-                ui.label(RichText::new("ENGINE").size(10.0).strong().color(ACCENT));
                 let tempo_hint = if self.params.transport_sync.value() {
                     "host tempo when available; 96 ticks per quarter"
                 } else {
                     "free-running tempo; 96 ticks per quarter"
                 };
-                param_row(ui, &setter, &self.params.tempo, "Tempo", tempo_hint);
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.temperature,
-                    "Temperature",
-                    "softmax temperature; higher = more varied",
-                );
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.top_k,
-                    "Top K",
-                    "0 = off; keep the N most likely tokens",
-                );
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.top_p,
-                    "Top P",
-                    "1 = off; nucleus probability mass",
-                );
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.repetition_penalty,
-                    "Repetition Penalty",
-                    "1 = off; discourage recently used tokens",
-                );
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.velocity,
-                    "Velocity",
-                    "velocity of generated notes",
-                );
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.density,
-                    "Density",
-                    "0 = pass-through; higher splits long notes and fills gaps",
-                );
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.chunk_size,
-                    "Chunk Size",
-                    "tokens generated per inference call",
-                );
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.lookahead,
-                    "Lookahead",
-                    "scheduling buffer ahead of playback",
-                );
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.velocity_gate,
-                    "Velocity Gate",
-                    "ignore host notes below this velocity",
-                );
-                param_row(
-                    ui,
-                    &setter,
-                    &self.params.seed,
-                    "Seed",
-                    "regenerates the RNG when changed",
-                );
 
-                ui.add_space(12.0);
-                let stream = self.shared.active_stream.load(Ordering::Relaxed);
-                let voices = self.shared.voice_count.load(Ordering::Relaxed);
-                let notes = self.shared.notes_out.load(Ordering::Relaxed);
-                let host_notes = self.shared.host_notes.load(Ordering::Relaxed);
-                let triggers = self.shared.triggers.load(Ordering::Relaxed);
-                let pitch = self.shared.trigger_pitch.load(Ordering::Relaxed);
-                let last = if pitch == NO_TRIGGER {
-                    "—".to_string()
-                } else {
-                    format!("N{pitch}")
-                };
-                let clock = if self.shared.sync_active.load(Ordering::Relaxed) {
-                    let state = if self.shared.offline.load(Ordering::Relaxed) {
-                        "render"
-                    } else if self.shared.playing.load(Ordering::Relaxed) {
-                        "play"
-                    } else {
-                        "stop"
-                    };
-                    format!("host {:.0} BPM · {state}", load_f64(&self.shared.tempo))
-                } else {
-                    "free running".to_string()
-                };
-                egui::Frame::new()
-                    .inner_margin(Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (dot, _) =
-                                ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 4.0, ACCENT);
-                            ui.label(RichText::new("sp-midi engine").size(11.0).color(TEXT));
-                        });
-                        ui.label(
-                            RichText::new(format!("{clock} · {voices} voices · stream {stream}"))
-                                .size(10.0)
-                                .color(MUTED),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "{notes} queued / {host_notes} sent · {triggers} triggers · last {last}"
-                            ))
-                            .size(10.0)
-                            .color(MUTED),
-                        );
-                    });
+                ui.columns(2, |columns| {
+                    let left = &mut columns[0];
+                    section_label(left, "CLOCK");
+                    toggle_card(
+                        left,
+                        &setter,
+                        &self.params.transport_sync,
+                        "Transport Sync",
+                        "follow DAW tempo, BBT position and play state",
+                        MAGENTA,
+                    );
+                    left.add_space(5.0);
+                    toggle_card(
+                        left,
+                        &setter,
+                        &self.params.offline_render,
+                        "Offline Render",
+                        "render only; ignored during playback",
+                        ACCENT,
+                    );
+
+                    left.add_space(12.0);
+                    section_label(left, "ROUTING");
+                    toggle_card(
+                        left,
+                        &setter,
+                        &self.params.midi_trigger,
+                        "MIDI Trigger",
+                        "host NoteOn seeds the next prompt",
+                        ACCENT,
+                    );
+                    left.add_space(5.0);
+                    toggle_card(
+                        left,
+                        &setter,
+                        &self.params.midi_thru,
+                        "MIDI Thru",
+                        "monitor incoming notes to the output",
+                        MAGENTA,
+                    );
+                    left.add_space(5.0);
+                    toggle_card(
+                        left,
+                        &setter,
+                        &self.params.self_feedback,
+                        "Self Feedback",
+                        "generated tokens seed the next chunk",
+                        ACCENT,
+                    );
+                    left.add_space(8.0);
+                    param_row(
+                        left,
+                        &setter,
+                        &self.params.input_channel,
+                        "Input Channel",
+                        "trigger/thru listen on MIDI channel 1–16",
+                    );
+                    param_row(
+                        left,
+                        &setter,
+                        &self.params.output_channel,
+                        "Output Channel",
+                        "generated and thru notes use MIDI channel 1–16",
+                    );
+                    param_row(
+                        left,
+                        &setter,
+                        &self.params.voice_stack,
+                        "Voice Stack",
+                        "1–4 lines on consecutive channels from Output Channel",
+                    );
+
+                    let right = &mut columns[1];
+                    section_label(right, "ENGINE");
+                    param_row(right, &setter, &self.params.tempo, "Tempo", tempo_hint);
+                    param_row(
+                        right,
+                        &setter,
+                        &self.params.temperature,
+                        "Temperature",
+                        "softmax temperature; higher = more varied",
+                    );
+                    param_row(
+                        right,
+                        &setter,
+                        &self.params.top_k,
+                        "Top K",
+                        "0 = off; keep the N most likely tokens",
+                    );
+                    param_row(
+                        right,
+                        &setter,
+                        &self.params.top_p,
+                        "Top P",
+                        "1 = off; nucleus probability mass",
+                    );
+                    param_row(
+                        right,
+                        &setter,
+                        &self.params.repetition_penalty,
+                        "Repetition Penalty",
+                        "1 = off; discourage recently used tokens",
+                    );
+                    param_row(
+                        right,
+                        &setter,
+                        &self.params.velocity,
+                        "Velocity",
+                        "velocity of generated notes",
+                    );
+                    param_row(
+                        right,
+                        &setter,
+                        &self.params.density,
+                        "Density",
+                        "0 = pass-through; higher splits long notes and fills gaps",
+                    );
+                    param_row(
+                        right,
+                        &setter,
+                        &self.params.chunk_size,
+                        "Chunk Size",
+                        "tokens generated per inference call",
+                    );
+                    param_row(
+                        right,
+                        &setter,
+                        &self.params.lookahead,
+                        "Lookahead",
+                        "scheduling buffer ahead of playback",
+                    );
+                    param_row(
+                        right,
+                        &setter,
+                        &self.params.velocity_gate,
+                        "Velocity Gate",
+                        "ignore host notes below this velocity",
+                    );
+                    param_row(
+                        right,
+                        &setter,
+                        &self.params.seed,
+                        "Seed",
+                        "regenerates the RNG when changed",
+                    );
+                });
             });
     }
 }
@@ -1498,7 +1530,6 @@ pub struct SpMidiVst3 {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
     sample_rate: f32,
-    process_mode: ProcessMode,
     playhead: u64,
     active_stream: u32,
     /// Ring events for each stacked voice and MIDI key currently sounding.
@@ -1511,11 +1542,6 @@ pub struct SpMidiVst3 {
     transport_was_playing: bool,
     transport_was_sync: bool,
     transport_last_beats: Option<f64>,
-    /// Some hosts (including REAPER offline render) advance the transport
-    /// position without setting `playing`. Detect that pattern as offline.
-    last_pos_samples: Option<i64>,
-    stopped_advance_count: u32,
-    offline_inferred: bool,
     editor_state: Arc<EguiEditorState>,
     repaint_notifier: RepaintNotifier,
     initial_editor: Option<SpMidiEditor>,
@@ -1535,7 +1561,6 @@ impl Default for SpMidiVst3 {
             shared,
             worker: None,
             sample_rate: 48_000.0,
-            process_mode: ProcessMode::Realtime,
             playhead: 0,
             active_stream: 0,
             active_voices: [[None; 128]; MAX_VOICES],
@@ -1546,9 +1571,6 @@ impl Default for SpMidiVst3 {
             transport_was_playing: false,
             transport_was_sync: false,
             transport_last_beats: None,
-            last_pos_samples: None,
-            stopped_advance_count: 0,
-            offline_inferred: false,
             editor_state: EguiEditorState::from_size(MIN_WINDOW_SIZE, INITIAL_ZOOM_FACTOR),
             repaint_notifier: RepaintNotifier::new(),
         }
@@ -1599,10 +1621,6 @@ impl Plugin for SpMidiVst3 {
         _context: &mut impl ActivateContext<Self>,
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate;
-        self.process_mode = buffer_config.process_mode;
-        self.shared
-            .offline
-            .store(self.process_mode == ProcessMode::Offline, Ordering::SeqCst);
         self.playhead = 0;
         self.active_stream = 0;
         self.active_voices = [[None; 128]; MAX_VOICES];
@@ -1613,9 +1631,6 @@ impl Plugin for SpMidiVst3 {
         self.transport_was_playing = false;
         self.transport_was_sync = false;
         self.transport_last_beats = None;
-        self.last_pos_samples = None;
-        self.stopped_advance_count = 0;
-        self.offline_inferred = false;
         self.shared.reset();
         let shared = self.shared.clone();
         let params = self.params.clone();
@@ -1711,22 +1726,10 @@ impl Plugin for SpMidiVst3 {
                 && transport.tempo.is_some()
                 && beats.is_some();
 
-            // nice-plug does not always expose the offline process mode through
-            // activate(), and REAPER renders with the playing flag unset while
-            // still advancing the transport. Detect several consecutive sample
-            // advances in that state and infer offline rendering.
-            let advancing_while_stopped = !transport.playing
-                && matches!(
-                    (self.last_pos_samples, pos_samples),
-                    (Some(previous), Some(current)) if current > previous
-                );
-            self.stopped_advance_count = if advancing_while_stopped {
-                self.stopped_advance_count.saturating_add(1)
-            } else {
-                0
-            };
-            self.offline_inferred = self.stopped_advance_count >= 3;
-            let offline = self.process_mode == ProcessMode::Offline || self.offline_inferred;
+            // Explicit opt-in only, and ignored while the transport is playing
+            // so leaving the switch on can never stall normal playback. REAPER
+            // renders with the playing flag unset, which is the supported case.
+            let offline = self.params.offline_render.value() && !transport.playing;
 
             (
                 generation_active(transport.playing, offline),
@@ -1738,7 +1741,6 @@ impl Plugin for SpMidiVst3 {
                 offline,
             )
         };
-        self.last_pos_samples = pos_samples;
         self.shared.sync_active.store(sync_active, Ordering::SeqCst);
         self.shared.playing.store(playing, Ordering::SeqCst);
         self.shared.offline.store(offline, Ordering::SeqCst);
@@ -1766,13 +1768,14 @@ impl Plugin for SpMidiVst3 {
             self.shared
                 .transport_revision
                 .fetch_add(1, Ordering::SeqCst);
+            self.shared.generated_through.store(-1, Ordering::SeqCst);
         }
         self.transport_was_sync = sync_active;
         self.transport_was_playing = playing;
         self.transport_last_beats = if sync_active && playing { beats } else { None };
 
-        // Offline renders are not realtime, so let the render wait for the
-        // generator instead of outrunning it and dropping every late note.
+        // Explicit offline renders are not realtime, so let the render wait for
+        // the generator instead of outrunning it and dropping every late note.
         // REAPER may hand us a very large buffer in one call, so wait for the
         // *end* of that buffer, not just its first sample.
         if offline && sync_active && samples > 0 {
@@ -2005,6 +2008,7 @@ mod tests {
 
     #[test]
     fn offline_rendering_counts_as_playing() {
+        assert!(!PluginParams::default().offline_render.value());
         assert!(!generation_active(false, false));
         assert!(generation_active(true, false));
         assert!(generation_active(false, true));
