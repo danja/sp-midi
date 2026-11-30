@@ -128,8 +128,9 @@ would break the `(note|rest, duration)` grammar. `Density = 0` passes tokens
 through unchanged; higher values split long notes and fill long gaps with
 short pentatonic notes.
 The status strip shows clock/play state, queued-versus-sent notes, triggers,
-voice count, stream, and last note. Raising `Voice Stack` multiplies inference
-work by the voice count.
+voice count, stream, and last note. Counters are cumulative so render figures
+remain visible after the host deactivates the plugin. Raising `Voice Stack`
+multiplies inference work by the voice count.
 
 ```sh
 scripts/build-plugin.sh                 # build .so + standalone

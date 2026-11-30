@@ -190,7 +190,8 @@ struct Shared {
     /// Last host note used as a prompt seed (`NO_TRIGGER` when none).
     trigger_pitch: AtomicU8,
     trigger_velocity: AtomicU8,
-    /// Counts for the editor's status strip.
+    /// Cumulative diagnostics for the editor's status strip. These are not
+    /// cleared by activate()/deactivate() so render results remain visible.
     triggers: AtomicU64,
     notes_out: AtomicU64,
     host_notes: AtomicU64,
@@ -260,9 +261,8 @@ impl Shared {
         self.generation.store(0, Ordering::SeqCst);
         self.trigger_pitch.store(NO_TRIGGER, Ordering::SeqCst);
         self.trigger_velocity.store(0, Ordering::SeqCst);
-        self.triggers.store(0, Ordering::SeqCst);
-        self.notes_out.store(0, Ordering::SeqCst);
-        self.host_notes.store(0, Ordering::SeqCst);
+        // Diagnostics are cumulative for the lifetime of the plugin instance so
+        // a post-render deactivation cannot erase the evidence.
         self.active_stream.store(0, Ordering::SeqCst);
         self.voice_count.store(1, Ordering::SeqCst);
         self.playing.store(false, Ordering::SeqCst);
@@ -1071,6 +1071,17 @@ fn generation_worker(
                 break;
             }
 
+            // Streams are anchored to the bar start. Ticks before the host
+            // playhead are already in the past, so skip them here rather than
+            // emitting a burst of stale notes at the start of a block.
+            if shared.sync_active.load(Ordering::SeqCst) {
+                let due_beats =
+                    load_f64(&shared.anchor_beats) + event.tick as f64 / TICKS_PER_QUARTER;
+                if due_beats < load_f64(&shared.pos_beats) - 1.0 / TICKS_PER_QUARTER {
+                    continue;
+                }
+            }
+
             if matches!(event.kind, RingEventKind::NoteOn { .. }) {
                 shared.notes_out.fetch_add(1, Ordering::Relaxed);
             }
@@ -1129,8 +1140,10 @@ fn cancel_thru_voices(
 }
 
 /// Map a stream tick to a sample offset from `start` using the host's BBT
-/// position. `None` means the event belongs to an earlier part of the current
-/// bar and should be dropped rather than fired in a burst.
+/// position. Late events are clamped to the first sample of the block instead of
+/// being dropped; this matches the bassgen/melevolve approach and keeps fast
+/// offline renders from losing notes that were generated just behind the
+/// playhead. The worker skips genuinely old events before they reach the ring.
 fn sync_sample(
     start: u64,
     sample_rate: f32,
@@ -1138,14 +1151,11 @@ fn sync_sample(
     pos_beats: f64,
     anchor_beats: f64,
     tick: u64,
-) -> Option<u64> {
+) -> u64 {
     let target_beats = anchor_beats + tick as f64 / TICKS_PER_QUARTER;
     let delta_beats = target_beats - pos_beats;
-    if delta_beats < -1.0 / TICKS_PER_QUARTER {
-        return None;
-    }
     let delta_samples = delta_beats / tempo.max(1.0) * 60.0 * f64::from(sample_rate);
-    Some((start as f64 + delta_samples).round() as u64)
+    (start as f64 + delta_samples.max(0.0)).round() as u64
 }
 
 /// Detect a transport start, a fresh sync activation, or a loop/locate jump.
@@ -1882,19 +1892,14 @@ impl Plugin for SpMidiVst3 {
                 continue;
             }
             let sample = if sync_active {
-                let Some(sample) = sync_sample(
+                sync_sample(
                     start,
                     self.sample_rate,
                     load_f64(&self.shared.tempo),
                     load_f64(&self.shared.pos_beats),
                     load_f64(&self.shared.anchor_beats),
                     event.tick,
-                ) else {
-                    // The event belongs to an earlier part of the current bar.
-                    self.shared.ring.pop();
-                    continue;
-                };
-                sample
+                )
             } else {
                 origin
                     .saturating_add((event.tick as f64 * rate).round().min(u64::MAX as f64) as u64)
@@ -2019,6 +2024,16 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_survive_reset() {
+        let shared = Shared::new();
+        shared.notes_out.store(7, Ordering::SeqCst);
+        shared.host_notes.store(3, Ordering::SeqCst);
+        shared.reset();
+        assert_eq!(shared.notes_out.load(Ordering::SeqCst), 7);
+        assert_eq!(shared.host_notes.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
     fn channels_are_one_based_and_wildcards_pass() {
         assert_eq!(channel_number(1), 0);
         assert_eq!(channel_number(16), 15);
@@ -2130,12 +2145,12 @@ mod tests {
     }
 
     #[test]
-    fn bbt_scheduling_follows_host_tempo_and_drops_stale_events() {
+    fn bbt_scheduling_follows_host_tempo_and_clamps_stale_events() {
         // 96 ticks = one quarter note, 24000 samples at 120 BPM / 48 kHz.
-        assert_eq!(sync_sample(0, 48_000.0, 120.0, 0.0, 0.0, 96), Some(24_000));
-        assert_eq!(sync_sample(0, 48_000.0, 120.0, 1.0, 0.0, 192), Some(24_000));
-        assert_eq!(sync_sample(0, 48_000.0, 120.0, 1.0, 0.0, 0), None);
-        assert_eq!(sync_sample(0, 48_000.0, 60.0, 0.0, 0.0, 96), Some(48_000));
+        assert_eq!(sync_sample(0, 48_000.0, 120.0, 0.0, 0.0, 96), 24_000);
+        assert_eq!(sync_sample(0, 48_000.0, 120.0, 1.0, 0.0, 192), 24_000);
+        assert_eq!(sync_sample(0, 48_000.0, 120.0, 1.0, 0.0, 0), 0);
+        assert_eq!(sync_sample(0, 48_000.0, 60.0, 0.0, 0.0, 96), 48_000);
     }
 
     #[test]

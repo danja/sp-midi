@@ -33,9 +33,11 @@ plugin/sp-midi-vst3/assets/model.bin`:
 * `Transport Sync` is on by default. In VST3/CLAP hosts the plugin follows the
   DAW's tempo, play state and BBT position: streams are anchored to the current
   bar start, generation pauses when the transport stops, and a start/loop/locate
-  restarts the stream. Events earlier than the current BBT position are skipped
-  rather than fired in a burst. Standalone mode, or a host without usable BBT
-  data, falls back to the free-running `Tempo` parameter.
+  restarts the stream. Ticks earlier than the current BBT position are skipped
+  by the worker rather than fired in a burst; any remaining late event is
+  clamped to the first sample of the current block, as in bassgen and melevolve.
+  Standalone mode, or a host without usable BBT data, falls back to the
+  free-running `Tempo` parameter.
 * Offline rendering is an explicit opt-in (`Offline Render`, default off). It is
   deliberately not inferred from the host's process mode: nice-plug can pass a
   stale `ProcessMode` into `activate()`, and false inference previously stalled
@@ -83,11 +85,14 @@ plugin/sp-midi-vst3/assets/model.bin`:
 * Chunks are decoded, converted to the shared tick timeline, sorted by
   `(tick, voice)` and paced to stay within the lookahead: in musical beats when
   synced, in seconds when free-running. Note-on and note-off events carry
-  distinct voice IDs and sample-accurate `timing` values.
+  distinct voice IDs and sample-accurate `timing` values; late events are
+  clamped into the block instead of discarded.
 * The dark egui editor uses two columns: CLOCK and ROUTING on the left, ENGINE
   on the right. A status strip pinned above the controls shows live
   clock/play state, queued-vs-sent-note, trigger, voice-count and stream
-  counters. The clock reads `render` only when `Offline Render` is active.
+  counters. Counters are cumulative for the plugin instance, so they survive
+  the activate/deactivate cycle that can surround a host render. The clock
+  reads `render` only when `Offline Render` is active.
 
 Build and test:
 
