@@ -1,6 +1,8 @@
-# sp-midi
+# Stochastic Parrot for MIDI
 
-Stochastic Parrot for MIDI: data preparation and harnesses for a tiny
+**MIDI GPT VST**
+
+Data preparation and harnesses for a tiny
 transformer trained on the [Lakh MIDI Dataset](https://colinraffel.com/projects/lmd/#get).
 
 See [docs/index.md](docs/index.md) for the living design documents.
@@ -106,10 +108,12 @@ checkpoint embedded. It generates notes on a background thread and emits them to
 the host's MIDI output with sample-accurate timing. `Transport Sync` is on by
 default: in VST3/CLAP hosts it follows DAW tempo, play state, and BBT position;
 standalone mode or a host without usable BBT falls back to the free-running
-`Tempo` parameter. No offline switch is needed: when a synced host advances the
-sample position while the transport reports stopped, the plugin treats that
-block as a render, asks the generator for the ticks it needs, and drains the
-event ring while waiting. Normal playback never takes the waiting path.
+`Tempo` parameter. No offline switch is needed: a stopped synced host that
+advances the sample position, submits an unusually large buffer, or processes
+much faster than real time is treated as rendering for that block. The plugin
+asks the generator for the ticks it needs and drains the event ring while
+waiting. Normal playback never takes the waiting path. Incoming NoteOns seed the
+next generated chunk without discarding notes already queued.
 
 The dark egui editor uses two columns: CLOCK/ROUTING on the left and ENGINE on
 the right, with the live status strip pinned above them.
@@ -126,8 +130,8 @@ would break the `(note|rest, duration)` grammar. `Density = 0` passes tokens
 through unchanged; higher values split long notes and fill long gaps with
 short pentatonic notes.
 The status strip shows clock/play state, queued-versus-sent/refused notes,
-triggers, voice count, stream, and last note. Counters reset on activation, not
-deactivation, so render figures remain visible afterwards. Raising `Voice Stack`
+triggers, voice count, stream, and last note. Counters are cumulative for the
+plugin instance, so render figures survive activation cycles. Raising `Voice Stack`
 multiplies inference work by the voice count.
 
 ```sh

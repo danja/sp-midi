@@ -27,7 +27,7 @@ use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // The stripped inference checkpoint is checked into the plugin crate, so the
 // plugin builds even though `data/` is gitignored. Regenerate it with:
@@ -302,8 +302,9 @@ impl Shared {
         self.stop.store(false, Ordering::SeqCst);
     }
 
-    /// Called on activation only. Deactivation must not clear these counters:
-    /// hosts often deactivate immediately after an offline render.
+    /// Called once when the plugin instance is created. Activation and
+    /// deactivation must not clear these counters: hosts often cycle activation
+    /// around an offline render, which would erase the evidence.
     fn reset_diagnostics(&self) {
         self.triggers.store(0, Ordering::SeqCst);
         self.notes_out.store(0, Ordering::SeqCst);
@@ -312,7 +313,9 @@ impl Shared {
     }
 
     /// Queue a host note as the next prompt seed. The audio callback calls this
-    /// only when MIDI triggering is enabled and the note passes the gate.
+    /// only when MIDI triggering is enabled and the note passes the gate. This
+    /// deliberately does not invalidate the current stream: queued notes stay
+    /// valid and the seed is applied at the next chunk boundary.
     fn trigger(&self, key: u8, velocity: f32) {
         self.trigger_pitch.store(key.min(127), Ordering::SeqCst);
         self.trigger_velocity.store(
@@ -321,8 +324,6 @@ impl Shared {
         );
         self.triggers.fetch_add(1, Ordering::Relaxed);
         self.control.fetch_add(1, Ordering::SeqCst);
-        self.generated_through.store(-1, Ordering::SeqCst);
-        self.origin.store(-1, Ordering::SeqCst);
     }
 }
 
@@ -728,6 +729,18 @@ impl StreamState {
     }
 }
 
+/// Apply a host trigger at a chunk boundary without changing the stream ID.
+/// Keeping the ID means notes already in the ring are still valid; setting the
+/// offset to the previous end tick means the seeded chunk continues the same
+/// timeline instead of overlapping it.
+fn seed_streams(streams: &mut [StreamState], seed_note: Option<(u8, u8)>) {
+    for (index, stream) in streams.iter_mut().enumerate() {
+        let continue_from = stream.global_tick();
+        stream.prompt = stream.restart(if index == 0 { seed_note } else { None });
+        stream.tick_offset.set(continue_from);
+    }
+}
+
 /// Restart every stacked voice together. This is used for seed changes, host
 /// NoteOn triggers, transport restarts, and voice-stack size changes.
 #[allow(clippy::too_many_arguments)]
@@ -865,14 +878,14 @@ fn generation_worker(
             last_transport_revision = revision;
         }
 
-        if seed_changed || voices_changed || control_changed || revision_changed {
-            let seed_note = if revision_changed || !params.midi_trigger.value() {
-                None
-            } else {
-                let pitch = shared.trigger_pitch.load(Ordering::SeqCst);
-                let velocity = shared.trigger_velocity.load(Ordering::SeqCst);
-                (pitch != NO_TRIGGER).then_some((pitch, velocity))
-            };
+        let seed_note = if revision_changed || !params.midi_trigger.value() {
+            None
+        } else {
+            let pitch = shared.trigger_pitch.load(Ordering::SeqCst);
+            let velocity = shared.trigger_velocity.load(Ordering::SeqCst);
+            (pitch != NO_TRIGGER).then_some((pitch, velocity))
+        };
+        if seed_changed || voices_changed || revision_changed {
             restart_session(
                 &shared,
                 &mut streams,
@@ -882,6 +895,10 @@ fn generation_worker(
                 params.lookahead.value(),
                 seed_note,
             );
+        } else if control_changed {
+            // A host NoteOn seeds the next chunk but must not throw away notes
+            // already queued for the current one.
+            seed_streams(&mut streams, seed_note);
         }
         density.set_strength(params.density.value());
 
@@ -1532,6 +1549,10 @@ pub struct SpMidiVst3 {
     /// Previous host sample position, used to infer a render for this block
     /// only. Never latched, so normal playback cannot inherit render behaviour.
     last_pos_samples: Option<i64>,
+    /// Wall-clock time of the previous process call. Render detection also uses
+    /// how much faster calls arrive than the audio they represent, because
+    /// REAPER does not always advance BBT or `pos_samples` while rendering.
+    last_process_time: Option<Instant>,
     editor_state: Arc<EguiEditorState>,
     repaint_notifier: RepaintNotifier,
     initial_editor: Option<SpMidiEditor>,
@@ -1562,6 +1583,7 @@ impl Default for SpMidiVst3 {
             transport_was_sync: false,
             transport_last_beats: None,
             last_pos_samples: None,
+            last_process_time: None,
             editor_state: EguiEditorState::from_size(MIN_WINDOW_SIZE, INITIAL_ZOOM_FACTOR),
             repaint_notifier: RepaintNotifier::new(),
         }
@@ -1710,8 +1732,10 @@ impl Plugin for SpMidiVst3 {
         self.transport_was_sync = false;
         self.transport_last_beats = None;
         self.last_pos_samples = None;
+        self.last_process_time = None;
+        // Diagnostics are intentionally not cleared: REAPER can activate the
+        // plugin again after a render, which would otherwise erase all evidence.
         self.shared.reset();
-        self.shared.reset_diagnostics();
         let shared = self.shared.clone();
         let params = self.params.clone();
         let sample_rate = buffer_config.sample_rate;
@@ -1797,6 +1821,7 @@ impl Plugin for SpMidiVst3 {
 
         // Publish the transport once per buffer. Standalone mode is treated as
         // free-running so the embedded model still plays without a DAW.
+        let wall_now = Instant::now();
         let (playing, tempo, beats, bar_start, pos_samples, sync_active, offline) = {
             let transport = context.transport();
             let beats = transport.pos_beats();
@@ -1806,16 +1831,25 @@ impl Plugin for SpMidiVst3 {
                 && transport.tempo.is_some()
                 && beats.is_some();
 
-            // A stopped transport whose sample position advances is rendering
-            // (REAPER does this). Infer it for this block only: no sticky flag,
-            // and never while the transport reports playing, so normal playback
+            // REAPER's render calls are not reliably marked by a playing flag,
+            // BBT, or sample position. Detect them from a stopped transport plus
+            // either an advancing sample position, an unusually large buffer, or
+            // process calls arriving much faster than the audio they represent.
+            // This is recomputed every block and never latched, so playback
             // cannot inherit the blocking render path.
-            let advancing_while_stopped = !transport.playing
-                && matches!(
-                    (self.last_pos_samples, pos_samples),
-                    (Some(previous), Some(current)) if current > previous
-                );
-            let offline = advancing_while_stopped;
+            let advancing_while_stopped = matches!(
+                (self.last_pos_samples, pos_samples),
+                (Some(previous), Some(current)) if current > previous
+            );
+            let block_seconds = samples as f64 / self.sample_rate as f64;
+            let faster_than_realtime = self.last_process_time.is_some_and(|previous| {
+                let elapsed = wall_now.duration_since(previous).as_secs_f64();
+                block_seconds > 0.0 && elapsed < block_seconds * 0.5
+            });
+            let large_stopped_buffer = block_seconds >= 0.25;
+            let offline = sync_active
+                && !transport.playing
+                && (advancing_while_stopped || faster_than_realtime || large_stopped_buffer);
 
             (
                 generation_active(transport.playing, offline),
@@ -1828,6 +1862,7 @@ impl Plugin for SpMidiVst3 {
             )
         };
         self.last_pos_samples = pos_samples;
+        self.last_process_time = Some(wall_now);
         self.shared.sync_active.store(sync_active, Ordering::SeqCst);
         self.shared.playing.store(playing, Ordering::SeqCst);
         self.shared.offline.store(offline, Ordering::SeqCst);
@@ -2042,6 +2077,31 @@ mod tests {
         shared.reset();
         assert_eq!(shared.notes_out.load(Ordering::SeqCst), 7);
         assert_eq!(shared.host_notes.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn trigger_keeps_progress_and_stream_timeline() {
+        let shared = Shared::new();
+        shared.generated_through.store(42, Ordering::SeqCst);
+        shared.origin.store(99, Ordering::SeqCst);
+        shared.trigger(60, 0.8);
+        assert_eq!(shared.generated_through.load(Ordering::SeqCst), 42);
+        assert_eq!(shared.origin.load(Ordering::SeqCst), 99);
+
+        let mut streams = vec![StreamState::new()];
+        let mut events = Vec::new();
+        streams[0]
+            .decoder
+            .borrow_mut()
+            .push(NOTE_ID_START, &mut events);
+        streams[0]
+            .decoder
+            .borrow_mut()
+            .push(DURATION_ID_START + 3, &mut events);
+        let before = streams[0].global_tick();
+        seed_streams(&mut streams, Some((60, 100)));
+        assert_eq!(streams[0].global_tick(), before);
+        assert_eq!(streams[0].prompt[1], NOTE_ID_START + 60);
     }
 
     #[test]

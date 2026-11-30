@@ -41,21 +41,25 @@ plugin/sp-midi-vst3/assets/model.bin`:
   a later block; events behind the block start are clamped to its first sample,
   as in bassgen and melevolve. Standalone mode, or a host without usable BBT
   data, falls back to the free-running `Tempo` parameter.
-* Offline rendering needs no switch. A synced host that advances `pos_samples`
-  while the transport reports stopped is treated as rendering for that block
-  only, so the state cannot leak into normal playback. REAPER renders this way.
-  The block's process call asks the worker for the ticks through the end of the
-  buffer and drains the ring on every wait iteration. Previously the worker
-  could block on a full ring while `process()` waited for progress; the
-  pull-based handoff removes that deadlock. Rendering therefore runs at roughly
-  generation speed instead of 10×, but no note is dropped merely because the
-  host rendered faster than inference. Free-running mode needs no render
-  detection because there is no host BBT to go stale.
+* Offline rendering needs no switch. A synced, stopped transport is treated as
+  rendering for one block when `pos_samples` advances, the buffer is unusually
+  large, or process calls arrive much faster than the audio they represent.
+  REAPER renders this way even when it does not report `playing` or advance BBT.
+  The state is recomputed every block and never latched, so normal playback
+  cannot inherit it. The block's process call asks the worker for the ticks
+  through the end of the buffer and drains the ring on every wait iteration.
+  Previously the worker could block on a full ring while `process()` waited for
+  progress; the pull-based handoff removes that deadlock. Rendering therefore
+  runs at roughly generation speed instead of 10×, but no note is dropped merely
+  because the host rendered faster than inference. Free-running mode needs no
+  render detection because there is no host BBT to go stale.
 * Routing switches: `MIDI Trigger` (on) uses an incoming NoteOn as the first
-  `N<key> D<velocity-mapped-bucket>` prompt pair; `MIDI Thru` (off) monitors
-  incoming notes to the output with separate voice IDs; `Self Feedback` (on)
-  feeds each generated chunk back as the next prompt. `<EOS>` always restarts
-  from `<BOS>`. `Input Channel` (default 1) filters trigger/thru notes;
+  `N<key> D<velocity-mapped-bucket>` prompt pair at the next chunk boundary. It
+  does not invalidate queued notes or change the stream ID, so dense input
+  cannot make the audio thread discard every generated event. `MIDI Thru` (off)
+  monitors incoming notes to the output with separate voice IDs; `Self Feedback`
+  (on) feeds each generated chunk back as the next prompt. `<EOS>` always
+  restarts from `<BOS>`. `Input Channel` (default 1) filters trigger/thru notes;
   `Output Channel` (default 1) routes generated and thru notes. Host notes with
   a wildcard channel are accepted.
 * `Voice Stack` (default 2, range 1–4) runs that many independent model streams
@@ -89,10 +93,9 @@ plugin/sp-midi-vst3/assets/model.bin`:
 * The dark egui editor uses two columns: CLOCK and ROUTING on the left, ENGINE
   on the right. A status strip pinned above the controls shows live
   clock/play state, queued-vs-sent/refused-note, trigger, voice-count and stream
-  counters. Counters are reset on activation, not deactivation, so a completed
-  render's figures survive the activate/deactivate cycle a host can use around
-  it. The clock reads `render` only for a stopped transport whose sample position
-  is advancing.
+  counters. Counters are cumulative for the plugin instance so a completed
+  render's figures survive activation cycles. The clock reads `render` only for
+  a stopped synced transport that looks like a render.
 
 Build and test:
 
