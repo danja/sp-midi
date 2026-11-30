@@ -60,15 +60,28 @@ fn channel_matches(event: Channel, selected: u8) -> bool {
     event.number().is_none_or(|number| number == selected)
 }
 
-/// An explicit offline render acts as playing because hosts such as REAPER
-/// render with the transport's playing flag unset.
+/// A host advancing its position while stopped is rendering, so generation must
+/// continue even though the transport's playing flag is unset.
 fn generation_active(playing: bool, offline: bool) -> bool {
     playing || offline
 }
 
-/// Relative generator tick corresponding to the host's BBT position.
-fn playhead_tick(pos_beats: f64, anchor_beats: f64) -> u64 {
-    ((pos_beats - anchor_beats) * TICKS_PER_QUARTER)
+/// Absolute sample for a stream tick on the current sample timeline.
+fn tick_sample(anchor_samples: i64, tick: u64, samples_per_tick: f64) -> u64 {
+    if anchor_samples < 0 {
+        return 0;
+    }
+    (anchor_samples as f64 + tick as f64 * samples_per_tick)
+        .max(0.0)
+        .round() as u64
+}
+
+/// Tick currently reached at `sample` on the stream's sample timeline.
+fn playhead_tick(sample: u64, anchor_samples: i64, samples_per_tick: f64) -> u64 {
+    if anchor_samples < 0 || samples_per_tick <= 0.0 {
+        return 0;
+    }
+    ((sample as f64 - anchor_samples as f64) / samples_per_tick)
         .max(0.0)
         .round() as u64
 }
@@ -190,11 +203,12 @@ struct Shared {
     /// Last host note used as a prompt seed (`NO_TRIGGER` when none).
     trigger_pitch: AtomicU8,
     trigger_velocity: AtomicU8,
-    /// Cumulative diagnostics for the editor's status strip. These are not
-    /// cleared by activate()/deactivate() so render results remain visible.
+    /// Diagnostics for the editor's status strip. Reset at activation, not at
+    /// deactivation, so a completed render's numbers remain visible.
     triggers: AtomicU64,
     notes_out: AtomicU64,
     host_notes: AtomicU64,
+    send_errors: AtomicU64,
     /// Stream ID currently expected by the audio callback.
     active_stream: AtomicU32,
     /// Number of active stacked voices.
@@ -203,18 +217,25 @@ struct Shared {
     /// false for free-running mode and for hosts without usable BBT info.
     playing: AtomicBool,
     sync_active: AtomicBool,
-    /// Explicit offline render mode. Only then may process() block while the
-    /// worker catches up and the worker skip lookahead pacing.
+    /// Offline render inferred from a stopped transport advancing for this
+    /// block. Only then may process() block while the worker catches up.
     offline: AtomicBool,
-    /// Relative tick through which the worker has generated events. `-1` means
-    /// no chunk has been published for the current session yet.
+    /// Tick through which all ring events have been generated and published.
+    /// `-1` means no chunk has been published for the current session yet.
     generated_through: AtomicI64,
+    /// Tick the audio thread needs from the worker for the current block,
+    /// including lookahead. The worker generates to this target instead of
+    /// pacing individual events against a wall clock.
+    target_tick: AtomicI64,
+    /// Sample corresponding to tick zero of the current stream. Using samples
+    /// instead of per-block BBT makes timing work when a host renders with the
+    /// transport stopped and only advances `pos_samples`.
+    anchor_samples: AtomicI64,
     /// f64 values stored as bits so no atomics need to be allocated on the
     /// audio thread.
     tempo: AtomicU64,
     pos_beats: AtomicU64,
     bar_start_beats: AtomicU64,
-    anchor_beats: AtomicU64,
     pos_samples: AtomicI64,
     /// Incremented on transport start, loop, and locate so the worker can start
     /// a fresh stream aligned to the new BBT position.
@@ -235,21 +256,24 @@ impl Shared {
             triggers: AtomicU64::new(0),
             notes_out: AtomicU64::new(0),
             host_notes: AtomicU64::new(0),
+            send_errors: AtomicU64::new(0),
             active_stream: AtomicU32::new(0),
             voice_count: AtomicU8::new(1),
             playing: AtomicBool::new(false),
             sync_active: AtomicBool::new(false),
             offline: AtomicBool::new(false),
             generated_through: AtomicI64::new(-1),
+            target_tick: AtomicI64::new(-1),
+            anchor_samples: AtomicI64::new(-1),
             tempo: AtomicU64::new(0.0f64.to_bits()),
             pos_beats: AtomicU64::new(0.0f64.to_bits()),
             bar_start_beats: AtomicU64::new(0.0f64.to_bits()),
-            anchor_beats: AtomicU64::new(0.0f64.to_bits()),
             pos_samples: AtomicI64::new(0),
             transport_revision: AtomicU64::new(0),
             stop: AtomicBool::new(false),
         };
         shared.reset();
+        shared.reset_diagnostics();
         shared
     }
 
@@ -261,22 +285,30 @@ impl Shared {
         self.generation.store(0, Ordering::SeqCst);
         self.trigger_pitch.store(NO_TRIGGER, Ordering::SeqCst);
         self.trigger_velocity.store(0, Ordering::SeqCst);
-        // Diagnostics are cumulative for the lifetime of the plugin instance so
-        // a post-render deactivation cannot erase the evidence.
         self.active_stream.store(0, Ordering::SeqCst);
         self.voice_count.store(1, Ordering::SeqCst);
         self.playing.store(false, Ordering::SeqCst);
         self.sync_active.store(false, Ordering::SeqCst);
         self.offline.store(false, Ordering::SeqCst);
         self.generated_through.store(-1, Ordering::SeqCst);
+        self.target_tick.store(-1, Ordering::SeqCst);
+        self.anchor_samples.store(-1, Ordering::SeqCst);
         self.tempo.store(120.0f64.to_bits(), Ordering::SeqCst);
         self.pos_beats.store(0.0f64.to_bits(), Ordering::SeqCst);
         self.bar_start_beats
             .store(0.0f64.to_bits(), Ordering::SeqCst);
-        self.anchor_beats.store(0.0f64.to_bits(), Ordering::SeqCst);
         self.pos_samples.store(0, Ordering::SeqCst);
         self.transport_revision.store(0, Ordering::SeqCst);
         self.stop.store(false, Ordering::SeqCst);
+    }
+
+    /// Called on activation only. Deactivation must not clear these counters:
+    /// hosts often deactivate immediately after an offline render.
+    fn reset_diagnostics(&self) {
+        self.triggers.store(0, Ordering::SeqCst);
+        self.notes_out.store(0, Ordering::SeqCst);
+        self.host_notes.store(0, Ordering::SeqCst);
+        self.send_errors.store(0, Ordering::SeqCst);
     }
 
     /// Queue a host note as the next prompt seed. The audio callback calls this
@@ -298,8 +330,6 @@ impl Shared {
 struct PluginParams {
     #[id = "transport_sync"]
     transport_sync: BoolParam,
-    #[id = "offline_render"]
-    offline_render: BoolParam,
     #[id = "tempo"]
     tempo: FloatParam,
     #[id = "temperature"]
@@ -340,7 +370,6 @@ impl Default for PluginParams {
     fn default() -> Self {
         Self {
             transport_sync: BoolParam::new("Transport Sync", true),
-            offline_render: BoolParam::new("Offline Render", false),
             tempo: FloatParam::new(
                 "Tempo",
                 120.0,
@@ -717,18 +746,28 @@ fn restart_session(
     shared
         .voice_count
         .store(streams.len() as u8, Ordering::SeqCst);
+    let playhead = shared.playhead.load(Ordering::SeqCst);
     shared.origin.store(
-        (shared.playhead.load(Ordering::SeqCst) + lookahead_samples(sample_rate, lookahead_s))
-            as i64,
+        (playhead + lookahead_samples(sample_rate, lookahead_s)) as i64,
         Ordering::SeqCst,
     );
+    // Anchor the stream on an absolute sample, not on a per-block BBT value.
+    // Hosts such as REAPER can render with the transport stopped and advance
+    // only `pos_samples`; deriving the bar start once here keeps that render
+    // aligned without needing BBT to change inside the process call.
     let anchor = if shared.sync_active.load(Ordering::SeqCst) {
-        load_f64(&shared.bar_start_beats)
+        let pos_samples = shared.pos_samples.load(Ordering::SeqCst);
+        let bpm = load_f64(&shared.tempo).max(1.0);
+        let samples_per_beat = f64::from(sample_rate) * 60.0 / bpm;
+        let into_bar_beats =
+            (load_f64(&shared.pos_beats) - load_f64(&shared.bar_start_beats)).max(0.0);
+        pos_samples - (into_bar_beats * samples_per_beat).round() as i64
     } else {
-        0.0
+        playhead as i64 + lookahead_samples(sample_rate, lookahead_s) as i64
     };
-    store_f64(&shared.anchor_beats, anchor);
+    shared.anchor_samples.store(anchor.max(0), Ordering::SeqCst);
     shared.generated_through.store(-1, Ordering::SeqCst);
+    shared.target_tick.store(0, Ordering::SeqCst);
     shared.generation.fetch_add(1, Ordering::SeqCst);
 
     for (index, stream) in streams.iter_mut().enumerate() {
@@ -856,14 +895,23 @@ fn generation_worker(
             continue;
         }
 
+        // Pull-based generation: the audio thread publishes the tick it needs
+        // for the current block (plus lookahead). The worker fills that target
+        // and then sleeps, instead of sleeping once per event against a wall
+        // clock. This is what lets an offline render drain the ring while the
+        // worker catches up without either side deadlocking.
+        let target_tick = shared.target_tick.load(Ordering::SeqCst);
+        if target_tick < 0 || shared.generated_through.load(Ordering::SeqCst) >= target_tick {
+            thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+
         let sampling = SamplingOptions {
             temperature: params.temperature.value().clamp(0.1, 1.5),
             top_k: params.top_k.value().max(0) as usize,
             top_p: params.top_p.value().clamp(0.0, 1.0),
             repetition_penalty: params.repetition_penalty.value().clamp(1.0, 1.5),
         };
-        let bpm = params.tempo.value();
-        let lookahead_s = params.lookahead.value();
         let chunk_size = params.chunk_size.value().clamp(16, 128) as usize;
         let velocity = params.velocity.value().clamp(0.0, 1.0);
         let self_feedback = params.self_feedback.value();
@@ -1016,70 +1064,13 @@ fn generation_worker(
         // Global tick order is what makes the stacked voices line up as a
         // chord/groove instead of arriving in generation order.
         pending.sort_by_key(|event| (event.tick, event.voice));
+        let mut enqueued = true;
         for event in pending {
             if shared.stop.load(Ordering::SeqCst)
                 || shared.generation.load(Ordering::SeqCst) != base_generation
             {
+                enqueued = false;
                 break;
-            }
-
-            // Explicit offline renders call process() back-to-back, so pacing
-            // to the host clock here would let the render outrun generation. process()
-            // blocks instead until the worker has generated through the render
-            // playhead.
-            let offline = shared.offline.load(Ordering::SeqCst);
-            if !offline {
-                // Pace generation to playback: never queue notes further than
-                // the lookahead ahead of the audio thread.
-                loop {
-                    if shared.stop.load(Ordering::SeqCst)
-                        || shared.generation.load(Ordering::SeqCst) != base_generation
-                        || (shared.sync_active.load(Ordering::SeqCst)
-                            && !shared.playing.load(Ordering::SeqCst))
-                    {
-                        break;
-                    }
-                    if shared.sync_active.load(Ordering::SeqCst) {
-                        let anchor = load_f64(&shared.anchor_beats);
-                        let due_beats = anchor + event.tick as f64 / TICKS_PER_QUARTER;
-                        let tempo = load_f64(&shared.tempo).max(1.0);
-                        let lookahead_beats = f64::from(lookahead_s) * tempo / 60.0;
-                        if due_beats - load_f64(&shared.pos_beats) <= lookahead_beats {
-                            break;
-                        }
-                    } else {
-                        let origin = shared.origin.load(Ordering::SeqCst);
-                        if origin >= 0 {
-                            let playhead = shared.playhead.load(Ordering::SeqCst);
-                            let due = (origin as u64).saturating_add(
-                                (event.tick as f64 * samples_per_tick(sample_rate, bpm)).round()
-                                    as u64,
-                            );
-                            if due.saturating_sub(playhead)
-                                <= lookahead_samples(sample_rate, lookahead_s)
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    thread::sleep(Duration::from_millis(2));
-                }
-            }
-            if shared.stop.load(Ordering::SeqCst)
-                || shared.generation.load(Ordering::SeqCst) != base_generation
-            {
-                break;
-            }
-
-            // Streams are anchored to the bar start. Ticks before the host
-            // playhead are already in the past, so skip them here rather than
-            // emitting a burst of stale notes at the start of a block.
-            if shared.sync_active.load(Ordering::SeqCst) {
-                let due_beats =
-                    load_f64(&shared.anchor_beats) + event.tick as f64 / TICKS_PER_QUARTER;
-                if due_beats < load_f64(&shared.pos_beats) - 1.0 / TICKS_PER_QUARTER {
-                    continue;
-                }
             }
 
             if matches!(event.kind, RingEventKind::NoteOn { .. }) {
@@ -1097,22 +1088,35 @@ fn generation_worker(
                     || (shared.sync_active.load(Ordering::SeqCst)
                         && !shared.playing.load(Ordering::SeqCst))
                 {
+                    enqueued = false;
                     break;
                 }
-                thread::sleep(Duration::from_millis(2));
+                // The audio thread drains the ring while an offline render
+                // waits for this progress, so this is only a short backpressure
+                // yield, not a deadlock.
+                thread::sleep(Duration::from_millis(1));
+            }
+            if !enqueued {
+                break;
             }
         }
 
-        // Publish how far this chunk reached so an offline render can wait for
-        // the worker instead of letting the host outrun generated notes.
-        let generated_through = streams
-            .iter()
-            .map(|stream| stream.global_tick())
-            .max()
-            .unwrap_or(0);
-        shared
-            .generated_through
-            .fetch_max(generated_through as i64, Ordering::SeqCst);
+        // Only publish progress after every event in the chunk is in the ring.
+        // Use the slowest stacked voice: the render block is not complete until
+        // all voices have reached it.
+        if enqueued
+            && !shared.stop.load(Ordering::SeqCst)
+            && shared.generation.load(Ordering::SeqCst) == base_generation
+        {
+            let through = streams
+                .iter()
+                .map(|stream| stream.global_tick())
+                .min()
+                .unwrap_or(0);
+            shared
+                .generated_through
+                .fetch_max(through as i64, Ordering::SeqCst);
+        }
 
         if editor_state.is_open() {
             repaint.request_repaint();
@@ -1137,25 +1141,6 @@ fn cancel_thru_voices(
             *active = false;
         }
     }
-}
-
-/// Map a stream tick to a sample offset from `start` using the host's BBT
-/// position. Late events are clamped to the first sample of the block instead of
-/// being dropped; this matches the bassgen/melevolve approach and keeps fast
-/// offline renders from losing notes that were generated just behind the
-/// playhead. The worker skips genuinely old events before they reach the ring.
-fn sync_sample(
-    start: u64,
-    sample_rate: f32,
-    tempo: f64,
-    pos_beats: f64,
-    anchor_beats: f64,
-    tick: u64,
-) -> u64 {
-    let target_beats = anchor_beats + tick as f64 / TICKS_PER_QUARTER;
-    let delta_beats = target_beats - pos_beats;
-    let delta_samples = delta_beats / tempo.max(1.0) * 60.0 * f64::from(sample_rate);
-    (start as f64 + delta_samples.max(0.0)).round() as u64
 }
 
 /// Detect a transport start, a fresh sync activation, or a loop/locate jump.
@@ -1272,6 +1257,7 @@ fn status_strip(ui: &mut egui::Ui, shared: &Shared) {
     let voices = shared.voice_count.load(Ordering::Relaxed);
     let notes = shared.notes_out.load(Ordering::Relaxed);
     let host_notes = shared.host_notes.load(Ordering::Relaxed);
+    let send_errors = shared.send_errors.load(Ordering::Relaxed);
     let triggers = shared.triggers.load(Ordering::Relaxed);
     let pitch = shared.trigger_pitch.load(Ordering::Relaxed);
     let last = if pitch == NO_TRIGGER {
@@ -1311,7 +1297,7 @@ fn status_strip(ui: &mut egui::Ui, shared: &Shared) {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(format!(
-                    "{notes} queued / {host_notes} sent · {triggers} triggers · last {last}"
+                    "{notes} queued / {host_notes} sent / {send_errors} refused · {triggers} triggers · last {last}"
                 ))
                 .size(11.0)
                 .color(TEXT),
@@ -1395,15 +1381,6 @@ impl NiceEguiApp for SpMidiEditor {
                         "Transport Sync",
                         "follow DAW tempo, BBT position and play state",
                         MAGENTA,
-                    );
-                    left.add_space(5.0);
-                    toggle_card(
-                        left,
-                        &setter,
-                        &self.params.offline_render,
-                        "Offline Render",
-                        "render only; ignored during playback",
-                        ACCENT,
                     );
 
                     left.add_space(12.0);
@@ -1552,6 +1529,9 @@ pub struct SpMidiVst3 {
     transport_was_playing: bool,
     transport_was_sync: bool,
     transport_last_beats: Option<f64>,
+    /// Previous host sample position, used to infer a render for this block
+    /// only. Never latched, so normal playback cannot inherit render behaviour.
+    last_pos_samples: Option<i64>,
     editor_state: Arc<EguiEditorState>,
     repaint_notifier: RepaintNotifier,
     initial_editor: Option<SpMidiEditor>,
@@ -1581,8 +1561,96 @@ impl Default for SpMidiVst3 {
             transport_was_playing: false,
             transport_was_sync: false,
             transport_last_beats: None,
+            last_pos_samples: None,
             editor_state: EguiEditorState::from_size(MIN_WINDOW_SIZE, INITIAL_ZOOM_FACTOR),
             repaint_notifier: RepaintNotifier::new(),
+        }
+    }
+}
+
+impl SpMidiVst3 {
+    /// Emit every ring event due in `[start, end]`. This is called once during
+    /// normal playback and repeatedly while an offline render waits for the
+    /// worker; draining while waiting is what keeps the ring from deadlocking.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_due_events(
+        &mut self,
+        context: &mut impl ProcessContext<Self>,
+        start: u64,
+        end: u64,
+        samples: usize,
+        anchor_samples: i64,
+        rate: f64,
+        output_base: u8,
+    ) {
+        if samples == 0 || anchor_samples < 0 {
+            return;
+        }
+        let active_stream = self.shared.active_stream.load(Ordering::Acquire);
+        let last_timing = (samples - 1) as u64;
+        while let Some(event) = self.shared.ring.peek() {
+            if event.stream_id != active_stream {
+                // Events from before a retrigger; the notes were already
+                // released when the new stream was published.
+                self.shared.ring.pop();
+                continue;
+            }
+            let sample = tick_sample(anchor_samples, event.tick, rate);
+            if sample > end {
+                // The ring is ordered by tick, so nothing else is due yet.
+                break;
+            }
+            let timing = sample.saturating_sub(start).min(last_timing) as u32;
+
+            // Each stacked voice has its own channel and polyphony table, but
+            // all voices share the same tick timeline and stream ID.
+            let voice_index = usize::from(event.voice).min(MAX_VOICES - 1);
+            let event_channel = Channel::Number(voice_channel_number(output_base, event.voice));
+
+            match event.kind {
+                RingEventKind::NoteOn {
+                    key,
+                    velocity,
+                    voice,
+                } => {
+                    if context
+                        .try_send_event(NoteEvent::NoteOn {
+                            timing,
+                            voice_id: VoiceID::ID(voice),
+                            channel: event_channel,
+                            key: Key::Number(key),
+                            velocity,
+                        })
+                        .is_ok()
+                    {
+                        self.shared.host_notes.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        self.shared.send_errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                    self.active_voices[voice_index][usize::from(key)] = Some(voice);
+                }
+                RingEventKind::NoteOff { key, voice } => {
+                    if context
+                        .try_send_event(NoteEvent::NoteOff {
+                            timing,
+                            voice_id: VoiceID::ID(voice),
+                            channel: event_channel,
+                            key: Key::Number(key),
+                            velocity: 0.0,
+                        })
+                        .is_err()
+                    {
+                        self.shared.send_errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if self.active_voices[voice_index][usize::from(key)] == Some(voice) {
+                        self.active_voices[voice_index][usize::from(key)] = None;
+                    }
+                }
+                RingEventKind::Restart => {
+                    cancel_voices(context, timing, &mut self.active_voices, output_base);
+                }
+            }
+            self.shared.ring.pop();
         }
     }
 }
@@ -1641,7 +1709,9 @@ impl Plugin for SpMidiVst3 {
         self.transport_was_playing = false;
         self.transport_was_sync = false;
         self.transport_last_beats = None;
+        self.last_pos_samples = None;
         self.shared.reset();
+        self.shared.reset_diagnostics();
         let shared = self.shared.clone();
         let params = self.params.clone();
         let sample_rate = buffer_config.sample_rate;
@@ -1736,10 +1806,16 @@ impl Plugin for SpMidiVst3 {
                 && transport.tempo.is_some()
                 && beats.is_some();
 
-            // Explicit opt-in only, and ignored while the transport is playing
-            // so leaving the switch on can never stall normal playback. REAPER
-            // renders with the playing flag unset, which is the supported case.
-            let offline = self.params.offline_render.value() && !transport.playing;
+            // A stopped transport whose sample position advances is rendering
+            // (REAPER does this). Infer it for this block only: no sticky flag,
+            // and never while the transport reports playing, so normal playback
+            // cannot inherit the blocking render path.
+            let advancing_while_stopped = !transport.playing
+                && matches!(
+                    (self.last_pos_samples, pos_samples),
+                    (Some(previous), Some(current)) if current > previous
+                );
+            let offline = advancing_while_stopped;
 
             (
                 generation_active(transport.playing, offline),
@@ -1751,6 +1827,7 @@ impl Plugin for SpMidiVst3 {
                 offline,
             )
         };
+        self.last_pos_samples = pos_samples;
         self.shared.sync_active.store(sync_active, Ordering::SeqCst);
         self.shared.playing.store(playing, Ordering::SeqCst);
         self.shared.offline.store(offline, Ordering::SeqCst);
@@ -1783,27 +1860,6 @@ impl Plugin for SpMidiVst3 {
         self.transport_was_sync = sync_active;
         self.transport_was_playing = playing;
         self.transport_last_beats = if sync_active && playing { beats } else { None };
-
-        // Explicit offline renders are not realtime, so let the render wait for
-        // the generator instead of outrunning it and dropping every late note.
-        // REAPER may hand us a very large buffer in one call, so wait for the
-        // *end* of that buffer, not just its first sample.
-        if offline && sync_active && samples > 0 {
-            loop {
-                if self.shared.stop.load(Ordering::SeqCst) {
-                    return ProcessStatus::KeepAlive;
-                }
-                let anchor = load_f64(&self.shared.anchor_beats);
-                let end_beats = load_f64(&self.shared.pos_beats)
-                    + (samples as f64 / self.sample_rate as f64 / 60.0)
-                        * load_f64(&self.shared.tempo).max(1.0);
-                let tick = playhead_tick(end_beats, anchor);
-                if self.shared.generated_through.load(Ordering::SeqCst) >= tick as i64 {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(2));
-            }
-        }
 
         while let Some(event) = context.next_event() {
             match event {
@@ -1876,83 +1932,42 @@ impl Plugin for SpMidiVst3 {
         };
         self.shared.playhead.store(self.playhead, Ordering::Release);
 
-        let active_stream = self.shared.active_stream.load(Ordering::Acquire);
         if !sync_active && self.shared.origin.load(Ordering::Acquire) < 0 {
             return ProcessStatus::KeepAlive;
         }
-        let origin = self.shared.origin.load(Ordering::Acquire).max(0) as u64;
-        let rate = samples_per_tick(self.sample_rate, self.params.tempo.value());
+
+        let bpm = if sync_active {
+            load_f64(&self.shared.tempo) as f32
+        } else {
+            self.params.tempo.value()
+        };
+        let rate = samples_per_tick(self.sample_rate, bpm);
+        let anchor = self.shared.anchor_samples.load(Ordering::Acquire);
         let end = start + samples as u64;
+        let end_tick = playhead_tick(end, anchor, rate);
+        let horizon = end.saturating_add(lookahead_samples(
+            self.sample_rate,
+            self.params.lookahead.value(),
+        ));
+        let target_tick = playhead_tick(horizon, anchor, rate);
+        self.shared
+            .target_tick
+            .store(target_tick as i64, Ordering::SeqCst);
 
-        while let Some(event) = self.shared.ring.peek() {
-            if event.stream_id != active_stream {
-                // Events from before a retrigger; the notes were already
-                // released when the new stream was published.
-                self.shared.ring.pop();
-                continue;
-            }
-            let sample = if sync_active {
-                sync_sample(
-                    start,
-                    self.sample_rate,
-                    load_f64(&self.shared.tempo),
-                    load_f64(&self.shared.pos_beats),
-                    load_f64(&self.shared.anchor_beats),
-                    event.tick,
-                )
-            } else {
-                origin
-                    .saturating_add((event.tick as f64 * rate).round().min(u64::MAX as f64) as u64)
-            };
-            if sample > end {
-                // The ring is ordered by tick, so nothing else is due yet.
-                break;
-            }
-            let timing = sample.saturating_sub(start).min((samples - 1) as u64) as u32;
-
-            // Each stacked voice has its own channel and polyphony table, but
-            // all voices share the same tick timeline and stream ID.
-            let voice_index = usize::from(event.voice).min(MAX_VOICES - 1);
-            let event_channel = Channel::Number(voice_channel_number(output_base, event.voice));
-
-            match event.kind {
-                RingEventKind::NoteOn {
-                    key,
-                    velocity,
-                    voice,
-                } => {
-                    if context
-                        .try_send_event(NoteEvent::NoteOn {
-                            timing,
-                            voice_id: VoiceID::ID(voice),
-                            channel: event_channel,
-                            key: Key::Number(key),
-                            velocity,
-                        })
-                        .is_ok()
-                    {
-                        self.shared.host_notes.fetch_add(1, Ordering::Relaxed);
-                    }
-                    self.active_voices[voice_index][usize::from(key)] = Some(voice);
+        // Offline renders can outrun inference by 10x or more. Unlike the old
+        // push-based loop, the worker only generates to the tick we ask for and
+        // the ring is drained on every wait iteration, so neither side can
+        // block the other. Normal playback never takes this path.
+        if offline {
+            while self.shared.generated_through.load(Ordering::SeqCst) < end_tick as i64 {
+                if self.shared.stop.load(Ordering::SeqCst) {
+                    return ProcessStatus::KeepAlive;
                 }
-                RingEventKind::NoteOff { key, voice } => {
-                    let _ = context.try_send_event(NoteEvent::NoteOff {
-                        timing,
-                        voice_id: VoiceID::ID(voice),
-                        channel: event_channel,
-                        key: Key::Number(key),
-                        velocity: 0.0,
-                    });
-                    if self.active_voices[voice_index][usize::from(key)] == Some(voice) {
-                        self.active_voices[voice_index][usize::from(key)] = None;
-                    }
-                }
-                RingEventKind::Restart => {
-                    cancel_voices(context, timing, &mut self.active_voices, output_base);
-                }
+                self.emit_due_events(context, start, end, samples, anchor, rate, output_base);
+                thread::sleep(Duration::from_millis(1));
             }
-            self.shared.ring.pop();
         }
+        self.emit_due_events(context, start, end, samples, anchor, rate, output_base);
 
         ProcessStatus::KeepAlive
     }
@@ -2012,15 +2027,11 @@ mod tests {
     }
 
     #[test]
-    fn offline_rendering_counts_as_playing() {
-        assert!(!PluginParams::default().offline_render.value());
+    fn generation_active_includes_render() {
         assert!(!generation_active(false, false));
         assert!(generation_active(true, false));
         assert!(generation_active(false, true));
         assert!(generation_active(true, true));
-        assert_eq!(playhead_tick(4.0, 0.0), 384);
-        assert_eq!(playhead_tick(6.0, 4.0), 192);
-        assert_eq!(playhead_tick(2.0, 4.0), 0);
     }
 
     #[test]
@@ -2145,12 +2156,14 @@ mod tests {
     }
 
     #[test]
-    fn bbt_scheduling_follows_host_tempo_and_clamps_stale_events() {
-        // 96 ticks = one quarter note, 24000 samples at 120 BPM / 48 kHz.
-        assert_eq!(sync_sample(0, 48_000.0, 120.0, 0.0, 0.0, 96), 24_000);
-        assert_eq!(sync_sample(0, 48_000.0, 120.0, 1.0, 0.0, 192), 24_000);
-        assert_eq!(sync_sample(0, 48_000.0, 120.0, 1.0, 0.0, 0), 0);
-        assert_eq!(sync_sample(0, 48_000.0, 60.0, 0.0, 0.0, 96), 48_000);
+    fn sample_timeline_is_independent_of_stale_bbt() {
+        // 96 ticks = one quarter note, 24_000 samples at 120 BPM / 48 kHz.
+        let rate = samples_per_tick(48_000.0, 120.0);
+        assert_eq!(rate, 250.0);
+        assert_eq!(tick_sample(0, 96, rate), 24_000);
+        assert_eq!(tick_sample(48_000, 96, rate), 72_000);
+        assert_eq!(playhead_tick(24_000, 0, rate), 96);
+        assert_eq!(playhead_tick(24_000, 48_000, rate), 0);
     }
 
     #[test]

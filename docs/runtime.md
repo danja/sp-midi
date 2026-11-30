@@ -27,31 +27,30 @@ plugin/sp-midi-vst3/assets/model.bin`:
   optimizer state and provides a streaming `(note|rest, duration)` decoder. The
   vendored femtoGPT fork adds `infer_with_sampler` while keeping the legacy
   `infer` callback path, so both CLI and plugin build from this repository alone.
-* The model is built and owned entirely on a background thread because
-  `CpuGraph` is not `Send`. Only a lock-free SPSC ring and atomics cross the
-  thread boundary, so `process()` does not allocate or block.
+* The model is built and owned entirely on a background thread. Only a lock-free
+  SPSC ring and atomics cross the thread boundary, so `process()` never
+  allocates. The generator is pull-based: each block publishes the tick it will
+  need (including lookahead), and the worker generates only up to that target
+  instead of pacing individual events against a wall clock.
 * `Transport Sync` is on by default. In VST3/CLAP hosts the plugin follows the
-  DAW's tempo, play state and BBT position: streams are anchored to the current
-  bar start, generation pauses when the transport stops, and a start/loop/locate
-  restarts the stream. Ticks earlier than the current BBT position are skipped
-  by the worker rather than fired in a burst; any remaining late event is
-  clamped to the first sample of the current block, as in bassgen and melevolve.
-  Standalone mode, or a host without usable BBT data, falls back to the
-  free-running `Tempo` parameter.
-* Offline rendering is an explicit opt-in (`Offline Render`, default off). It is
-  deliberately not inferred from the host's process mode: nice-plug can pass a
-  stale `ProcessMode` into `activate()`, and false inference previously stalled
-  normal playback. The switch is also ignored while the transport reports
-  `playing`, so leaving it on cannot block ordinary playback. REAPER renders
-  with the playing flag unset, which is the supported case. BBT sync is still
-  used when the host supplies tempo/position; otherwise the render falls back to
-  free-running tempo. Because offline renders can run much faster than the
-  generator (REAPER reported ~10× real time), `process()` blocks in explicit
-  offline mode until the worker has generated through the render playhead
-  (including the end of a large single buffer), and the worker skips live
-  lookahead pacing. This prevents every note from being dropped as "late"; the
-  cost is that offline rendering runs at roughly generation speed rather than
-  10×, with a visible stall while the first buffer is prepared.
+  DAW's tempo, play state and BBT position: streams are anchored once to an
+  absolute sample corresponding to the current bar start, generation pauses when
+  the transport stops, and a start/loop/locate restarts the stream. Using an
+  absolute sample timeline means timing does not depend on the host updating BBT
+  inside a single offline process call. Events later than the block end wait for
+  a later block; events behind the block start are clamped to its first sample,
+  as in bassgen and melevolve. Standalone mode, or a host without usable BBT
+  data, falls back to the free-running `Tempo` parameter.
+* Offline rendering needs no switch. A synced host that advances `pos_samples`
+  while the transport reports stopped is treated as rendering for that block
+  only, so the state cannot leak into normal playback. REAPER renders this way.
+  The block's process call asks the worker for the ticks through the end of the
+  buffer and drains the ring on every wait iteration. Previously the worker
+  could block on a full ring while `process()` waited for progress; the
+  pull-based handoff removes that deadlock. Rendering therefore runs at roughly
+  generation speed instead of 10×, but no note is dropped merely because the
+  host rendered faster than inference. Free-running mode needs no render
+  detection because there is no host BBT to go stale.
 * Routing switches: `MIDI Trigger` (on) uses an incoming NoteOn as the first
   `N<key> D<velocity-mapped-bucket>` prompt pair; `MIDI Thru` (off) monitors
   incoming notes to the output with separate voice IDs; `Self Feedback` (on)
@@ -83,16 +82,17 @@ plugin/sp-midi-vst3/assets/model.bin`:
   pentatonic offsets `[0, 3, 5, 7, 10, 12]` clamped to MIDI 36–84. Filling and
   splitting add no model calls, only event processing.
 * Chunks are decoded, converted to the shared tick timeline, sorted by
-  `(tick, voice)` and paced to stay within the lookahead: in musical beats when
-  synced, in seconds when free-running. Note-on and note-off events carry
-  distinct voice IDs and sample-accurate `timing` values; late events are
-  clamped into the block instead of discarded.
+  `(tick, voice)` and pushed to the ring only as needed to satisfy the audio
+  block's target tick. Note-on and note-off events carry distinct voice IDs and
+  sample-accurate `timing` values; late events are clamped into the block instead
+  of discarded.
 * The dark egui editor uses two columns: CLOCK and ROUTING on the left, ENGINE
   on the right. A status strip pinned above the controls shows live
-  clock/play state, queued-vs-sent-note, trigger, voice-count and stream
-  counters. Counters are cumulative for the plugin instance, so they survive
-  the activate/deactivate cycle that can surround a host render. The clock
-  reads `render` only when `Offline Render` is active.
+  clock/play state, queued-vs-sent/refused-note, trigger, voice-count and stream
+  counters. Counters are reset on activation, not deactivation, so a completed
+  render's figures survive the activate/deactivate cycle a host can use around
+  it. The clock reads `render` only for a stopped transport whose sample position
+  is advancing.
 
 Build and test:
 
