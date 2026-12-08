@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::tokens::{vocabulary, BOS_TOKEN};
 
 pub const CONFIG_VERSION: u32 = 1;
-pub const VOCAB_VERSION: u32 = 2;
+pub const VOCAB_VERSION: u32 = 3;
 
 /// Hyperparameters needed to reconstruct a model from a checkpoint.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

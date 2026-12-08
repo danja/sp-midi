@@ -30,6 +30,8 @@ VAL_DIR="${VAL_DIR:-$DATA_DIR/val-tokens}"
 VAL_FRACTION="${VAL_FRACTION:-0.02}"
 SEED="${SEED:-42}"
 COUNT="${COUNT:-0}" # 0 means all inventoried files
+# Extra flags for `sp-midi extract`, e.g. "--channels drums --grid 4".
+read -r -a EXTRACT_ARGS <<< "${EXTRACT_ARGS:-}"
 
 mkdir -p "$DATA_DIR"
 cargo build --release
@@ -56,7 +58,8 @@ echo "Extracting token streams to $TOKENS_DIR"
   --manifest "$MANIFEST" \
   --output-dir "$TOKENS_DIR" \
   --errors "$ERRORS" \
-  --summary "$SUMMARY"
+  --summary "$SUMMARY" \
+  "${EXTRACT_ARGS[@]}"
 
 echo "Validating token streams"
 "$BIN" validate --output-dir "$TOKENS_DIR"

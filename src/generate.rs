@@ -7,7 +7,7 @@ use rand::SeedableRng;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::midi::write_notes_midi;
+use crate::midi::write_notes_midi_on_channel;
 use crate::model::{build_model, load_checkpoint, MidiTokenizer, ModelConfig};
 use crate::runtime::{sample_next_token, SamplingOptions};
 use crate::tokens::{decode_stream, repair_tokens, VOCAB_SIZE};
@@ -20,6 +20,8 @@ pub struct GenerateOptions {
     pub sampling: SamplingOptions,
     pub seed: u64,
     pub output: PathBuf,
+    /// Zero-based MIDI channel for the rendered file (9 = GM drums).
+    pub channel: u8,
 }
 
 /// Generate a token stream, write it to disk, and render it as a MIDI file.
@@ -93,7 +95,7 @@ pub fn generate(options: &GenerateOptions) -> Result<()> {
 
     let notes = decode_stream(&stream).map_err(|error| anyhow::anyhow!(error))?;
     let midi_path = options.output.with_extension("mid");
-    write_notes_midi(&notes, &midi_path)?;
+    write_notes_midi_on_channel(&notes, &midi_path, options.channel)?;
 
     println!(
         "Wrote {} tokens to {}",

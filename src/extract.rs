@@ -9,8 +9,50 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::manifest::read_paths;
-use crate::midi::extract_notes;
-use crate::tokens::{decode_stream, encode_stream};
+use crate::midi::{extract_notes_filtered, ChannelFilter};
+use crate::tokens::{decode_stream, encode_stream_with, NoteLengths};
+
+/// What to keep from each MIDI file and how to encode it.
+#[derive(Clone, Copy, Debug)]
+pub struct ExtractOptions {
+    pub channels: ChannelFilter,
+    /// Snap onsets to a multiple of this many normalized ticks (0 = off).
+    /// 4 ticks keeps 32nd notes and 16th-note triplets at 96 PPQ.
+    pub grid: u32,
+    /// Skip tracks with fewer notes than this after filtering.
+    pub min_notes: usize,
+}
+
+impl Default for ExtractOptions {
+    fn default() -> Self {
+        Self {
+            channels: ChannelFilter::All,
+            grid: 0,
+            min_notes: 1,
+        }
+    }
+}
+
+impl ExtractOptions {
+    /// Drums encode the time to the next hit as `D`; note-offs are ignored.
+    fn lengths(&self) -> NoteLengths {
+        match self.channels {
+            ChannelFilter::Drums => NoteLengths::UntilNext {
+                max_gap: 4 * crate::tokens::TICKS_PER_QUARTER,
+                last: crate::tokens::TICKS_PER_QUARTER / 4,
+            },
+            _ => NoteLengths::Played,
+        }
+    }
+}
+
+fn snap(tick: u32, grid: u32) -> u32 {
+    if grid <= 1 {
+        tick
+    } else {
+        (tick + grid / 2) / grid * grid
+    }
+}
 
 #[derive(Debug, Default, Serialize)]
 pub struct Summary {
@@ -21,10 +63,13 @@ pub struct Summary {
     pub overflows: usize,
     pub dangling_closed: usize,
     pub failures: usize,
+    /// Tracks that had notes but fewer than `min_notes` after filtering.
+    pub tracks_too_short: usize,
 }
 
 #[derive(Debug, Default)]
 struct FileResult {
+    tracks_too_short: usize,
     streams_written: usize,
     tracks_with_notes: usize,
     notes: usize,
@@ -41,10 +86,10 @@ fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-fn extract_file(path: &Path, output_dir: &Path) -> Result<FileResult> {
+fn extract_file(path: &Path, output_dir: &Path, options: &ExtractOptions) -> Result<FileResult> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let file_notes =
-        extract_notes(&bytes).with_context(|| format!("parsing {}", path.display()))?;
+    let file_notes = extract_notes_filtered(&bytes, options.channels)
+        .with_context(|| format!("parsing {}", path.display()))?;
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -60,8 +105,20 @@ fn extract_file(path: &Path, output_dir: &Path) -> Result<FileResult> {
         if track.notes.is_empty() {
             continue;
         }
+        if track.notes.len() < options.min_notes {
+            result.tracks_too_short += 1;
+            continue;
+        }
         result.tracks_with_notes += 1;
-        let (stream, overflows) = encode_stream(&track.notes);
+        let mut notes = track.notes.clone();
+        if options.grid > 1 {
+            for note in &mut notes {
+                let end = snap(note.onset + note.duration, options.grid);
+                note.onset = snap(note.onset, options.grid);
+                note.duration = end.saturating_sub(note.onset).max(1);
+            }
+        }
+        let (stream, overflows) = encode_stream_with(&notes, options.lengths());
         result.overflows += overflows;
 
         let output = output_dir.join(format!("{stem}.{track_index}.tok"));
@@ -80,6 +137,23 @@ pub fn extract_manifest(
     errors_path: &Path,
     summary_path: &Path,
 ) -> Result<Summary> {
+    extract_manifest_with(
+        manifest_path,
+        output_dir,
+        errors_path,
+        summary_path,
+        &ExtractOptions::default(),
+    )
+}
+
+/// [`extract_manifest`] with a channel filter, onset grid and length floor.
+pub fn extract_manifest_with(
+    manifest_path: &Path,
+    output_dir: &Path,
+    errors_path: &Path,
+    summary_path: &Path,
+    options: &ExtractOptions,
+) -> Result<Summary> {
     let paths = read_paths(manifest_path)?;
     fs::create_dir_all(output_dir)?;
     if let Some(parent) = errors_path.parent() {
@@ -91,7 +165,7 @@ pub fn extract_manifest(
 
     let results: Vec<Result<FileResult>> = paths
         .par_iter()
-        .map(|path| extract_file(path, output_dir))
+        .map(|path| extract_file(path, output_dir, options))
         .collect();
 
     let mut summary = Summary {
@@ -108,6 +182,7 @@ pub fn extract_manifest(
                 summary.notes += result.notes;
                 summary.overflows += result.overflows;
                 summary.dangling_closed += result.dangling_closed;
+                summary.tracks_too_short += result.tracks_too_short;
             }
             Err(error) => {
                 summary.failures += 1;

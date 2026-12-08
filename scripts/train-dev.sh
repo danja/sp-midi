@@ -14,6 +14,7 @@ RUN_NAME="${RUN_NAME:-dev-1500}"
 RUNS_DIR="${RUNS_DIR:-data/dev/runs}"
 RUN_DIR="${RUN_DIR:-$RUNS_DIR/$RUN_NAME}"
 TOKENS_DIR="${TOKENS_DIR:-data/dev/tokens}"
+MIDI_CHANNEL="${MIDI_CHANNEL:-1}"     # channel for rendered samples; 10 for drums
 STEPS="${STEPS:-1500}"
 BATCH_SIZE="${BATCH_SIZE:-8}"
 CONTEXT="${CONTEXT:-64}"
@@ -158,6 +159,7 @@ for temperature in "${temperatures[@]}"; do
     --top-p "$TOP_P" \
     --repetition-penalty "$REPETITION_PENALTY" \
     --seed "$SEED" \
+    --channel "$MIDI_CHANNEL" \
     --output "$RUN_DIR/sample-t${temperature}.tok" 2>&1 \
     | tee "$RUN_DIR/generate-t${temperature}.log"
 done

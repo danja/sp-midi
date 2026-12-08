@@ -13,10 +13,14 @@ The full dev path is wired end to end: inventory → seeded manifest → strict 
 extraction → token validation → deterministic train/validation split → femtoGPT
 training/checkpoints → token stream and MIDI generation → held-out evaluation.
 
-The token format is **vocab v2**: 166 symbols with note triples `N V D`
-(pitch, velocity bin, duration) and rest pairs `R D`. Velocity is quantized to 8
-bins and durations use 26 buckets up to 8192 ticks. V2 checkpoints/token streams
-are incompatible with v1 `N D` data.
+The token format is **vocab v3**: 167 symbols with note triples `N V D`
+(pitch, velocity bin, duration), rest pairs `R D`, and an `S` prefix for a note
+that starts together with the next one (chords, simultaneous drum hits).
+Velocity is quantized to 8 bins and durations use 26 buckets up to 8192 ticks.
+V3 fixes a v2 encoder bug where simultaneous notes were serialized one after
+another and timing drifted for the rest of the track, so **v2 token streams and
+checkpoints must be re-extracted and retrained**; the v1/v2 loss figures below
+were measured on drifted data.
 
 Prior v1 dev runs reached held-out loss `2.93` (1.5k), `2.76` (5k/7.5k), `2.44`
 (10k/15k), `1.80` (25k/37k), and `1.63` (50k/75k). Those results are useful as
@@ -50,6 +54,24 @@ cargo run --release -- extract           # write data/dev/{tokens,errors.tsv,sum
 cargo run --release -- validate          # check every token stream decodes
 cargo run --release -- split-validation  # 90/10 hashed split into train-/val-tokens
 ```
+
+### Drums only
+
+`extract --channels drums` keeps only GM percussion (MIDI channel 10);
+`--channels no-drums` is the complement for melodic models. In drum mode each
+hit's `D` is the time to the next hit (drum note-offs are arbitrary), so the
+stream carries pure rhythm. `--grid 4` snaps onsets to 32nds/16th triplets and
+`--min-notes` drops short fragments. `scripts/prepare-drums.sh` wraps this:
+
+```sh
+COUNT=10000 bash scripts/prepare-drums.sh       # data/drums/{tokens,train-tokens,val-tokens}
+TOKENS_DIR=data/drums/train-tokens VALIDATION_DIR=data/drums/val-tokens \
+  RUNS_DIR=data/drums/runs RUN_NAME=drums-15000 STEPS=15000 MIDI_CHANNEL=10 \
+  bash scripts/train-dev.sh
+```
+
+`generate --channel 10` (or `MIDI_CHANNEL=10` in the script) renders samples on
+the drum channel so any GM player uses a kit.
 
 ## Training and generation
 

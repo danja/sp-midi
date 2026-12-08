@@ -1,7 +1,7 @@
 {
   "config_version": 1,
-  "vocab_version": 2,
-  "vocab_size": 166,
+  "vocab_version": 3,
+  "vocab_size": 167,
   "embedding_degree": 32,
   "num_tokens": 32,
   "num_layers": 2,

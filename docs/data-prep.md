@@ -112,9 +112,25 @@ Its split produced 229,222 training and 25,455 validation streams
 about 2.2 GB. This subset is trained with five shards to keep per-process memory
 bounded (see [training.md](training.md)).
 
+## Drums
+
+`extract --channels drums|no-drums|all` filters by MIDI channel before
+encoding (GM percussion is channel 10, zero-based 9). Drum streams use
+`NoteLengths::UntilNext`: a hit's `D` is the time to the next onset (capped at
+one bar, with rests beyond that) and the final hit is a 16th, because drum
+note-off timing in MIDI files is arbitrary noise. `--grid N` snaps onsets to
+multiples of N ticks (4 keeps 32nds and 16th triplets) and `--min-notes` skips
+fragments. `scripts/prepare-drums.sh` runs the whole stage into `data/drums`.
+
+Verified on a synthetic 300-file corpus (drums on channel 10 plus a bass line
+on channel 1, PPQ 96/384/480): 300 drum streams, all valid, bass excluded. A
+600-step small model reached held-out loss 1.26 and generated on-grid patterns
+with simultaneous hits. This proves the wiring only; the LMD drum run is still
+to do.
+
 ## Open questions
 
-* How to treat drums (channel 10), multiple tracks, and controller/meta events.
+* How to treat multiple tracks and controller/meta events.
 * Velocity is now retained as 8 quantized bins in vocab v2; whether instrument/
   program information should be retained remains open.
 * Quantization grid size, minimum note length, and handling of notes longer

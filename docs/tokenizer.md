@@ -44,12 +44,29 @@ construction in [init.md](init.md):
 | Velocity | `V6` | Quantized velocity bin 0..7 from MIDI velocity 1..127. |
 | Duration | `D12` | Index into the fixed tick-duration table. |
 | Rest | `R` | Begins a rest/run of silence; followed by a duration. |
+| Same onset | `S` | Prefix: the following note starts at the cursor but does not advance it. |
 | Special | `<BOS>`, `<EOS>`, `<PAD>` | Boundary and fixed-context padding; IDs reserved. |
 
 A canonical stream therefore looks like
-`<BOS> N60 V6 D12 R D4 N64 V5 D10 <EOS>`. Notes are encoded as `N V D` triples;
-rests are encoded as `R D` pairs. The ID order is defined in `src/tokens.rs`
-(specials, rest, notes 0..127, velocities 0..7, duration buckets 0..25). A
+`<BOS> S N36 V6 D8 N42 V5 D8 R D8 N64 V5 D10 <EOS>`. Notes are encoded as
+`N V D` triples; rests are encoded as `R D` pairs; both advance the cursor by
+`D`. Notes sharing an onset are written as `S`-prefixed triples followed by one
+plain triple (lowest pitch first), so they decode at exactly the same tick. The
+ID order is defined in `src/tokens.rs` (specials, rest, notes 0..127,
+velocities 0..7, duration buckets 0..25, then `S` as ID 166, so v2 IDs keep
+their positions).
+
+### Why v3
+
+V2 had no way to say "at the same time": the encoder emitted chord notes one
+after another, each advancing the decoder by its duration, and then reset its
+own cursor to the true onset. Encoder and decoder disagreed from the first
+chord onwards, so every simultaneous note pushed the rest of the track later.
+A kick+hat / hat / kick+hat pattern at ticks 0, 0, 48, 96, 96 decoded as 0, 24,
+72, 120, 144. V3 adds `S` and makes the encoder track the decoder's cursor
+exactly. Rests are written exactly, as several `R D` pairs if needed
+(72 = `R D11 R D5`), so quantization error in note lengths cannot accumulate
+and long silences are no longer clamped. A
 serialized, versioned config must accompany checkpoints before training starts;
 a checkpoint will be invalid if the vocabulary/config version differs.
 
@@ -96,7 +113,9 @@ exact note-for-note round trips are not expected — grammatical validity is.
 
 ## Open questions
 
-* Do we need separate drum/note symbols, or is one unified pitch range enough?
+* Drums currently share the pitch range (GM drum map on channel 10) and are
+  trained as a separate corpus (`extract --channels drums`); a shared model
+  would need a drum/melodic marker token.
 * Should tracks be merged into one song-level stream for generation?
 * Is 8 velocity bins enough, or should dynamics get a finer/coarser table after
   listening tests?

@@ -20,8 +20,8 @@ use std::path::Path;
 
 use crate::model::{build_model, ModelConfig};
 use crate::tokens::{
-    velocity_bin_value, BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, PAD_ID,
-    REST_ID, VELOCITY_ID_START, VOCAB_SIZE,
+    velocity_bin_value, BOS_ID, DURATION_ID_END, DURATION_ID_START, DURATION_TICKS, EOS_ID,
+    NOTE_ID_START, PAD_ID, REST_ID, SAME_ID, VELOCITY_ID_START, VOCAB_SIZE,
 };
 
 /// Sampling options for grammar-aware generation.
@@ -46,21 +46,25 @@ impl Default for SamplingOptions {
     }
 }
 
-/// The token grammar is strict: notes are `N V D`, rests are `R D`.
+/// The token grammar is strict: notes are `[S] N V D`, rests are `R D`.
 /// Masking at sampling time avoids wasting tokens on invalid sequences.
 pub fn token_allowed(last: usize, token: usize) -> bool {
     if token == PAD_ID || token >= VOCAB_SIZE {
         return false;
     }
+    if last == SAME_ID {
+        return (NOTE_ID_START..VELOCITY_ID_START).contains(&token);
+    }
     if (NOTE_ID_START..VELOCITY_ID_START).contains(&last) {
         return (VELOCITY_ID_START..DURATION_ID_START).contains(&token);
     }
     if (VELOCITY_ID_START..DURATION_ID_START).contains(&last) || last == REST_ID {
-        return (DURATION_ID_START..VOCAB_SIZE).contains(&token);
+        return (DURATION_ID_START..DURATION_ID_END).contains(&token);
     }
     token == BOS_ID
         || token == EOS_ID
         || token == REST_ID
+        || token == SAME_ID
         || (NOTE_ID_START..VELOCITY_ID_START).contains(&token)
 }
 
@@ -156,7 +160,11 @@ pub struct MusicEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {
-    Note { pitch: u8, velocity: Option<u8> },
+    Note {
+        pitch: u8,
+        velocity: Option<u8>,
+        same_onset: bool,
+    },
     Rest,
 }
 
@@ -168,6 +176,8 @@ enum Pending {
 pub struct StreamingDecoder {
     tick: u64,
     pending: Option<Pending>,
+    /// An `S` prefix was seen: the next note does not advance the tick.
+    same_onset: bool,
 }
 
 impl StreamingDecoder {
@@ -182,6 +192,7 @@ impl StreamingDecoder {
     fn reset(&mut self) {
         self.tick = 0;
         self.pending = None;
+        self.same_onset = false;
     }
 
     /// Consume one token ID, appending any complete musical events.
@@ -195,26 +206,45 @@ impl StreamingDecoder {
                 });
                 self.reset();
             }
-            REST_ID => self.pending = Some(Pending::Rest),
+            SAME_ID => {
+                self.pending = None;
+                self.same_onset = true;
+            }
+            REST_ID => {
+                self.pending = Some(Pending::Rest);
+                self.same_onset = false;
+            }
             token if (NOTE_ID_START..VELOCITY_ID_START).contains(&token) => {
                 self.pending = Some(Pending::Note {
                     pitch: (token - NOTE_ID_START) as u8,
                     velocity: None,
+                    same_onset: std::mem::take(&mut self.same_onset),
                 });
             }
             token if (VELOCITY_ID_START..DURATION_ID_START).contains(&token) => {
-                if let Some(Pending::Note { pitch, .. }) = self.pending {
+                if let Some(Pending::Note {
+                    pitch, same_onset, ..
+                }) = self.pending
+                {
                     self.pending = Some(Pending::Note {
                         pitch,
                         velocity: Some((token - VELOCITY_ID_START) as u8),
+                        same_onset,
                     });
                 }
             }
-            token if (DURATION_ID_START..VOCAB_SIZE).contains(&token) => {
+            token if (DURATION_ID_START..DURATION_ID_END).contains(&token) => {
+                self.same_onset = false;
                 if let Some(pending) = self.pending.take() {
                     let ticks = u64::from(DURATION_TICKS[token - DURATION_ID_START]);
+                    let mut advance = true;
                     match pending {
-                        Pending::Note { pitch, velocity } => {
+                        Pending::Note {
+                            pitch,
+                            velocity,
+                            same_onset,
+                        } => {
+                            advance = !same_onset;
                             let velocity = velocity
                                 .map(|v| velocity_bin_value(v as usize))
                                 .unwrap_or(80);
@@ -232,7 +262,9 @@ impl StreamingDecoder {
                         }
                         Pending::Rest => {}
                     }
-                    self.tick += ticks;
+                    if advance {
+                        self.tick += ticks;
+                    }
                 }
             }
             _ => {}
@@ -477,5 +509,49 @@ mod tests {
             sample_next_token(&mut rng, &logits, BOS_ID, &counts, options),
             NOTE_ID_START + 1
         );
+    }
+
+    #[test]
+    fn same_onset_prefix_does_not_advance_the_stream() {
+        use crate::tokens::SAME_ID;
+        let mut decoder = StreamingDecoder::new();
+        let mut events = Vec::new();
+        for token in [
+            BOS_ID,
+            SAME_ID,
+            NOTE_ID_START + 36,
+            VELOCITY_ID_START + 6,
+            DURATION_ID_START + 10, // 48 ticks
+            NOTE_ID_START + 42,
+            VELOCITY_ID_START + 5,
+            DURATION_ID_START + 10,
+            NOTE_ID_START + 42,
+            VELOCITY_ID_START + 4,
+            DURATION_ID_START + 10,
+        ] {
+            decoder.push(token, &mut events);
+        }
+        let ons: Vec<(u64, u8)> = events
+            .iter()
+            .filter_map(|e| match e.kind {
+                MusicEventKind::NoteOn { pitch, .. } => Some((e.tick, pitch)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ons, vec![(0, 36), (0, 42), (48, 42)]);
+        assert_eq!(decoder.tick(), 96);
+        assert!(token_allowed(SAME_ID, NOTE_ID_START));
+        assert!(!token_allowed(SAME_ID, REST_ID));
+        assert!(token_allowed(DURATION_ID_START, SAME_ID));
+        assert!(!token_allowed(NOTE_ID_START, SAME_ID));
+    }
+
+    #[test]
+    fn embedded_plugin_checkpoint_matches_vocabulary() {
+        // The plugin embeds this asset; a vocabulary bump must refresh it.
+        let checkpoint = include_bytes!("../plugin/sp-midi-vst3/assets/model.bin");
+        let config = include_str!("../plugin/sp-midi-vst3/assets/model.json");
+        let (_, config) = model_from_bytes(checkpoint, config).expect("plugin asset loads");
+        assert_eq!(config.vocab_size, VOCAB_SIZE);
     }
 }

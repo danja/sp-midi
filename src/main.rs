@@ -1,10 +1,11 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use sp_midi::extract::{extract_manifest, validate_streams};
+use sp_midi::extract::{extract_manifest_with, validate_streams, ExtractOptions};
 use sp_midi::generate::{generate, GenerateOptions};
 use sp_midi::manifest::{
     read_paths, select_dev, split_validation, write_dev_manifest, write_inventory,
 };
+use sp_midi::midi::ChannelFilter;
 use sp_midi::model::{LrSchedule, ModelConfig};
 use sp_midi::train::{evaluate_loss, train, EvaluateOptions, TrainOptions};
 use std::path::PathBuf;
@@ -46,6 +47,15 @@ enum Command {
         errors: PathBuf,
         #[arg(long, default_value = "data/dev/summary.json")]
         summary: PathBuf,
+        /// Keep all channels, only GM drums (channel 10), or everything but drums.
+        #[arg(long, value_enum, default_value_t = ChannelFilter::All)]
+        channels: ChannelFilter,
+        /// Snap onsets to multiples of this many ticks at 96 PPQ (0 = off).
+        #[arg(long, default_value_t = 0)]
+        grid: u32,
+        /// Skip tracks with fewer notes than this after filtering.
+        #[arg(long, default_value_t = 1)]
+        min_notes: usize,
     },
     /// Check that every token stream decodes without grammar errors.
     Validate {
@@ -149,6 +159,9 @@ enum Command {
         seed: u64,
         #[arg(long, default_value = "data/dev/sample.tok")]
         output: PathBuf,
+        /// MIDI channel 1..=16 for the rendered .mid (use 10 for drums).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=16))]
+        channel: u8,
     },
     /// Export a checkpoint as a small inference-only file for embedding.
     StripCheckpoint {
@@ -187,8 +200,17 @@ fn main() -> Result<()> {
             output_dir,
             errors,
             summary,
+            channels,
+            grid,
+            min_notes,
         } => {
-            let result = extract_manifest(&manifest, &output_dir, &errors, &summary)?;
+            let options = ExtractOptions {
+                channels,
+                grid,
+                min_notes,
+            };
+            let result =
+                extract_manifest_with(&manifest, &output_dir, &errors, &summary, &options)?;
             println!("Extracted {result:?}");
             println!("Token streams: {}", output_dir.display());
             println!("Errors: {}", errors.display());
@@ -309,6 +331,7 @@ fn main() -> Result<()> {
             repetition_penalty,
             seed,
             output,
+            channel,
         } => {
             let options = GenerateOptions {
                 checkpoint,
@@ -322,6 +345,7 @@ fn main() -> Result<()> {
                 },
                 seed,
                 output,
+                channel: channel - 1,
             };
             generate(&options)?;
         }

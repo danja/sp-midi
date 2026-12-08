@@ -8,6 +8,31 @@ use std::path::Path;
 
 use crate::tokens::TICKS_PER_QUARTER;
 
+/// Zero-based MIDI channel used for General MIDI percussion (channel 10).
+pub const DRUM_CHANNEL: u8 = 9;
+
+/// Which MIDI channels to keep when extracting notes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum ChannelFilter {
+    /// Every channel (the original behaviour).
+    #[default]
+    All,
+    /// Only GM percussion on channel 10.
+    Drums,
+    /// Everything except channel 10.
+    NoDrums,
+}
+
+impl ChannelFilter {
+    pub fn keeps(self, channel: u8) -> bool {
+        match self {
+            Self::All => true,
+            Self::Drums => channel == DRUM_CHANNEL,
+            Self::NoDrums => channel != DRUM_CHANNEL,
+        }
+    }
+}
+
 /// A note event on the normalized tick timeline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Note {
@@ -70,6 +95,11 @@ fn close_note(
 
 /// Parse a MIDI file with strict validation and extract notes per track.
 pub fn extract_notes(bytes: &[u8]) -> Result<FileNotes> {
+    extract_notes_filtered(bytes, ChannelFilter::All)
+}
+
+/// Like [`extract_notes`], keeping only notes on channels the filter accepts.
+pub fn extract_notes_filtered(bytes: &[u8], filter: ChannelFilter) -> Result<FileNotes> {
     let smf =
         Smf::parse(bytes).map_err(|error| anyhow::anyhow!("strict parse failed: {error:?}"))?;
     let ppq = match smf.header.timing {
@@ -96,6 +126,9 @@ pub fn extract_notes(bytes: &[u8]) -> Result<FileNotes> {
                 TrackEventKind::Midi { channel, message } => (channel.as_int(), message),
                 _ => continue,
             };
+            if !filter.keeps(channel) {
+                continue;
+            }
 
             match message {
                 MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
@@ -140,9 +173,16 @@ pub fn extract_notes(bytes: &[u8]) -> Result<FileNotes> {
     Ok(result)
 }
 
-/// Write decoded note events back to a single-track Standard MIDI File.
+/// Write decoded note events back to a single-track Standard MIDI File on
+/// channel 1.
 pub fn write_notes_midi(notes: &[Note], path: &Path) -> Result<()> {
-    let channel = u4::try_from(0).expect("channel 0 is valid");
+    write_notes_midi_on_channel(notes, path, 0)
+}
+
+/// Write decoded note events on a zero-based channel (use [`DRUM_CHANNEL`]
+/// for drum output so GM players use a drum kit).
+pub fn write_notes_midi_on_channel(notes: &[Note], path: &Path, channel: u8) -> Result<()> {
+    let channel = u4::try_from(channel).context("channel must be 0..=15")?;
     let mut scheduled: Vec<(u32, u8, TrackEvent<'static>)> = Vec::with_capacity(notes.len() * 2);
 
     for note in notes {
@@ -244,5 +284,27 @@ mod tests {
         let notes = extract_notes(&bytes).expect("valid empty file");
         assert_eq!(notes.ppq, 96);
         assert_eq!(notes.note_count(), 0);
+    }
+
+    #[test]
+    fn filters_drum_channel() {
+        let path = std::env::temp_dir().join(format!("sp-midi-drums-{}.mid", std::process::id()));
+        let notes = [Note {
+            onset: 0,
+            pitch: 36,
+            duration: 24,
+            velocity: 100,
+        }];
+        write_notes_midi_on_channel(&notes, &path, DRUM_CHANNEL).expect("write drums");
+        let bytes = std::fs::read(&path).expect("read MIDI");
+        std::fs::remove_file(&path).ok();
+        let count = |filter| {
+            extract_notes_filtered(&bytes, filter)
+                .expect("parse")
+                .note_count()
+        };
+        assert_eq!(count(ChannelFilter::All), 1);
+        assert_eq!(count(ChannelFilter::Drums), 1);
+        assert_eq!(count(ChannelFilter::NoDrums), 0);
     }
 }
