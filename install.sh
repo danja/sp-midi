@@ -1,0 +1,1 @@
+INSTALL=1 scripts/build-plugin.sh
