@@ -205,6 +205,28 @@ pub fn encode_stream_with(notes: &[Note], lengths: NoteLengths) -> (String, usiz
     (pieces.join(" "), overflows)
 }
 
+/// Pitches already started at one tick. The model can emit the same pitch twice
+/// in an `S` group (e.g. two kicks at once); only the first is played.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OnsetPitches {
+    tick: u64,
+    pitches: u128,
+}
+
+impl OnsetPitches {
+    /// Record `pitch` at `tick`; returns false if it already started there.
+    pub fn insert(&mut self, tick: u64, pitch: u8) -> bool {
+        if tick != self.tick {
+            self.tick = tick;
+            self.pitches = 0;
+        }
+        let bit = 1u128 << (pitch & 0x7f);
+        let fresh = self.pitches & bit == 0;
+        self.pitches |= bit;
+        fresh
+    }
+}
+
 /// Decode a canonical stream back into note events.
 ///
 /// This validates the grammar and is used to check generated output. Timing is
@@ -217,6 +239,8 @@ pub fn decode_stream(stream: &str) -> Result<Vec<Note>, String> {
 
     let mut notes = Vec::new();
     let mut cursor = 0u32;
+    // Pitches already started at `cursor`; a repeat is the same hit twice.
+    let mut struck = OnsetPitches::default();
     while let Some(mut symbol) = parts.next() {
         let same_onset = symbol == SAME_TOKEN;
         if same_onset {
@@ -276,12 +300,14 @@ pub fn decode_stream(stream: &str) -> Result<Vec<Note>, String> {
             .ok_or_else(|| format!("duration bucket out of range: {duration_symbol}"))?;
 
         if let Some(pitch) = pitch {
-            notes.push(Note {
-                onset: cursor,
-                pitch,
-                duration: ticks,
-                velocity,
-            });
+            if struck.insert(u64::from(cursor), pitch) {
+                notes.push(Note {
+                    onset: cursor,
+                    pitch,
+                    duration: ticks,
+                    velocity,
+                });
+            }
         }
         if !same_onset {
             cursor += ticks;
@@ -568,6 +594,14 @@ mod tests {
             stream,
             "<BOS> S N36 V6 D10 N42 V6 D10 N42 V6 D10 N38 V6 D8 <EOS>"
         );
+    }
+
+    #[test]
+    fn duplicate_pitch_in_a_group_plays_once() {
+        let decoded = decode_stream("<BOS> S N36 V6 D8 S N36 V2 D8 N42 V5 D8 N36 V6 D8 <EOS>")
+            .expect("valid");
+        let onsets: Vec<(u32, u8)> = decoded.iter().map(|n| (n.onset, n.pitch)).collect();
+        assert_eq!(onsets, vec![(0, 36), (0, 42), (24, 36)]);
     }
 
     #[test]

@@ -20,8 +20,8 @@ use std::path::Path;
 
 use crate::model::{build_model, ModelConfig};
 use crate::tokens::{
-    velocity_bin_value, BOS_ID, DURATION_ID_END, DURATION_ID_START, DURATION_TICKS, EOS_ID,
-    NOTE_ID_START, PAD_ID, REST_ID, SAME_ID, VELOCITY_ID_START, VOCAB_SIZE,
+    velocity_bin_value, OnsetPitches, BOS_ID, DURATION_ID_END, DURATION_ID_START, DURATION_TICKS,
+    EOS_ID, NOTE_ID_START, PAD_ID, REST_ID, SAME_ID, VELOCITY_ID_START, VOCAB_SIZE,
 };
 
 /// Sampling options for grammar-aware generation.
@@ -178,6 +178,8 @@ pub struct StreamingDecoder {
     pending: Option<Pending>,
     /// An `S` prefix was seen: the next note does not advance the tick.
     same_onset: bool,
+    /// Pitches already started at the current tick, to drop repeated hits.
+    struck: OnsetPitches,
 }
 
 impl StreamingDecoder {
@@ -193,6 +195,7 @@ impl StreamingDecoder {
         self.tick = 0;
         self.pending = None;
         self.same_onset = false;
+        self.struck = OnsetPitches::default();
     }
 
     /// Consume one token ID, appending any complete musical events.
@@ -245,20 +248,22 @@ impl StreamingDecoder {
                             same_onset,
                         } => {
                             advance = !same_onset;
-                            let velocity = velocity
-                                .map(|v| velocity_bin_value(v as usize))
-                                .unwrap_or(80);
-                            out.push(MusicEvent {
-                                tick: self.tick,
-                                kind: MusicEventKind::NoteOn {
-                                    pitch,
-                                    velocity: velocity as f32 / 127.0,
-                                },
-                            });
-                            out.push(MusicEvent {
-                                tick: self.tick + ticks,
-                                kind: MusicEventKind::NoteOff { pitch },
-                            });
+                            if self.struck.insert(self.tick, pitch) {
+                                let velocity = velocity
+                                    .map(|v| velocity_bin_value(v as usize))
+                                    .unwrap_or(80);
+                                out.push(MusicEvent {
+                                    tick: self.tick,
+                                    kind: MusicEventKind::NoteOn {
+                                        pitch,
+                                        velocity: velocity as f32 / 127.0,
+                                    },
+                                });
+                                out.push(MusicEvent {
+                                    tick: self.tick + ticks,
+                                    kind: MusicEventKind::NoteOff { pitch },
+                                });
+                            }
                         }
                         Pending::Rest => {}
                     }
@@ -553,5 +558,34 @@ mod tests {
         let config = include_str!("../plugin/sp-midi-vst3/assets/model.json");
         let (_, config) = model_from_bytes(checkpoint, config).expect("plugin asset loads");
         assert_eq!(config.vocab_size, VOCAB_SIZE);
+    }
+
+    #[test]
+    fn streaming_decoder_drops_repeated_hit_in_a_group() {
+        use crate::tokens::SAME_ID;
+        let mut decoder = StreamingDecoder::new();
+        let mut events = Vec::new();
+        for token in [
+            BOS_ID,
+            SAME_ID,
+            NOTE_ID_START + 36,
+            VELOCITY_ID_START + 6,
+            DURATION_ID_START + 8,
+            NOTE_ID_START + 36,
+            VELOCITY_ID_START + 2,
+            DURATION_ID_START + 8, // 24 ticks
+            NOTE_ID_START + 36,
+            VELOCITY_ID_START + 6,
+            DURATION_ID_START + 8,
+        ] {
+            decoder.push(token, &mut events);
+        }
+        let ons: Vec<u64> = events
+            .iter()
+            .filter(|e| matches!(e.kind, MusicEventKind::NoteOn { .. }))
+            .map(|e| e.tick)
+            .collect();
+        assert_eq!(ons, vec![0, 24]);
+        assert_eq!(decoder.tick(), 48);
     }
 }
