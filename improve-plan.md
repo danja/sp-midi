@@ -156,6 +156,10 @@ suit periodic data. The candle core makes each a contained change in
   3. A FAN-style MLP: a quarter of the hidden units are cos/sin, the rest
      GELU
   4. FANformer-style attention projections, if 3 helps
+- [x] Bigger model on the sample (1.2M params): overfits (held-out loss 1.318
+      vs 1.29), matches the data's density and polyphony but loses repetition.
+- [ ] Dropout in the candle core (config field exists, currently ignored),
+      then the big model again.
 - [ ] Re-test phase features and Snake on full Lakh with a bigger model:
       at this data size the model's uncertainty, not periodic bias, limits
       density and repetition.
@@ -233,3 +237,6 @@ suit periodic data. The candle core makes each a contained change in
   win at this scale. The event grammar now requires consecutive rests to
   shrink, which fixed one-bar-rest loops. Robust metrics: density per active
   bar and empty-bar share.
+- 2026-12-09 (late): new density infill (Euclidean, grid phase, empirical
+  pitch set, drum ghosts by role) replaces the pentatonic filler. 1.2M-param
+  model overfits the Lakh sample.

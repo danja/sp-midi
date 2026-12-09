@@ -153,3 +153,17 @@ notes.
   1.53, but repetition collapses (lag 1: 0.66 → 0.08). The model itself is
   uncertain: about 200k parameters after roughly one pass over 4.4M tokens.
   More data and training (full Lakh) and a larger model are the likely fix.
+
+## Capacity (Lakh sample, event format, candle, 10000 steps)
+
+| model | parameters | held-out loss/token | notes/abar | polyphony | repeat lag 1 / 4 |
+|---|---|---|---|---|---|
+| 64 dim × 4 layers × 4 heads (2 seeds) | 0.21M | 1.281, 1.299 | 9.0, 5.7 | 1.24 | 0.61 / 0.53 |
+| 128 dim × 6 layers × 8 heads | 1.20M | 1.318 | **20.2** | **1.81** | 0.07 / 0.01 |
+| data | | | 18.8 | 1.96 | 0.68 / 0.70 |
+
+The bigger model **overfits** the 4.4M-token sample: training loss fell to
+about 1.1-1.2 while held-out loss ended worse than the small model's. Its
+samples have the data's density and polyphony but no repeating groove. Bigger
+models need more data (full Lakh) or regularisation; the candle core ignores
+`dropout` so far.

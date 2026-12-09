@@ -51,7 +51,7 @@ share at the old filler's pitch limits (36 or 84).
 | old | 0.5 | 26% | 0.31 | 0.40 | 0.75 | 0.48 / 0.49 |
 | new | 0.5 | 26% | **0.89** | **0.88** | **0.87** | **0.74 / 0.75** |
 
-16 generated drum samples (candle + phase, 10k steps; source 10.6 notes per
+16 generated drum samples (candle + phase, seed 42, 10k steps; source 10.6 notes per
 active bar against 18.8 in the data, repetition 0.66 / 0.58):
 
 | infill | strength | notes added | on grid | in set | result grid | rep. lag 1 / 4 |
@@ -65,9 +65,9 @@ active bar against 18.8 in the data, repetition 0.66 / 0.58):
   broke the groove's repetition (0.68 → 0.48).
 - The new infill keeps fills on the track's grid and in its pitch set, makes
   smaller melodic moves, and keeps drum repetition intact.
-- The first drum version ghosted the most used piece. In generated grooves
-  that's the kick (44% of generated drum notes against 8% in the data, a model
-  bias to look into), and ghost kicks sound wrong. Hence the role order.
+- The first drum version ghosted the most used piece. In one model's samples
+  that was the kick (44% of notes; other models sit at 13-17%, data 15% for
+  notes 35+36), and ghost kicks sound wrong. Hence the role order.
 - New melodic fills raise repetition (0.13 → 0.35): identical gaps get
   identical fills. That's the intended regularity, but at high strength it
   can sound mechanical. A small seeded rotation per bar is an option if so.
