@@ -3,7 +3,7 @@
 #
 # Each argument is VAL_DIR,CHECKPOINT: held-out tokens (with codec.json) and the
 # model trained on that format. Prints held-out loss per token and per note
-# (per note is comparable across formats), then musical metrics of 8 generated
+# (per note is comparable across formats), then musical metrics of $SAMPLES generated
 # samples, written next to the checkpoint in gen-compare/.
 #
 #   bash scripts/compare-codecs.sh \
@@ -11,8 +11,8 @@
 #     data/drums-metric/val-tokens,data/drums-metric/runs/metric-15000/best.bin
 #
 # EVAL_STEPS (default 100), COUNT (tokens per sample, default 448), TEMPERATURE
-# (default 0.9) and REPETITION_PENALTY (default 1.08; use 1.0 for drums) can be
-# overridden.
+# (default 0.9), REPETITION_PENALTY (default 1.08; use 1.0 for drums) and
+# SAMPLES (default 8; more samples give steadier metrics) can be overridden.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -25,6 +25,7 @@ EVAL_STEPS="${EVAL_STEPS:-100}"
 COUNT="${COUNT:-448}"
 TEMPERATURE="${TEMPERATURE:-0.9}"
 REPETITION_PENALTY="${REPETITION_PENALTY:-1.08}"
+SAMPLES="${SAMPLES:-8}"
 
 stat() { # json field
   python3 -c "import json,sys; print(json.load(sys.stdin)[\"$1\"])"
@@ -43,7 +44,7 @@ for pair in "$@"; do
 
   gen="$(dirname "$checkpoint")/gen-compare"
   rm -rf "$gen" && mkdir -p "$gen"
-  for seed in 1 2 3 4 5 6 7 8; do
+  for seed in $(seq 1 "$SAMPLES"); do
     $B generate --checkpoint "$checkpoint" --count "$COUNT" --temperature "$TEMPERATURE" \
       --repetition-penalty "$REPETITION_PENALTY" \
       --seed "$seed" --output "$gen/s$seed.tok" > /dev/null

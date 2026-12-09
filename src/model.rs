@@ -38,6 +38,13 @@ pub struct ModelConfig {
     /// Which model implementation the checkpoint belongs to.
     #[serde(default)]
     pub core: crate::nn::Core,
+    /// Feed-forward activation (candle core only; femtoGPT is GELU).
+    #[serde(default)]
+    pub activation: crate::nn::Activation,
+    /// Add musical phase features (sin/cos of song time at beat and bar
+    /// periods) to every token's input. Candle core only.
+    #[serde(default)]
+    pub phase_features: bool,
 }
 
 impl Default for ModelConfig {
@@ -63,6 +70,8 @@ impl ModelConfig {
             seed: 42,
             codec,
             core: crate::nn::Core::Femto,
+            activation: crate::nn::Activation::Gelu,
+            phase_features: false,
         })
     }
 
@@ -71,6 +80,12 @@ impl ModelConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.core == crate::nn::Core::Femto && self.activation != crate::nn::Activation::Gelu {
+            bail!("femtoGPT only supports the GELU activation; use --core candle");
+        }
+        if self.core == crate::nn::Core::Femto && self.phase_features {
+            bail!("phase features need --core candle");
+        }
         if self.config_version != CONFIG_VERSION {
             bail!("unsupported config version {}", self.config_version);
         }

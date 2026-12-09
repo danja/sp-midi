@@ -34,6 +34,18 @@ pub enum Core {
     Candle,
 }
 
+/// Feed-forward activation ("transfer function") of the candle core.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Activation {
+    #[default]
+    Gelu,
+    /// Snake, `x + sin²(a·x)/a` with a learnable frequency `a` per channel
+    /// (Liu Ziyin et al. 2020; per-channel `a` as in BigVGAN). Periodic but
+    /// monotonic, so it trains like ReLU-family activations.
+    Snake,
+}
+
 /// A next-token model over a fixed context window.
 pub trait LanguageModel {
     fn config(&self) -> &ModelConfig;

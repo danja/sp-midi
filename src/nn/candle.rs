@@ -24,6 +24,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use super::{config_path, Core, IncrementalModel, LanguageModel};
+use crate::codec::{Codec, StreamDecoder};
 use crate::model::{MidiTokenizer, ModelConfig};
 use crate::train::{check_tokens_codec, load_dataset, EvaluateOptions, ShardOptions, TrainOptions};
 
@@ -36,6 +37,43 @@ const ROPE_BASE: f32 = 10_000.0;
 /// (Kaiming-uniform) linears start ~25x larger than the embeddings, which buries
 /// token identity in the residual stream and slows learning several-fold.
 const INIT_STD: f64 = 0.02;
+
+/// Periods (ticks at 96 per quarter) of the phase features: 16th, 8th, beat,
+/// half bar, bar, 2 bars, 4 bars (bar periods assume 4/4 from the song start).
+const PHASE_PERIODS: [u64; 7] = [24, 48, 96, 192, 384, 768, 1536];
+
+/// Song time after each token, from the codec's stream decoder (it restarts at
+/// every `<BOS>`/`<EOS>`). Feature `i` describes where the stream stands once
+/// token `i` has been read, which is where the next token will act.
+pub fn token_ticks(codec: &dyn Codec, tokens: &[usize]) -> Vec<u64> {
+    let mut decoder = codec.stream_decoder();
+    let mut scratch = Vec::new();
+    tokens
+        .iter()
+        .map(|&token| {
+            decoder.push(token, &mut scratch);
+            scratch.clear();
+            decoder.tick()
+        })
+        .collect()
+}
+
+/// `[sin, cos]` of each period's phase, `(batch, time, 2 * periods)`.
+fn phase_tensor(ticks: &[u64], batch: usize, device: &Device) -> Result<Tensor> {
+    let mut values = Vec::with_capacity(ticks.len() * 2 * PHASE_PERIODS.len());
+    for &tick in ticks {
+        for period in PHASE_PERIODS {
+            let angle = std::f32::consts::TAU * (tick % period) as f32 / period as f32;
+            values.push(angle.sin());
+            values.push(angle.cos());
+        }
+    }
+    Ok(Tensor::from_vec(
+        values,
+        (batch, ticks.len() / batch, 2 * PHASE_PERIODS.len()),
+        device,
+    )?)
+}
 
 /// LayerNorm from plain tensor ops. candle_nn's `LayerNorm` runs a fused
 /// kernel without a backward pass on contiguous input, which silently stops
@@ -76,6 +114,23 @@ struct Block {
     ln2: LayerNorm,
     fc: Linear,
     out: Linear,
+    /// Per-channel Snake frequencies when the activation is Snake.
+    snake_alpha: Option<Tensor>,
+}
+
+impl Block {
+    fn mlp(&self, x: &Tensor) -> Result<Tensor> {
+        let h = self.fc.forward(x)?;
+        let h = match &self.snake_alpha {
+            None => h.gelu()?,
+            // x + sin²(a·x) / a
+            Some(alpha) => {
+                let periodic = h.broadcast_mul(alpha)?.sin()?.sqr()?;
+                (&h + periodic.broadcast_div(&(alpha + 1e-9)?)?)?
+            }
+        };
+        Ok(self.out.forward(&h)?)
+    }
 }
 
 /// Cached keys and values of one layer: `(batch, heads, time, head_dim)`.
@@ -88,13 +143,20 @@ pub struct CandleGpt {
     wte: Tensor,
     blocks: Vec<Block>,
     ln_f: LayerNorm,
+    /// Projects phase features into the embedding when enabled.
+    phase: Option<Linear>,
+    /// Tracks song time while streaming (phase features need it).
+    codec: Box<dyn Codec>,
+    decoder: Box<dyn StreamDecoder>,
     cos: Tensor,
     sin: Tensor,
     cache: Vec<LayerCache>,
     /// Absolute position of the next token in the cached stream.
     position: usize,
-    /// Last `num_tokens` tokens, to rebuild the cache when positions run out.
+    /// Last `num_tokens` tokens and their ticks, to rebuild the cache when
+    /// positions run out.
     history: Vec<usize>,
+    tick_history: Vec<u64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -137,10 +199,28 @@ impl CandleGpt {
                     ln2: LayerNorm::new(embed, vb.pp("ln2"))?,
                     fc: linear(embed, 4 * embed, INIT_STD, vb.pp("fc"))?,
                     out: linear(4 * embed, embed, residual_std, vb.pp("out"))?,
+                    snake_alpha: match config.activation {
+                        super::Activation::Gelu => None,
+                        super::Activation::Snake => {
+                            Some(vb.get_with_hints(4 * embed, "snake_alpha", Init::Const(1.0))?)
+                        }
+                    },
                 })
             })
             .collect::<Result<Vec<_>>>()?;
         let ln_f = LayerNorm::new(embed, vb.pp("ln_f"))?;
+        let phase = if config.phase_features {
+            Some(linear(
+                2 * PHASE_PERIODS.len(),
+                embed,
+                INIT_STD,
+                vb.pp("phase"),
+            )?)
+        } else {
+            None
+        };
+        let codec = config.codec()?;
+        let decoder = codec.stream_decoder();
         let (cos, sin) = rope_tables(config.head_size, &device)?;
 
         Ok(Self {
@@ -151,10 +231,14 @@ impl CandleGpt {
             wte,
             blocks,
             ln_f,
+            phase,
+            codec,
+            decoder,
             cos,
             sin,
             position: 0,
             history: Vec::new(),
+            tick_history: Vec::new(),
         })
     }
 
@@ -197,7 +281,13 @@ impl CandleGpt {
     /// Logits `(batch, time, vocab)` for token IDs `(batch, time)` starting at
     /// absolute position `start`. With `use_cache`, keys and values are read
     /// from and appended to the cache.
-    fn forward(&mut self, ids: &Tensor, start: usize, use_cache: bool) -> Result<Tensor> {
+    fn forward(
+        &mut self,
+        ids: &Tensor,
+        ticks: &[u64],
+        start: usize,
+        use_cache: bool,
+    ) -> Result<Tensor> {
         let (batch, time) = ids.dims2()?;
         let embed = self.config.embedding_degree;
         let heads = self.config.num_heads;
@@ -219,6 +309,13 @@ impl CandleGpt {
             .wte
             .index_select(&ids.flatten_all()?, 0)?
             .reshape((batch, time, embed))?;
+        if let Some(phase) = &self.phase {
+            ensure!(
+                ticks.len() == batch * time,
+                "phase features need a tick per token"
+            );
+            x = (x + phase.forward(&phase_tensor(ticks, batch, &self.device)?)?)?;
+        }
         for (layer, block) in self.blocks.iter().enumerate() {
             let h = block.ln1.forward(&x)?;
             let qkv = block.qkv.forward(&h)?;
@@ -255,7 +352,7 @@ impl CandleGpt {
                 .reshape((batch, time, heads * head))?;
             x = (x + block.proj.forward(&y)?)?;
             let h = block.ln2.forward(&x)?;
-            x = (&x + block.out.forward(&block.fc.forward(&h)?.gelu()?)?)?;
+            x = (&x + block.mlp(&h)?)?;
         }
         let x = self.ln_f.forward(&x)?;
         Ok(x.broadcast_matmul(&self.wte.t()?)?)
@@ -276,9 +373,15 @@ impl CandleGpt {
     }
 
     /// Mean cross-entropy of next-token prediction over a batch of windows.
-    fn loss(&mut self, inputs: &[usize], targets: &[usize], batch: usize) -> Result<Tensor> {
+    fn loss(
+        &mut self,
+        inputs: &[usize],
+        ticks: &[u64],
+        targets: &[usize],
+        batch: usize,
+    ) -> Result<Tensor> {
         let ids = self.ids(inputs, batch)?;
-        let logits = self.forward(&ids, 0, false)?;
+        let logits = self.forward(&ids, ticks, 0, false)?;
         let vocab = self.config.vocab_size;
         let targets = self.ids(targets, batch)?.flatten_all()?;
         Ok(cross_entropy(&logits.reshape(((), vocab))?, &targets)?)
@@ -293,9 +396,11 @@ impl LanguageModel for CandleGpt {
     fn next_logits(&mut self, tokens: &[usize]) -> Result<Vec<f32>> {
         ensure!(!tokens.is_empty(), "no tokens");
         let context = self.config.num_tokens;
-        let window = &tokens[tokens.len().saturating_sub(context)..];
-        let ids = self.ids(window, 1)?;
-        let logits = self.forward(&ids, 0, false)?;
+        // Ticks from the whole sequence, so the window keeps its song time.
+        let ticks = token_ticks(self.codec.as_ref(), tokens);
+        let start = tokens.len().saturating_sub(context);
+        let ids = self.ids(&tokens[start..], 1)?;
+        let logits = self.forward(&ids, &ticks[start..], 0, false)?;
         Self::last_logits(&logits)
     }
 }
@@ -305,6 +410,8 @@ impl IncrementalModel for CandleGpt {
         self.cache.iter_mut().for_each(|layer| *layer = None);
         self.position = 0;
         self.history.clear();
+        self.tick_history.clear();
+        self.decoder = self.codec.stream_decoder();
     }
 
     fn push(&mut self, token: usize) -> Result<Vec<f32>> {
@@ -312,20 +419,28 @@ impl IncrementalModel for CandleGpt {
         if self.position >= MAX_POSITIONS {
             // Out of rotary positions: rebuild the cache from the last window.
             let history = std::mem::take(&mut self.history);
-            self.reset();
+            let tick_history = std::mem::take(&mut self.tick_history);
+            self.cache.iter_mut().for_each(|layer| *layer = None);
+            self.position = 0;
             if !history.is_empty() {
                 let ids = self.ids(&history, 1)?;
-                self.forward(&ids, 0, true)?;
+                self.forward(&ids, &tick_history, 0, true)?;
                 self.position = history.len();
                 self.history = history;
+                self.tick_history = tick_history;
             }
         }
+        let mut scratch = Vec::new();
+        self.decoder.push(token, &mut scratch);
+        let tick = self.decoder.tick();
         let ids = self.ids(&[token], 1)?;
-        let logits = self.forward(&ids, self.position, true)?;
+        let logits = self.forward(&ids, &[tick], self.position, true)?;
         self.position += 1;
         self.history.push(token);
+        self.tick_history.push(tick);
         if self.history.len() > context {
             self.history.remove(0);
+            self.tick_history.remove(0);
         }
         Self::last_logits(&logits)
     }
@@ -352,28 +467,27 @@ fn causal_mask(time: usize, device: &Device) -> Result<Tensor> {
 }
 
 /// Random windows of `context + 1` tokens (wrapping at the end), as femtoGPT
-/// samples them.
+/// samples them, with the song time of each input token.
 fn sample_windows<R: Rng>(
     dataset: &[usize],
+    ticks: &[u64],
     batch: usize,
     context: usize,
     rng: &mut R,
-) -> (Vec<usize>, Vec<usize>) {
+) -> (Vec<usize>, Vec<u64>, Vec<usize>) {
     let mut inputs = Vec::with_capacity(batch * context);
+    let mut input_ticks = Vec::with_capacity(batch * context);
     let mut targets = Vec::with_capacity(batch * context);
     for _ in 0..batch {
         let start = rng.gen_range(0..dataset.len());
-        let window: Vec<usize> = dataset
-            .iter()
-            .cycle()
-            .skip(start)
-            .take(context + 1)
-            .copied()
-            .collect();
-        inputs.extend(&window[..context]);
-        targets.extend(&window[1..]);
+        for offset in 0..context {
+            let index = (start + offset) % dataset.len();
+            inputs.push(dataset[index]);
+            input_ticks.push(ticks.get(index).copied().unwrap_or(0));
+            targets.push(dataset[(index + 1) % dataset.len()]);
+        }
     }
-    (inputs, targets)
+    (inputs, input_ticks, targets)
 }
 
 fn state_path(checkpoint: &Path) -> std::path::PathBuf {
@@ -400,6 +514,7 @@ pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
         dataset.len() > config.num_tokens,
         "not enough tokens to train on"
     );
+    let dataset_ticks = token_ticks(config.codec()?.as_ref(), &dataset);
 
     let mut model = CandleGpt::new(config)?;
     let mut state = TrainState::default();
@@ -451,9 +566,14 @@ pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
     for _ in 0..options.steps {
         let started = Instant::now();
         optimizer.set_learning_rate(f64::from(options.schedule.rate(state.step)));
-        let (inputs, targets) =
-            sample_windows(&dataset, options.batch_size, config.num_tokens, &mut rng);
-        let loss = model.loss(&inputs, &targets, options.batch_size)?;
+        let (inputs, ticks, targets) = sample_windows(
+            &dataset,
+            &dataset_ticks,
+            options.batch_size,
+            config.num_tokens,
+            &mut rng,
+        );
+        let loss = model.loss(&inputs, &ticks, &targets, options.batch_size)?;
         optimizer.backward_step(&loss)?;
         state.step += 1;
         println!(
@@ -484,11 +604,17 @@ pub fn evaluate_loss(options: &EvaluateOptions) -> Result<()> {
         None,
         &ShardOptions::default(),
     )?;
+    let dataset_ticks = token_ticks(config.codec()?.as_ref(), &dataset);
     let mut rng = StdRng::seed_from_u64(0xe7a1);
     for step in 1..=options.steps {
-        let (inputs, targets) =
-            sample_windows(&dataset, options.batch_size, config.num_tokens, &mut rng);
-        let loss = model.loss(&inputs, &targets, options.batch_size)?;
+        let (inputs, ticks, targets) = sample_windows(
+            &dataset,
+            &dataset_ticks,
+            options.batch_size,
+            config.num_tokens,
+            &mut rng,
+        );
+        let loss = model.loss(&inputs, &ticks, &targets, options.batch_size)?;
         println!("Step: {step} Loss: {}", loss.to_scalar::<f32>()?);
     }
     Ok(())
@@ -570,8 +696,8 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(1);
         let mut last = f32::MAX;
         for _ in 0..80 {
-            let (x, y) = sample_windows(&pattern, 4, config.num_tokens, &mut rng);
-            let loss = model.loss(&x, &y, 4).unwrap();
+            let (x, t, y) = sample_windows(&pattern, &[], 4, config.num_tokens, &mut rng);
+            let loss = model.loss(&x, &t, &y, 4).unwrap();
             optimizer.backward_step(&loss).unwrap();
             last = loss.to_scalar::<f32>().unwrap();
         }
@@ -593,5 +719,83 @@ mod tests {
             .0;
         assert_eq!(best, 40);
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn snake_trains_including_its_frequencies() {
+        let config = ModelConfig {
+            activation: super::super::Activation::Snake,
+            ..tiny()
+        };
+        let mut model = CandleGpt::new(&config).unwrap();
+        let alpha_before = model.blocks[0]
+            .snake_alpha
+            .as_ref()
+            .unwrap()
+            .sum_all()
+            .unwrap()
+            .to_scalar::<f32>()
+            .unwrap();
+        let mut optimizer = AdamW::new(
+            model.varmap.all_vars(),
+            ParamsAdamW {
+                lr: 0.01,
+                ..ParamsAdamW::default()
+            },
+        )
+        .unwrap();
+        let pattern: Vec<usize> = [10, 20, 30, 40, 50].repeat(20);
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut last = f32::MAX;
+        for _ in 0..80 {
+            let (x, t, y) = sample_windows(&pattern, &[], 4, config.num_tokens, &mut rng);
+            let loss = model.loss(&x, &t, &y, 4).unwrap();
+            optimizer.backward_step(&loss).unwrap();
+            last = loss.to_scalar::<f32>().unwrap();
+        }
+        assert!(last < 0.5, "loss {last}");
+        let alpha_after = model.blocks[0]
+            .snake_alpha
+            .as_ref()
+            .unwrap()
+            .sum_all()
+            .unwrap()
+            .to_scalar::<f32>()
+            .unwrap();
+        assert!(
+            (alpha_after - alpha_before).abs() > 1e-3,
+            "alpha did not train"
+        );
+    }
+
+    #[test]
+    fn phase_features_follow_song_time_and_stay_consistent_when_streaming() {
+        use crate::codec::CodecSpec;
+        let codec = CodecSpec::default().build().unwrap();
+        let tokens = codec.parse("<BOS> N36 V6 D8 R D10 N38 V6 D10").unwrap();
+        // After N36 V6 D8 the cursor is at 24 ticks; the rest adds 48.
+        assert_eq!(
+            token_ticks(codec.as_ref(), &tokens),
+            vec![0, 0, 0, 24, 24, 72, 72, 72, 120]
+        );
+
+        let config = ModelConfig {
+            phase_features: true,
+            ..tiny()
+        };
+        let mut model = CandleGpt::new(&config).unwrap();
+        let full = model.next_logits(&tokens).unwrap();
+        model.reset();
+        let mut step = Vec::new();
+        for &t in &tokens {
+            step = model.push(t).unwrap();
+        }
+        assert!(close(&full, &step));
+        // A different song time changes the prediction.
+        let shifted = codec
+            .parse("<BOS> R D11 N36 V6 D8 R D10 N38 V6 D10")
+            .unwrap();
+        let other = model.next_logits(&shifted).unwrap();
+        assert!(!close(&full, &other));
     }
 }

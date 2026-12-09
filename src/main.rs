@@ -8,7 +8,7 @@ use sp_midi::manifest::{
 };
 use sp_midi::midi::ChannelFilter;
 use sp_midi::model::{LrSchedule, ModelConfig};
-use sp_midi::nn::Core;
+use sp_midi::nn::{Activation, Core};
 use sp_midi::train::{evaluate_loss, train, EvaluateOptions, TrainOptions};
 use std::path::PathBuf;
 
@@ -121,6 +121,9 @@ enum Command {
         /// `--features candle`; checkpoint should end in .safetensors).
         #[arg(long, value_enum, default_value_t = Core::Femto)]
         core: Core,
+        /// Feed-forward activation (snake needs --core candle).
+        #[arg(long, value_enum, default_value_t = Activation::Gelu)]
+        activation: Activation,
         #[arg(long, default_value = "data/dev/tokens")]
         tokens_dir: PathBuf,
         #[arg(long, default_value = "data/dev/model.bin")]
@@ -317,6 +320,7 @@ fn main() -> Result<()> {
         }
         Command::Train {
             core,
+            activation,
             tokens_dir,
             checkpoint,
             steps,
@@ -354,6 +358,7 @@ fn main() -> Result<()> {
                 dropout,
                 seed,
                 core,
+                activation,
                 ..config
             };
             let schedule = LrSchedule {
