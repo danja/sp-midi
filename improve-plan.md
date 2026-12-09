@@ -66,11 +66,15 @@ reached through small, separately testable modules rather than one rewrite.
 - [x] Meter: parse time-signature meta events. Start with 4/4 only: files with
       other meters are skipped and counted. Variable meters are a later item.
 - [x] Compare event and metric codecs at an equal training budget on synthetic
-      drums (`docs/codecs.md`): beat/sub is about 20% lower loss per note.
+      drums (`docs/codecs.md`). Beat/sub was 20% better per note at 600 steps,
+      but event was 12% better at 2000 steps and generated more repetitive
+      grooves. Event stays the default.
 - [ ] The same comparison on LMD drums (commands.md step 8).
-- [ ] Beat tracking: at short budgets beat/sub models skip beats 2-3. Check
-      whether longer training fixes it; if not, write `B` at every beat (even
-      empty) or add a bar-position embedding (Phase 2).
+- [ ] Beat tracking: beat/sub models still skip beats at 2000 steps, so
+      longer training alone doesn't fix it. Next to try: a `dense_beats`
+      option that writes `B` at every beat, even empty ones, so the current
+      beat is always the most recent `B`. Then a bar-position embedding in the
+      new core (Phase 2) instead of tokens.
 - [ ] Plugin: codec-generic generator; bar position synced to host transport.
 
 ## Phase 2: new model core (`src/nn/`)
@@ -134,4 +138,5 @@ candle and write a small inference-only forward pass with a KV cache by hand.
   `codec.json`, grammar-mask sampler, `metrics` command. Phase 1: metric codec
   (flat and beat/sub positions, GM kit classes, 4/4 filter),
   `CODEC=metric` in `prepare-drums.sh`, `scripts/compare-codecs.sh`.
-  Synthetic comparison in `docs/codecs.md`.
+  Synthetic comparison in `docs/codecs.md`: metric beat/sub leads early,
+  event leads at 2000 steps.

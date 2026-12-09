@@ -78,8 +78,9 @@ the drum channel so any GM player uses a kit.
 `extract --codec event|metric` picks the token layout; the choice is recorded
 in `codec.json` and in checkpoints, so training and generation follow it
 automatically. `metric` writes bar, beat and slot tokens instead of durations
-(and 9 kit classes for drums), and predicted synthetic drums about 20% better
-per note than `event` at the same budget. See `docs/codecs.md`.
+(and 9 kit classes for drums). On synthetic drums it learned faster early but
+`event` was ahead by 2000 steps, so `event` stays the default. See
+`docs/codecs.md`.
 `sp-midi metrics DIR...` reports musical statistics (notes per bar, grid share,
 polyphony, bar repetition) for data or generated samples, and
 `scripts/compare-codecs.sh` puts runs side by side. The plugin still plays the

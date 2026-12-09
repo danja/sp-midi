@@ -62,20 +62,29 @@ next one. Time advances by durations. See `tokenizer.md`. With
 ## Comparison on synthetic drums
 
 300 synthetic two-track files (four groove families plus fills, drums on
-channel 10), the same 64×4×4 model, 600 steps, batch 8.
+channel 10), the same 64×4×4 model, batch 8. Loss per note is the comparable
+number, because the formats use different numbers of tokens per note.
 
-| format | tokens/note | held-out loss/token | loss/note | generated notes/bar | polyphony |
-|---|---|---|---|---|---|
-| event (drum lengths) | 3.38 | 1.30 | 4.40 | 15.0 | 1.34 |
-| metric, flat `P0..P47` | 2.68 | 1.69 | 4.53 | 3.7 | 1.56 |
-| metric, beat/sub | 2.88 | 1.22 | **3.52** | 8.9 | **1.66** |
-| data | | | | 20.7 | 1.59 |
+| format | steps | loss/token | tokens/note | loss/note | gen notes/bar | polyphony | repeat lag 1 |
+|---|---|---|---|---|---|---|---|
+| event (drum lengths) | 600 | 1.30 | 3.38 | 4.40 | 15.0 | 1.34 | 0.35 |
+| metric, flat `P0..P47` | 600 | 1.69 | 2.68 | 4.53 | 3.7 | 1.56 | 0.09 |
+| metric, beat/sub | 600 | 1.22 | 2.88 | 3.52 | 8.9 | 1.66 | 0.24 |
+| event (drum lengths) | 2000 | 0.64 | 3.38 | **2.16** | **12.8** | 1.60 | **0.53** |
+| metric, beat/sub | 2000 | 0.86 | 2.88 | 2.46 | 10.6 | 1.69 | 0.33 |
+| data | | | | | 20.7 | 1.59 | 0.92 |
 
-- Loss per note is the comparable number (formats differ in tokens per note).
-  Beat/sub is about 20% better than event at equal budget.
-- Flat positions fail: the model has to learn "next slot" as arithmetic over
-  48 unrelated symbols, and generates bars that jump from `P0` to `P47`.
-- At 600 steps (about one pass over the data) every format under-fills bars:
-  the beat/sub model still loses track of the beat and skips beats 2-3.
+- **Beat/sub learns faster early but loses by 2000 steps.** At 600 steps it
+  was about 20% better per note. At 2000 steps the event format is about 12%
+  better and generates fuller, more repetitive bars.
+- Flat positions fail outright: the model has to learn "next slot" as
+  arithmetic over 48 unrelated symbols, and jumps from `P0` to `P47`.
+- Beat/sub models keep skipping beats (`B0 ... B2`) even at 2000 steps. Beat
+  tokens are written only when a beat has notes, so the model has to work out
+  which beat it is in from the last `B` token, possibly many tokens back.
+- These are synthetic grooves: four patterns, very regular. LMD drums are more
+  varied and may favour either format differently; the LMD comparison is
+  still to run.
 
-Reproduce with `scripts/compare-codecs.sh`.
+Reproduce with `scripts/compare-codecs.sh`. For now `event` stays the
+default; `metric` is experimental.
