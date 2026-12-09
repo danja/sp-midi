@@ -13,7 +13,9 @@
 //!   side of the gap (passing tones), snapped to the pitch classes the line has
 //!   been using: an exponentially decayed pitch-class histogram, i.e. the
 //!   empirical scale. No fixed scale or key is assumed.
-//! - **Pitch (drums)**: the most used recent kit piece (usually a hat).
+//! - **Pitch (drums)**: the most used recent *timekeeping* piece (hats,
+//!   ride, shakers); failing that a snare (classic ghost notes); never a
+//!   kick. Generated grooves can be kick-heavy, and ghost kicks sound wrong.
 //! - **Velocity**: fills play at 0.6× the mean of their neighbours (ghost
 //!   notes); split repeats keep the original velocity.
 //! - **Long notes** (melodic only) are split at power-of-two multiples of the
@@ -42,6 +44,11 @@ const PHASE_DECAY: f32 = 0.995;
 const SCALE_THRESHOLD: f32 = 0.15;
 /// Fills play this much softer than their neighbours.
 const GHOST: f32 = 0.6;
+
+/// GM kit pieces by role, in order of preference for drum ghost notes.
+const TIMEKEEPERS: [u8; 10] = [42, 44, 46, 51, 53, 59, 54, 69, 70, 82];
+const SNARES: [u8; 3] = [38, 40, 37];
+const KICKS: [u8; 2] = [35, 36];
 
 pub struct Infill {
     strength: f32,
@@ -214,7 +221,7 @@ impl Infill {
         };
         for (j, &tick) in onsets.iter().enumerate() {
             let (pitch, velocity) = if self.drums {
-                match self.most_used_pitch() {
+                match self.ghost_pitch() {
                     Some(p) => (p, GHOST * self.velocities[usize::from(p)]),
                     None => return,
                 }
@@ -232,13 +239,19 @@ impl Infill {
         }
     }
 
-    fn most_used_pitch(&self) -> Option<u8> {
-        let (pitch, weight) = self
-            .pitches
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))?;
-        (*weight > 0.0).then_some(pitch as u8)
+    /// Drum ghost piece: the most used recent timekeeper, else snare, else
+    /// any non-kick piece.
+    fn ghost_pitch(&self) -> Option<u8> {
+        let most_used = |candidates: &mut dyn Iterator<Item = u8>| -> Option<u8> {
+            candidates
+                .map(|p| (p, self.pitches[usize::from(p)]))
+                .filter(|(_, weight)| *weight > 0.0)
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(p, _)| p)
+        };
+        most_used(&mut TIMEKEEPERS.iter().copied())
+            .or_else(|| most_used(&mut SNARES.iter().copied()))
+            .or_else(|| most_used(&mut (0u8..128).filter(|p| !KICKS.contains(p))))
     }
 
     /// Nearest pitch to `target` whose class is in the empirical scale; ties
@@ -487,7 +500,7 @@ mod tests {
         // Drum-encoded hits last until the next one, leaving no silence.
         let mut events = Vec::new();
         for i in 0..4u64 {
-            events.extend(note(i * 96, (i + 1) * 96, 36, 0.9)); // kick every beat
+            events.extend(note(i * 96, (i + 1) * 96, 42, 0.9)); // hat every beat
         }
         events.extend(note(384, 480, 38, 0.9));
         let mut infill = Infill::new(0.5);
@@ -511,5 +524,43 @@ mod tests {
         let onsets: Vec<u64> = ons(&out).iter().map(|(t, _)| *t).collect();
         assert_eq!(onsets, vec![0, 48, 96, 144, 192, 240]);
         assert_eq!(ons(&out)[4].1, 60, "snapped to the only pitch class seen");
+    }
+
+    #[test]
+    fn drum_ghosts_prefer_timekeepers_then_snare_never_kick() {
+        let run = |pitches: &[u8]| -> Vec<u8> {
+            let mut events = Vec::new();
+            for (i, &p) in pitches.iter().enumerate() {
+                events.extend(note(i as u64 * 96, i as u64 * 96 + 10, p, 0.9));
+            }
+            events.extend(note(1536, 1546, 36, 0.9));
+            let mut infill = Infill::new(0.5);
+            infill.set_drums(true);
+            let mut out = Vec::new();
+            infill.process(&events, 0, &mut out);
+            let originals: std::collections::HashSet<u64> = (0..=pitches.len() as u64)
+                .map(|i| i * 96)
+                .chain([1536])
+                .collect();
+            ons(&out)
+                .into_iter()
+                .filter(|(t, _)| !originals.contains(t))
+                .map(|(_, p)| p)
+                .collect()
+        };
+        // Kick-heavy with a few hats: ghosts go on the hat.
+        let fills = run(&[36, 36, 42, 36, 36, 36, 42, 36]);
+        assert!(
+            !fills.is_empty() && fills.iter().all(|p| *p == 42),
+            "{fills:?}"
+        );
+        // Kick and snare only: ghost snares.
+        let fills = run(&[36, 38, 36, 38, 36, 38]);
+        assert!(
+            !fills.is_empty() && fills.iter().all(|p| *p == 38),
+            "{fills:?}"
+        );
+        // Kicks only: no ghost notes at all.
+        assert!(run(&[36, 36, 36, 36]).is_empty());
     }
 }

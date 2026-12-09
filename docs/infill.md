@@ -18,9 +18,11 @@ gaps with short notes on a fixed pentatonic offset sequence. That's replaced by
   the gap, snapped to the nearest pitch whose class is in the line's empirical
   scale: an exponentially decayed pitch-class histogram, classes above 15% of
   the strongest. Ties go to the smaller move. No key or scale is assumed.
-- **Drums** (a voice on MIDI channel 10): ghost hits on the most used recent
-  kit piece (usually a hat), at 0.6× its usual velocity; gaps are measured
-  between onsets, since drum note lengths carry no meaning.
+- **Drums** (a voice on MIDI channel 10): ghost hits at 0.6× the piece's
+  usual velocity, chosen by role: the most used timekeeper (hats, ride,
+  shakers), else a snare (classic ghost notes), else any non-kick piece;
+  never a kick. Gaps are measured between onsets, since drum note lengths
+  carry no meaning.
 - **Velocity:** fills at 0.6× their neighbours' mean (ghost level); split
   repeats keep the original velocity.
 - **Long notes** (melodic) repeat at power-of-two grid lengths, from a quarter
@@ -47,7 +49,15 @@ share at the old filler's pitch limits (36 or 84).
 | infill | strength | notes added | on grid | in set | result grid | rep. lag 1 / 4 |
 |---|---|---|---|---|---|---|
 | old | 0.5 | 26% | 0.31 | 0.40 | 0.75 | 0.48 / 0.49 |
-| new | 0.5 | 29% | **0.88** | **0.90** | **0.87** | **0.74 / 0.74** |
+| new | 0.5 | 26% | **0.89** | **0.88** | **0.87** | **0.74 / 0.75** |
+
+16 generated drum samples (candle + phase, 10k steps; source 10.6 notes per
+active bar against 18.8 in the data, repetition 0.66 / 0.58):
+
+| infill | strength | notes added | on grid | in set | result grid | rep. lag 1 / 4 |
+|---|---|---|---|---|---|---|
+| old | 0.5 | 24% | 0.17 | 0.64 | 0.76 | 0.59 / 0.51 |
+| new | 0.5 | 29% | **0.99** | **0.87** | **0.92** | **0.67 / 0.57** |
 
 - The old filler added each offset to the previous *filler*, so pitch climbed
   until clamped: half its melodic fills sat on note 84 or 36. On drums it
@@ -55,6 +65,9 @@ share at the old filler's pitch limits (36 or 84).
   broke the groove's repetition (0.68 → 0.48).
 - The new infill keeps fills on the track's grid and in its pitch set, makes
   smaller melodic moves, and keeps drum repetition intact.
+- The first drum version ghosted the most used piece. In generated grooves
+  that's the kick (44% of generated drum notes against 8% in the data, a model
+  bias to look into), and ghost kicks sound wrong. Hence the role order.
 - New melodic fills raise repetition (0.13 → 0.35): identical gaps get
   identical fills. That's the intended regularity, but at high strength it
   can sound mechanical. A small seeded rotation per bar is an option if so.
