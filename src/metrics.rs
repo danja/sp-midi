@@ -22,7 +22,8 @@ pub struct Metrics {
     pub notes: usize,
     /// Notes per 4/4 bar, over the span from each stream's first to last bar.
     pub notes_per_bar: f64,
-    /// Share of onsets on the 16th-note grid.
+    /// Share of onsets on a 16th-note grid, at each stream's best phase (a
+    /// track that starts a few ticks late is still on its own grid).
     pub grid16_share: f64,
     /// Notes per distinct onset (1.0 = never two notes at once).
     pub polyphony: f64,
@@ -53,8 +54,12 @@ pub fn compute(streams: &[Vec<Note>]) -> Metrics {
 
         let mut contents: Vec<HashSet<(u32, u8)>> = vec![HashSet::new(); span];
         let mut distinct = HashSet::new();
+        let mut phases = [0usize; SIXTEENTH as usize];
         for note in notes {
-            on_grid += usize::from(note.onset % SIXTEENTH == 0);
+            phases[(note.onset % SIXTEENTH) as usize] += 1;
+        }
+        on_grid += phases.iter().max().copied().unwrap_or(0);
+        for note in notes {
             distinct.insert(note.onset);
             *pitches.entry(note.pitch).or_default() += 1;
             let bar = (note.onset / BAR_TICKS - first_bar) as usize;
@@ -179,6 +184,12 @@ mod tests {
         assert!((m.polyphony - 2.0).abs() < 1e-9);
         assert!((m.repeat_1 - 1.0).abs() < 1e-9);
         assert_eq!(m.top_pitches.len(), 2);
+    }
+
+    #[test]
+    fn grid_share_ignores_a_constant_offset() {
+        let notes: Vec<Note> = (0..16).map(|i| hit(8 + i * SIXTEENTH, 42)).collect();
+        assert!((compute(&[notes]).grid16_share - 1.0).abs() < 1e-9);
     }
 
     #[test]
