@@ -31,7 +31,7 @@ stat() { # json field
   python3 -c "import json,sys; print(json.load(sys.stdin)[\"$1\"])"
 }
 
-printf '%-28s %8s %8s %9s | %9s %5s %5s %5s\n' run loss/tok tok/note loss/note notes/bar poly rep1 rep4
+printf '%-28s %8s %8s %9s | %9s %5s %5s %5s %5s\n' run loss/tok tok/note loss/note notes/abar empty poly rep1 rep4
 for pair in "$@"; do
   val="${pair%%,*}"
   checkpoint="${pair#*,}"
@@ -56,7 +56,8 @@ import json, sys
 name, loss, tokens, notes, path = sys.argv[1], float(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 m = json.load(open(path))
 print(f"{name[-28:]:28} {loss:8.4f} {tokens / notes:8.2f} {loss * tokens / notes:9.3f} | "
-      f"{m['notes_per_bar']:9.1f} {m['polyphony']:5.2f} {m['repeat_1']:5.2f} {m['repeat_4']:5.2f}")
+      f"{m['notes_per_active_bar']:9.1f} {m['empty_bar_share']:5.2f} {m['polyphony']:5.2f} "
+      f"{m['repeat_1']:5.2f} {m['repeat_4']:5.2f}")
 PY
 done
 

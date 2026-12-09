@@ -145,13 +145,20 @@ suit periodic data. The candle core makes each a contained change in
     arXiv:1809.04281) on relative attention for repetition and timing grids,
     and recent work on musically informed positional encodings for symbolic
     music (F-StrIPE, arXiv:2502.10491; Télécom Paris thesis 2026).
-- [ ] **Activation swap**, MLP only, all else fixed:
+- [x] **Snake** (`--activation snake`): worse by 0.05 loss on the Lakh sample,
+      no repetition gain. See `docs/model-core.md`.
+- [x] **Phase features** (`--phase`, a simpler first step towards musical-time
+      RoPE): -0.009 loss (within seed noise), slightly denser bars, no
+      repetition gain. They exposed a rest-loop grammar gap, now fixed.
+- [ ] **Activation swap**, MLP only, all else fixed (remaining variants):
   1. GELU (baseline)
-  2. Snake with a per-channel learnable `a` (BigVGAN-style), initialised
-     at 1.0
+  2. ~~Snake with a per-channel learnable `a`~~ (done, see above)
   3. A FAN-style MLP: a quarter of the hidden units are cos/sin, the rest
      GELU
   4. FANformer-style attention projections, if 3 helps
+- [ ] Re-test phase features and Snake on full Lakh with a bigger model:
+      at this data size the model's uncertainty, not periodic bias, limits
+      density and repetition.
 - [ ] **Musical-time RoPE**: rotate by the decoded tick (the codec's stream
       decoder already tracks it) instead of the token index, with some
       frequencies fixed at the beat and bar periods. A hit four beats back
@@ -218,3 +225,7 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-09 (evening): context runs. 128 = 64 within noise, 256 unstable at
   batch 2. Event grammar now restricts `<BOS>`/`<EOS>` to stream boundaries.
   Phase 2b (periodic activations, musical-time RoPE) added to the plan.
+- 2026-12-09 (night): Snake and phase features tested; neither is a clear
+  win at this scale. The event grammar now requires consecutive rests to
+  shrink, which fixed one-bar-rest loops. Robust metrics: density per active
+  bar and empty-bar share.

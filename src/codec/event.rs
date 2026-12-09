@@ -5,7 +5,10 @@
 use super::{Codec, CodecSpec, Grammar, MusicEvent, StreamDecoder, Vocab};
 use crate::midi::Note;
 use crate::runtime::{token_allowed, StreamingDecoder};
-use crate::tokens::{encode_stream_with, vocabulary, NoteLengths, EOS_ID, TICKS_PER_QUARTER};
+use crate::tokens::{
+    encode_stream_with, vocabulary, NoteLengths, DURATION_ID_END, DURATION_ID_START,
+    DURATION_TICKS, EOS_ID, REST_ID, TICKS_PER_QUARTER,
+};
 
 pub struct EventCodec {
     drum_lengths: bool,
@@ -56,28 +59,60 @@ impl Codec for EventCodec {
     }
 
     fn grammar(&self) -> Box<dyn Grammar> {
-        Box::new(EventGrammar { last: EOS_ID })
+        Box::new(EventGrammar::new())
     }
 
     fn stream_decoder(&self) -> Box<dyn StreamDecoder> {
         Box::new(EventStreamDecoder {
-            grammar: EventGrammar { last: EOS_ID },
+            grammar: EventGrammar::new(),
             inner: StreamingDecoder::new(),
         })
     }
 }
 
 /// The v3 grammar only needs the previous token.
+/// The v3 grammar ([`token_allowed`]) plus one rule that needs more than the
+/// previous token: consecutive rests get strictly shorter. The encoder writes
+/// a silence as the largest buckets first (see `push_exact_rest`), so `R D16
+/// R D16` never occurs in data, and the largest bucket only repeats for gaps
+/// over 8192 ticks. Without this, models with phase features looped on
+/// one-bar rests, which leave every phase input unchanged.
 struct EventGrammar {
     last: usize,
+    /// Bucket of the rest just completed, while rests are being chained.
+    previous_rest: Option<usize>,
+}
+
+impl EventGrammar {
+    fn new() -> Self {
+        Self {
+            last: EOS_ID,
+            previous_rest: None,
+        }
+    }
 }
 
 impl Grammar for EventGrammar {
     fn allowed(&self, token: usize) -> bool {
-        token_allowed(self.last, token)
+        if !token_allowed(self.last, token) {
+            return false;
+        }
+        match (self.last == REST_ID, self.previous_rest) {
+            (true, Some(previous)) => {
+                let bucket = token - DURATION_ID_START;
+                let largest = DURATION_TICKS.len() - 1;
+                bucket < previous || (bucket == largest && previous == largest)
+            }
+            _ => true,
+        }
     }
 
     fn push(&mut self, token: usize) {
+        if self.last == REST_ID && token >= DURATION_ID_START && token < DURATION_ID_END {
+            self.previous_rest = Some(token - DURATION_ID_START);
+        } else if token != REST_ID {
+            self.previous_rest = None;
+        }
         self.last = token;
     }
 }
@@ -123,5 +158,48 @@ mod tests {
         assert_eq!(codec.render(&tokens), legacy);
         codec.validate(&tokens).expect("valid");
         assert_eq!(codec.decode(&tokens), decode_stream(&legacy).unwrap());
+    }
+
+    #[test]
+    fn consecutive_rests_must_shrink() {
+        let codec = EventCodec::new(false);
+        let id = |s: &str| codec.vocab().id(s).unwrap();
+        let mut grammar = codec.grammar();
+        for token in [id("<BOS>"), id("R"), id("D16")] {
+            assert!(grammar.allowed(token));
+            grammar.push(token);
+        }
+        grammar.push(id("R"));
+        assert!(!grammar.allowed(id("D16")), "no repeated one-bar rests");
+        assert!(!grammar.allowed(id("D17")));
+        assert!(grammar.allowed(id("D15")));
+        grammar.push(id("D10"));
+        // A note resets the chain.
+        for token in [id("N36"), id("V5"), id("D8"), id("R")] {
+            grammar.push(token);
+        }
+        assert!(grammar.allowed(id("D16")));
+        // The largest bucket may repeat for very long gaps.
+        for token in [id("D25"), id("R")] {
+            grammar.push(token);
+        }
+        assert!(grammar.allowed(id("D25")));
+
+        // Encoded long silences obey the rule.
+        let notes = [
+            Note {
+                onset: 0,
+                pitch: 36,
+                duration: 24,
+                velocity: 96,
+            },
+            Note {
+                onset: 24 + 20_000 + 777,
+                pitch: 36,
+                duration: 24,
+                velocity: 96,
+            },
+        ];
+        codec.validate(&codec.encode(&notes)).expect("valid");
     }
 }

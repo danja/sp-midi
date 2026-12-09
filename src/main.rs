@@ -124,6 +124,10 @@ enum Command {
         /// Feed-forward activation (snake needs --core candle).
         #[arg(long, value_enum, default_value_t = Activation::Gelu)]
         activation: Activation,
+        /// Add sin/cos features of song time at beat and bar periods to each
+        /// token (needs --core candle).
+        #[arg(long)]
+        phase: bool,
         #[arg(long, default_value = "data/dev/tokens")]
         tokens_dir: PathBuf,
         #[arg(long, default_value = "data/dev/model.bin")]
@@ -321,6 +325,7 @@ fn main() -> Result<()> {
         Command::Train {
             core,
             activation,
+            phase,
             tokens_dir,
             checkpoint,
             steps,
@@ -359,6 +364,7 @@ fn main() -> Result<()> {
                 seed,
                 core,
                 activation,
+                phase_features: phase,
                 ..config
             };
             let schedule = LrSchedule {
@@ -414,6 +420,8 @@ fn main() -> Result<()> {
                 println!("streams        {}", metrics.streams);
                 println!("notes          {}", metrics.notes);
                 println!("notes/bar      {:.2}", metrics.notes_per_bar);
+                println!("notes/act. bar {:.2}", metrics.notes_per_active_bar);
+                println!("empty bars     {:.3}", metrics.empty_bar_share);
                 println!("on 16th grid   {:.3}", metrics.grid16_share);
                 println!("polyphony      {:.2}", metrics.polyphony);
                 println!("repeat lag 1   {:.3}", metrics.repeat_1);

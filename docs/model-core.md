@@ -110,3 +110,46 @@ Sampled at penalty 1.0 and temperature 0.8; 8 samples × 896 tokens each.
   `<BOS>` only after `<EOS>`, `<EOS>` never straight after `<BOS>`. The plugin
   uses the same grammar. Not yet done: the
 plugin still embeds femtoGPT, and dropout is ignored (it's 0 in all runs).
+
+## Periodic inductive bias (Lakh sample, event format, candle, 10000 steps)
+
+Two additions, each tested at the 64-token context, batch 8:
+
+- `--activation snake`: Snake, `x + sin²(a·x)/a`, in the MLP, with a
+  learnable per-channel `a`.
+- `--phase`: sin/cos of song time at periods of a 16th, 8th, beat, half bar,
+  bar, 2 and 4 bars, projected and added to each token's embedding. Song time
+  comes from the codec's stream decoder; streaming tracks it incrementally.
+
+Two seeds each (one for phase+Snake). Sampled at penalty 1.0, temperature
+0.8; 16 samples × 896 tokens. `notes/abar` is notes per bar that has any
+notes.
+
+| variant | held-out loss/token (per seed) | mean | notes/abar | empty bars | polyphony | repeat lag 1 / 4 |
+|---|---|---|---|---|---|---|
+| GELU | 1.281, 1.299 | 1.290 | 9.0, 5.7 | 0.10, 0.06 | 1.24 | 0.61 / 0.53 |
+| Snake | 1.335, 1.341 | 1.338 | 6.6, 11.8 | 0.08 | 1.19 | 0.62 / 0.59 |
+| GELU + phase | 1.268, 1.295 | **1.281** | 10.6, 10.1 | 0.01, 0.29 | 1.35 | 0.60 / 0.55 |
+| Snake + phase | 1.310 | 1.310 | 11.6 | 0.10 | 1.26 | 0.59 / 0.53 |
+| data | | | 18.8 | 0.11 | 1.96 | 0.68 / 0.70 |
+
+- **Snake alone hurts** (+0.05 loss, more than twice the seed spread). Its
+  periodicity acts on feature values, not on time, and the event format gives
+  the MLP no periodic input.
+- **Phase features help a little at most**: -0.009 loss (within seed noise),
+  slightly denser bars. They also cut Snake's deficit in half, consistent with
+  Snake needing a periodic input, but phase+Snake still trails plain GELU.
+- **Neither clearly improves repetition.** All variants sit around 0.6 / 0.55
+  against 0.68 / 0.70 in the data.
+- **Grammar fix found on the way:** phase models looped on one-bar rests
+  (`R D16 R D16 ...`), which leave every phase feature unchanged. The encoder
+  never writes such chains (silences are largest bucket first; 4360 rest pairs
+  in the data, no exceptions), so the event grammar now requires consecutive
+  rests to shrink. Empty bars dropped from 72-88% to 1-29% for phase models;
+  for all models they now sit near the data's 11%.
+- **Generated bars are still about half the data's density** (5.7-11.8 against
+  18.8 notes per active bar) with few simultaneous hits. Loosening the sampler
+  (top-k/top-p off, temperature 1.0) raises density to 13 and polyphony to
+  1.53, but repetition collapses (lag 1: 0.66 → 0.08). The model itself is
+  uncertain: about 200k parameters after roughly one pass over 4.4M tokens.
+  More data and training (full Lakh) and a larger model are the likely fix.

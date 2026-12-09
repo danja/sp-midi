@@ -22,6 +22,10 @@ pub struct Metrics {
     pub notes: usize,
     /// Notes per 4/4 bar, over the span from each stream's first to last bar.
     pub notes_per_bar: f64,
+    /// Notes per bar that has any notes: density without the silences.
+    pub notes_per_active_bar: f64,
+    /// Share of bars in the spans with no notes (long rests, breaks).
+    pub empty_bar_share: f64,
     /// Share of onsets on a 16th-note grid, at each stream's best phase (a
     /// track that starts a few ticks late is still on its own grid).
     pub grid16_share: f64,
@@ -42,6 +46,7 @@ pub fn compute(streams: &[Vec<Note>]) -> Metrics {
         ..Metrics::default()
     };
     let (mut bars, mut on_grid, mut onsets) = (0usize, 0usize, 0usize);
+    let mut active_bars = 0usize;
     let (mut sim1, mut n1, mut sim4, mut n4) = (0.0, 0usize, 0.0, 0usize);
     let mut pitches: BTreeMap<u8, usize> = BTreeMap::new();
 
@@ -66,6 +71,7 @@ pub fn compute(streams: &[Vec<Note>]) -> Metrics {
             contents[bar].insert((note.onset % BAR_TICKS, note.pitch));
         }
         onsets += distinct.len();
+        active_bars += contents.iter().filter(|bar| !bar.is_empty()).count();
 
         for (index, bar) in contents.iter().enumerate() {
             if bar.is_empty() {
@@ -86,6 +92,8 @@ pub fn compute(streams: &[Vec<Note>]) -> Metrics {
 
     let ratio = |a: f64, b: usize| if b == 0 { 0.0 } else { a / b as f64 };
     metrics.notes_per_bar = ratio(metrics.notes as f64, bars);
+    metrics.notes_per_active_bar = ratio(metrics.notes as f64, active_bars);
+    metrics.empty_bar_share = ratio((bars - active_bars) as f64, bars);
     metrics.grid16_share = ratio(on_grid as f64, metrics.notes);
     metrics.polyphony = ratio(metrics.notes as f64, onsets);
     metrics.repeat_1 = ratio(sim1, n1);
@@ -180,10 +188,29 @@ mod tests {
         let m = compute(&[notes]);
         assert_eq!(m.notes, 32);
         assert!((m.notes_per_bar - 8.0).abs() < 1e-9);
+        assert!((m.notes_per_active_bar - 8.0).abs() < 1e-9);
+        assert_eq!(m.empty_bar_share, 0.0);
         assert!((m.grid16_share - 1.0).abs() < 1e-9);
         assert!((m.polyphony - 2.0).abs() < 1e-9);
         assert!((m.repeat_1 - 1.0).abs() < 1e-9);
         assert_eq!(m.top_pitches.len(), 2);
+    }
+
+    #[test]
+    fn silences_lower_density_but_not_active_density() {
+        // Two full bars with three empty bars between them.
+        let notes: Vec<Note> = (0..4)
+            .flat_map(|beat| {
+                [
+                    hit(beat * TICKS_PER_QUARTER, 36),
+                    hit(4 * BAR_TICKS + beat * TICKS_PER_QUARTER, 36),
+                ]
+            })
+            .collect();
+        let m = compute(&[notes]);
+        assert!((m.notes_per_bar - 8.0 / 5.0).abs() < 1e-9);
+        assert!((m.notes_per_active_bar - 4.0).abs() < 1e-9);
+        assert!((m.empty_bar_share - 0.6).abs() < 1e-9);
     }
 
     #[test]
