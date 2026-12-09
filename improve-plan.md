@@ -70,11 +70,13 @@ reached through small, separately testable modules rather than one rewrite.
       but event was 12% better at 2000 steps and generated more repetitive
       grooves. Event stays the default.
 - [ ] The same comparison on LMD drums (commands.md step 8).
-- [ ] Beat tracking: beat/sub models still skip beats at 2000 steps, so
-      longer training alone doesn't fix it. Next to try: a `dense_beats`
-      option that writes `B` at every beat, even empty ones, so the current
-      beat is always the most recent `B`. Then a bar-position embedding in the
-      new core (Phase 2) instead of tokens.
+- [x] Beat tracking: beat/sub models still skip beats at 2000 steps. Fixed
+      with `beat_sub_dense` (now the default): `B` at every beat, consecutive,
+      bars close after the last beat. Generated notes per bar went from 10.6 to
+      17.8 (data 20.7) and polyphony matches the data. Event still has lower
+      loss per note (2.18 vs 2.42), so the LMD comparison decides.
+- [ ] Bar-position embedding in the new core (Phase 2), as an alternative to
+      position tokens.
 - [ ] Plugin: codec-generic generator; bar position synced to host transport.
 
 ## Phase 2: new model core (`src/nn/`)
@@ -140,3 +142,6 @@ candle and write a small inference-only forward pass with a KV cache by hand.
   `CODEC=metric` in `prepare-drums.sh`, `scripts/compare-codecs.sh`.
   Synthetic comparison in `docs/codecs.md`: metric beat/sub leads early,
   event leads at 2000 steps.
+- 2026-12-09 (later): dense beats for the metric codec. Fixes beat skipping in
+  generation; event still has the lower loss per note. Phase 2 groundwork
+  started.

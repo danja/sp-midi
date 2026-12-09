@@ -46,10 +46,14 @@ next one. Time advances by durations. See `tokenizer.md`. With
 
 - `Bar` starts a bar (fixed `beats_per_bar` quarters; extraction skips files
   whose time signatures differ and counts them in `files_wrong_meter`).
-- Position style `beat_sub` (default): `B{beat}` when the beat changes, then
-  `S{slot}` within the beat on a grid of `positions_per_quarter` (default 12:
-  16ths, 16th triplets, 8th triplets). Style `flat` uses one `P{k}` per slot
-  in the bar instead.
+- Position styles (`extract --positions`):
+  - `beat-sub-dense` (default): `B{beat}` for every beat, even empty ones,
+    then `S{slot}` within the beat on a grid of `positions_per_quarter`
+    (default 12: 16ths, 16th triplets, 8th triplets). Beats must be
+    consecutive and a bar closes only after its last beat, so beats can't be
+    skipped.
+  - `beat-sub`: `B{beat}` only when a beat has notes.
+  - `flat`: one `P{k}` per slot in the bar.
 - Notes at a slot are `N V [D]`, with pitch indices strictly ascending, so
   simultaneous hits are explicit and duplicates are impossible.
 - Drums (`--channels drums --codec metric`): GM kit reduced to 9 classes
@@ -72,6 +76,7 @@ number, because the formats use different numbers of tokens per note.
 | metric, beat/sub | 600 | 1.22 | 2.88 | 3.52 | 8.9 | 1.66 | 0.24 |
 | event (drum lengths) | 2000 | 0.64 | 3.38 | **2.16** | **12.8** | 1.60 | **0.53** |
 | metric, beat/sub | 2000 | 0.86 | 2.88 | 2.46 | 10.6 | 1.69 | 0.33 |
+| metric, beat/sub **dense** | 2000 | 0.84 | 2.88 | 2.42 | **17.8** | **1.57** | 0.49 |
 | data | | | | | 20.7 | 1.59 | 0.92 |
 
 - **Beat/sub learns faster early but loses by 2000 steps.** At 600 steps it
@@ -82,6 +87,11 @@ number, because the formats use different numbers of tokens per note.
 - Beat/sub models keep skipping beats (`B0 ... B2`) even at 2000 steps. Beat
   tokens are written only when a beat has notes, so the model has to work out
   which beat it is in from the last `B` token, possibly many tokens back.
+- **Dense beats fix the skipping.** Every synthetic beat has notes, so dense
+  and sparse beats give identical tokens and the same trained model; the dense
+  row is the beat/sub weights sampled under the dense grammar. Notes per bar
+  go from 10.6 to 17.8 (event 12.8, data 20.7), polyphony matches the data,
+  and repetition is level with event. Event still predicts better per note.
 - These are synthetic grooves: four patterns, very regular. LMD drums are more
   varied and may favour either format differently; the LMD comparison is
   still to run.

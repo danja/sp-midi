@@ -56,7 +56,7 @@ pub struct MetricSpec {
     pub positions: PositionStyle,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum PositionStyle {
     /// One `P{k}` token per grid slot in the bar.
@@ -64,6 +64,16 @@ pub enum PositionStyle {
     Flat,
     /// `B{beat}` when the beat changes, then `S{slot in beat}`.
     BeatSub,
+    /// Like `BeatSub`, but every beat gets its `B` token, even when empty, and
+    /// a bar only closes after its last beat. The current beat is then always
+    /// the most recent `B`, and beats can't be skipped.
+    BeatSubDense,
+}
+
+impl PositionStyle {
+    fn has_beats(self) -> bool {
+        !matches!(self, Self::Flat)
+    }
 }
 
 impl MetricSpec {
@@ -105,7 +115,7 @@ impl MetricSpec {
     fn locate(&self, tick_in_bar: u32) -> (usize, usize) {
         match self.positions {
             PositionStyle::Flat => (0, (tick_in_bar / self.grid_ticks()) as usize),
-            PositionStyle::BeatSub => (
+            PositionStyle::BeatSub | PositionStyle::BeatSubDense => (
                 (tick_in_bar / TICKS_PER_QUARTER) as usize,
                 ((tick_in_bar % TICKS_PER_QUARTER) / self.grid_ticks()) as usize,
             ),
@@ -117,7 +127,9 @@ impl MetricSpec {
         let slot_ticks = slot as u64 * u64::from(self.grid_ticks());
         match self.positions {
             PositionStyle::Flat => slot_ticks,
-            PositionStyle::BeatSub => beat as u64 * u64::from(TICKS_PER_QUARTER) + slot_ticks,
+            PositionStyle::BeatSub | PositionStyle::BeatSubDense => {
+                beat as u64 * u64::from(TICKS_PER_QUARTER) + slot_ticks
+            }
         }
     }
 }
@@ -160,7 +172,7 @@ impl MetricCodec {
                     builder.section((0..spec.positions_per_bar()).map(|k| format!("P{k}")));
                 (at..at, positions)
             }
-            PositionStyle::BeatSub => (
+            PositionStyle::BeatSub | PositionStyle::BeatSubDense => (
                 builder.section((0..spec.beats_per_bar).map(|j| format!("B{j}"))),
                 builder.section((0..spec.positions_per_quarter).map(|k| format!("S{k}"))),
             ),
@@ -220,13 +232,25 @@ impl Codec for MetricCodec {
         let mut tokens = vec![BOS_ID];
         // Start at the first bar with content rather than silent bars.
         let first_bar = events.first().map_or(0, |event| event.0 / bar_ticks);
-        let beat_tokens = !self.layout.beats.is_empty();
+        let beat_tokens = self.spec.positions.has_beats();
+        let dense = self.spec.positions == PositionStyle::BeatSubDense;
+        let last_beat = self.spec.beats_per_bar as usize - 1;
+        let beats = self.layout.beats.clone();
+        // Dense: write the beats from after `from` up to `to` inclusive.
+        let walk_beats = |tokens: &mut Vec<usize>, from: Option<usize>, to: usize| {
+            for j in from.map_or(0, |b| b + 1)..=to {
+                tokens.push(beats.start + j);
+            }
+        };
         let mut bar: Option<u32> = None;
         let mut beat: Option<usize> = None;
         let mut slot: Option<usize> = None;
         for (onset, index, velocity, duration) in events {
             let event_bar = onset / bar_ticks - first_bar;
             while bar.is_none_or(|current| current < event_bar) {
+                if dense && bar.is_some() {
+                    walk_beats(&mut tokens, beat, last_beat);
+                }
                 tokens.push(self.layout.bar);
                 bar = Some(bar.map_or(0, |current| current + 1));
                 beat = None;
@@ -234,7 +258,11 @@ impl Codec for MetricCodec {
             }
             let (event_beat, event_slot) = self.spec.locate(onset % bar_ticks);
             if beat_tokens && beat != Some(event_beat) {
-                tokens.push(self.layout.beats.start + event_beat);
+                if dense {
+                    walk_beats(&mut tokens, beat, event_beat);
+                } else {
+                    tokens.push(self.layout.beats.start + event_beat);
+                }
                 beat = Some(event_beat);
                 slot = None;
             }
@@ -248,17 +276,20 @@ impl Codec for MetricCodec {
                 tokens.push(self.layout.durations.start + duration);
             }
         }
+        if dense && bar.is_some() {
+            walk_beats(&mut tokens, beat, last_beat);
+        }
         tokens.push(EOS_ID);
         tokens
     }
 
     fn grammar(&self) -> Box<dyn Grammar> {
-        Box::new(MetricGrammar::new(self.layout.clone(), self.spec.durations))
+        Box::new(MetricGrammar::new(self.layout.clone(), &self.spec))
     }
 
     fn stream_decoder(&self) -> Box<dyn StreamDecoder> {
         Box::new(MetricStreamDecoder {
-            grammar: MetricGrammar::new(self.layout.clone(), self.spec.durations),
+            grammar: MetricGrammar::new(self.layout.clone(), &self.spec),
             spec: self.spec.clone(),
             bar: None,
             pending: None,
@@ -299,15 +330,36 @@ enum State {
 struct MetricGrammar {
     layout: Layout,
     durations: bool,
+    /// Every beat is written; see [`PositionStyle::BeatSubDense`].
+    dense: bool,
     state: State,
 }
 
 impl MetricGrammar {
-    fn new(layout: Layout, durations: bool) -> Self {
+    fn new(layout: Layout, spec: &MetricSpec) -> Self {
         Self {
             layout,
-            durations,
+            durations: spec.durations,
+            dense: spec.positions == PositionStyle::BeatSubDense,
             state: State::Outside,
+        }
+    }
+
+    fn last_beat(&self) -> usize {
+        self.layout.beats.len().saturating_sub(1)
+    }
+
+    /// Dense bars may only close (or end) after their last beat.
+    fn may_close(&self, beat: Option<usize>) -> bool {
+        !self.dense || beat == Some(self.last_beat())
+    }
+
+    /// Which beat token may come next, if `beat` is the current one.
+    fn beat_allowed(&self, beat: Option<usize>, j: usize) -> bool {
+        if self.dense {
+            j == beat.map_or(0, |b| b + 1)
+        } else {
+            beat.is_none_or(|last| j > last)
         }
     }
 
@@ -341,11 +393,10 @@ impl Grammar for MetricGrammar {
             State::Start => token == layout.bar || token == EOS_ID,
             State::Open { beat, slot, pitch } => {
                 if token == layout.bar || token == EOS_ID {
-                    return true;
+                    return self.may_close(beat);
                 }
                 if layout.beats.contains(&token) {
-                    let j = token - layout.beats.start;
-                    return beat.is_none_or(|last| j > last);
+                    return self.beat_allowed(beat, token - layout.beats.start);
                 }
                 if layout.positions.contains(&token) {
                     let k = token - layout.positions.start;
@@ -358,7 +409,17 @@ impl Grammar for MetricGrammar {
                 }
                 false
             }
-            State::AtBeat { .. } => layout.positions.contains(&token),
+            // A dense beat may be empty: the next beat (or the bar end) may
+            // follow straight away.
+            State::AtBeat { beat } => {
+                layout.positions.contains(&token)
+                    || (self.dense
+                        && (if layout.beats.contains(&token) {
+                            self.beat_allowed(Some(beat), token - layout.beats.start)
+                        } else {
+                            (token == layout.bar || token == EOS_ID) && self.may_close(Some(beat))
+                        }))
+            }
             State::AtSlot { .. } => layout.notes.contains(&token),
             State::AfterNote { .. } => layout.velocities.contains(&token),
             State::AfterVelocity { .. } => self.durations && layout.durations.contains(&token),
@@ -718,5 +779,65 @@ mod tests {
             waltz.render(&tokens),
             "<BOS> Bar B0 S0 Kick V6 Bar B0 S0 Kick V6 <EOS>"
         );
+    }
+
+    fn dense_drums() -> MetricCodec {
+        MetricCodec::new(MetricSpec {
+            positions: PositionStyle::BeatSubDense,
+            ..MetricSpec::drums()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn dense_writes_every_beat_and_completes_bars() {
+        let codec = dense_drums();
+        let tokens = codec.encode(&groove());
+        assert_eq!(
+            codec.render(&tokens),
+            "<BOS> Bar B0 S0 Kick V7 HatClosed V3 S6 HatClosed V3 B1 S0 Snare V7 HatClosed V3 B2 B3 \
+             Bar B0 S0 Kick V7 B1 B2 B3 <EOS>"
+        );
+        codec.validate(&tokens).expect("valid");
+        assert_eq!(onsets(&codec, &tokens), GROOVE_ONSETS);
+
+        // An empty bar in the middle is written in full.
+        let gap = codec.encode(&[hit(0, 36, 100), hit(2 * 384 + 96, 38, 100)]);
+        assert_eq!(
+            codec.render(&gap),
+            "<BOS> Bar B0 S0 Kick V6 B1 B2 B3 Bar B0 B1 B2 B3 Bar B0 B1 S0 Snare V6 B2 B3 <EOS>"
+        );
+        codec.validate(&gap).expect("valid");
+    }
+
+    #[test]
+    fn dense_grammar_forbids_skipping_beats() {
+        let codec = dense_drums();
+        let id = |s: &str| codec.vocab().id(s).unwrap();
+        let mut grammar = codec.grammar();
+        for token in [BOS_ID, id("Bar")] {
+            grammar.push(token);
+        }
+        assert!(grammar.allowed(id("B0")));
+        assert!(!grammar.allowed(id("B1")), "bars start at beat 0");
+        assert!(!grammar.allowed(id("Bar")), "no empty bar without beats");
+        assert!(!grammar.allowed(EOS_ID));
+        for token in [id("B0"), id("S0"), id("Kick"), id("V5")] {
+            assert!(grammar.allowed(token));
+            grammar.push(token);
+        }
+        assert!(grammar.allowed(id("B1")));
+        assert!(!grammar.allowed(id("B2")), "no skipping");
+        assert!(!grammar.allowed(id("Bar")), "bar not complete");
+        grammar.push(id("B1"));
+        assert!(grammar.allowed(id("B2")), "empty beat");
+        assert!(grammar.allowed(id("S3")));
+        assert!(!grammar.allowed(id("Bar")));
+        grammar.push(id("B2"));
+        grammar.push(id("B3"));
+        assert!(grammar.allowed(id("Bar")));
+        assert!(grammar.allowed(EOS_ID));
+        assert!(grammar.allowed(id("S0")));
+        assert!(!grammar.allowed(id("B0")), "beats don't wrap without a bar");
     }
 }

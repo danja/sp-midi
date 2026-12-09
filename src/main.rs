@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use sp_midi::codec::{CodecSpec, MetricSpec};
+use sp_midi::codec::{CodecSpec, MetricSpec, PositionStyle};
 use sp_midi::extract::{extract_manifest_with, validate_streams, ExtractOptions};
 use sp_midi::generate::{generate, GenerateOptions};
 use sp_midi::manifest::{
@@ -64,6 +64,10 @@ enum Command {
         /// Metric codec grid resolution (must divide 96).
         #[arg(long, default_value_t = 12)]
         positions_per_quarter: u32,
+        /// Metric codec position tokens: one per slot in the bar (flat), beat
+        /// + slot when the beat changes (beat-sub), or every beat (beat-sub-dense).
+        #[arg(long, value_enum, default_value_t = PositionStyle::BeatSubDense)]
+        positions: PositionStyle,
     },
     /// Musical metrics (density, grid share, polyphony, bar repetition) for
     /// token files or directories, e.g. training data vs generated samples.
@@ -227,6 +231,7 @@ fn main() -> Result<()> {
             min_notes,
             codec,
             positions_per_quarter,
+            positions,
         } => {
             let drums = channels == ChannelFilter::Drums;
             let codec = match codec {
@@ -240,6 +245,7 @@ fn main() -> Result<()> {
                         MetricSpec::melodic()
                     };
                     spec.positions_per_quarter = positions_per_quarter;
+                    spec.positions = positions;
                     CodecSpec::Metric(spec)
                 }
             };

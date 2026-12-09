@@ -15,7 +15,7 @@ mod pitch_map;
 mod vocab;
 
 pub use event::EventCodec;
-pub use metric::{MetricCodec, MetricSpec};
+pub use metric::{MetricCodec, MetricSpec, PositionStyle};
 pub use pitch_map::PitchMap;
 pub use vocab::Vocab;
 
