@@ -1,172 +1,110 @@
-# Commands: drum model run
+# What to run now
 
-Run from the repo root on branch `drums-vocab-v3`. Each block can be pasted
-as-is. Most of these take minutes to hours; the times are rough CPU figures.
+Run from the repo root on branch `drums-vocab-v3`; each block pastes as-is.
+Step times are from the 2-core cloud session; your PC is probably faster.
+Background for every step is in `improve-plan.md` and `docs/`.
 
-## 0. Get the branch
+## 1. Update and build (~5 min first time)
 
 ```sh
-git fetch origin && git checkout drums-vocab-v3 && git pull
+git checkout drums-vocab-v3 && git pull
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo test --release
+cargo build --release --features candle    # the new model core
 ```
 
-## 1. Download and check LMD-full (1.77 GB)
+## 2. Build the plugin and try it in Reaper
+
+The plugin hasn't been compiled since the infill, grammar and asset changes
+(the cloud session has no nice-plug).
+
+```sh
+INSTALL=1 scripts/build-plugin.sh
+```
+
+In Reaper, check:
+
+- it loads and plays (it still uses its embedded femtoGPT model);
+- **Density** on a melodic voice: fills should stay in the line's key and on
+  the grid, with no upward drift;
+- **Output Channel 10** with Density up: soft ghost hits on the hats/snare,
+  never extra kicks.
+
+If the build fails, paste the first error.
+
+## 3. Prepare drum tokens from 20k Lakh files (~20 min)
+
+The 405-file sample made the bigger model overfit; this is ~50× more data.
+Skip the download if `data/lmd_full` already exists.
 
 ```sh
 mkdir -p data
 curl -L -o data/lmd_full.tar.gz http://hog.ee.columbia.edu/craffel/lmd/lmd_full.tar.gz
 echo "6fcfe2ac49ca08f3f214cec86ab138d4fc4dabcd7f27f491a838dae6db45a12b  data/lmd_full.tar.gz" | sha256sum -c -
-tar -xzf data/lmd_full.tar.gz -C data      # creates data/lmd_full/0..f/*.mid
-ls data/lmd_full | head                    # expect 0 1 2 ... f
+tar -xzf data/lmd_full.tar.gz -C data
 ```
 
-If the URL has moved, the download link is on
-https://colinraffel.com/projects/lmd/#get.
-
-## 2. Build the plugin (not compiled in the cloud session)
-
 ```sh
-scripts/build-plugin.sh
+DATA_DIR=data/drums20k COUNT=20000 bash scripts/prepare-drums.sh
+cat data/drums20k/summary.json
 ```
 
-Needs `~/github/nice-plug`. A failure here is worth reporting back.
+## 4. Train two candle models (small ~30 min, big ~1.5 h)
 
-## 3. Prepare drum tokens
-
-Start with 10k files (a few minutes):
+Same data and schedule; only the size differs. The question is whether more
+data lets the bigger model win instead of overfitting.
 
 ```sh
-COUNT=10000 bash scripts/prepare-drums.sh
-cat data/drums/summary.json
+D=data/drums20k
+target/release/sp-midi train --core candle \
+  --tokens-dir $D/train-tokens --checkpoint $D/small/model.safetensors \
+  --steps 30000 --batch-size 8 --warmup 300 --decay 30000 --checkpoint-every 2000 \
+  2>&1 | tee $D/small.log
+
+target/release/sp-midi train --core candle --embedding 128 --layers 6 --heads 8 \
+  --tokens-dir $D/train-tokens --checkpoint $D/big/model.safetensors \
+  --steps 30000 --batch-size 8 --warmup 300 --decay 30000 --checkpoint-every 2000 \
+  2>&1 | tee $D/big.log
 ```
 
-Look at `tracks_with_notes` (drum streams kept) and `tracks_too_short`. If too
-few streams survive, lower the floor:
+Interrupted? Rerun the same command; it resumes from the last checkpoint.
+
+Optional third run, the big model with phase features (add `--phase`, use
+`$D/big-phase/model.safetensors` and `$D/big-phase.log`).
+
+## 5. Compare (~5 min)
+
+Held-out loss plus musical metrics of 16 generated samples each, sampled the
+way that works best for drums:
 
 ```sh
-rm -rf data/drums/tokens data/drums/train-tokens data/drums/val-tokens
-MIN_NOTES=16 COUNT=10000 bash scripts/prepare-drums.sh
+D=data/drums20k
+SAMPLES=16 COUNT=896 TEMPERATURE=0.8 REPETITION_PENALTY=1.0 EVAL_STEPS=200 \
+bash scripts/compare-codecs.sh \
+  $D/val-tokens,$D/small/model.safetensors \
+  $D/val-tokens,$D/big/model.safetensors
 ```
 
-The whole corpus (2-3 h, reuses the inventory):
+## 6. Listen
 
 ```sh
-DATA_DIR=data/drums-full bash scripts/prepare-drums.sh
-```
-
-## 4. Quick smoke run (~2 min)
-
-```sh
-TOKENS_DIR=data/drums/train-tokens VALIDATION_DIR=data/drums/val-tokens \
-  RUNS_DIR=data/drums/runs RUN_NAME=drums-smoke STEPS=200 MIDI_CHANNEL=10 \
-  bash scripts/train-dev.sh
-```
-
-## 5. Real run (~70 min at 0.27 s/step)
-
-```sh
-TOKENS_DIR=data/drums/train-tokens VALIDATION_DIR=data/drums/val-tokens \
-  RUNS_DIR=data/drums/runs RUN_NAME=drums-15000 STEPS=15000 MIDI_CHANNEL=10 \
-  bash scripts/train-dev.sh 2>&1 | tee data/drums/drums-15000.out
-```
-
-Interrupted? Rerun the same command: training resumes from the run's last
-`model.bin` checkpoint (the config must match). Check the step numbers in
-`train.log`.
-
-Results:
-
-```sh
-cat data/drums/runs/drums-15000/loss-summary.txt
-cat data/drums/runs/drums-15000/best-checkpoint.txt
-ls data/drums/runs/drums-15000/sample-*.mid     # open in any GM player/DAW
-```
-
-## 6. More samples from the best checkpoint
-
-```sh
-for t in 0.8 0.95 1.1; do
-  target/release/sp-midi generate --checkpoint data/drums/runs/drums-15000/best.bin \
-    --count 512 --temperature $t --channel 10 \
-    --output data/drums/runs/drums-15000/extra-t$t.tok
+D=data/drums20k
+for m in small big; do
+  target/release/sp-midi generate --checkpoint $D/$m/model.safetensors \
+    --count 1500 --temperature 0.8 --repetition-penalty 1.0 --channel 10 \
+    --seed 1 --output $D/$m/listen.tok
 done
 ```
 
-## 7. Put the drum model in the plugin
+Open `data/drums20k/small/listen.mid` and `data/drums20k/big/listen.mid` in
+Reaper.
 
-The plugin reads the model shape from the `model.json` written next to the
-checkpoint, so any trained size works (bigger ones cost more CPU per voice).
+## 7. Send back
 
-```sh
-target/release/sp-midi strip-checkpoint \
-  --input data/drums/runs/drums-15000/best.bin \
-  --output plugin/sp-midi-vst3/assets/model.bin
-cargo test --release            # checks the asset matches the vocabulary
-INSTALL=1 scripts/build-plugin.sh
-```
+Paste into the chat:
 
-Set the plugin's `Output Channel` to 10. On channel 10 the Density control adds
-ghost notes on the groove's most used kit piece (see `docs/infill.md`); 0 turns
-it off.
-
-## 8. Optional: metric format (bars/beats) for comparison
-
-Same files, different token layout. Non-4/4 files are skipped; check
-`files_wrong_meter` in the summary.
-
-```sh
-git pull
-CODEC=metric COUNT=10000 bash scripts/prepare-drums.sh     # -> data/drums-metric
-cat data/drums-metric/summary.json
-TOKENS_DIR=data/drums-metric/train-tokens VALIDATION_DIR=data/drums-metric/val-tokens \
-  RUNS_DIR=data/drums-metric/runs RUN_NAME=metric-15000 STEPS=15000 MIDI_CHANNEL=10 \
-  bash scripts/train-dev.sh 2>&1 | tee data/drums-metric/metric-15000.out
-```
-
-Compare both runs (loss per note plus musical metrics of generated samples):
-
-```sh
-bash scripts/compare-codecs.sh \
-  data/drums/val-tokens,data/drums/runs/drums-15000/best.bin \
-  data/drums-metric/val-tokens,data/drums-metric/runs/metric-15000/best.bin
-```
-
-The plugin can't play metric-format models yet; use the `.mid` samples.
-
-## 9. Optional: the new candle model core
-
-First build takes a few minutes (downloads and compiles candle).
-
-```sh
-git pull
-cargo build --release --features candle
-target/release/sp-midi train --core candle \
-  --tokens-dir data/drums/train-tokens \
-  --checkpoint data/drums/candle-15000/model.safetensors \
-  --steps 15000 --batch-size 8 --warmup 100 --decay 15000 --checkpoint-every 1000 \
-  2>&1 | tee data/drums/candle-15000.out
-```
-
-Compare with the femtoGPT run (both use the event-format tokens):
-
-```sh
-bash scripts/compare-codecs.sh \
-  data/drums/val-tokens,data/drums/runs/drums-15000/best.bin \
-  data/drums/val-tokens,data/drums/candle-15000/model.safetensors
-```
-
-Render more samples (`--channel 10` for drums):
-
-```sh
-target/release/sp-midi generate --checkpoint data/drums/candle-15000/model.safetensors \
-  --count 1024 --channel 10 --repetition-penalty 1.0 --temperature 0.8 \
-  --output data/drums/candle-15000/sample.tok
-```
-
-The plugin still uses femtoGPT checkpoints.
-
-## Sharing results back
-
-Paste or attach `summary.json`, `loss-summary.txt`, the `compare-codecs.sh`
-output, and a sample `.mid` or `.tok` into the chat.
+- `summary.json` from step 3;
+- the last few `Step:` lines of `small.log` and `big.log`;
+- the table from step 5;
+- whether the plugin built and how Density sounds;
+- your impression of the two `listen.mid` files (attach them if you can).
