@@ -11,7 +11,8 @@
 #     data/drums-metric/val-tokens,data/drums-metric/runs/metric-15000/best.bin
 #
 # EVAL_STEPS (default 100), COUNT (tokens per sample, default 448), TEMPERATURE
-# (default 0.9) can be overridden.
+# (default 0.9) and REPETITION_PENALTY (default 1.08; use 1.0 for drums) can be
+# overridden.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -23,6 +24,7 @@ B=target/release/sp-midi
 EVAL_STEPS="${EVAL_STEPS:-100}"
 COUNT="${COUNT:-448}"
 TEMPERATURE="${TEMPERATURE:-0.9}"
+REPETITION_PENALTY="${REPETITION_PENALTY:-1.08}"
 
 stat() { # json field
   python3 -c "import json,sys; print(json.load(sys.stdin)[\"$1\"])"
@@ -43,6 +45,7 @@ for pair in "$@"; do
   rm -rf "$gen" && mkdir -p "$gen"
   for seed in 1 2 3 4 5 6 7 8; do
     $B generate --checkpoint "$checkpoint" --count "$COUNT" --temperature "$TEMPERATURE" \
+      --repetition-penalty "$REPETITION_PENALTY" \
       --seed "$seed" --output "$gen/s$seed.tok" > /dev/null
   done
   $B metrics "$gen" --codec "${checkpoint%.*}.json" --json > "$gen/metrics.json"

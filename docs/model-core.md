@@ -84,5 +84,29 @@ tokens and 0.48M validation tokens; the same shape and schedule as above.
 - Generated bars are still sparser and less polyphonic than the data. A
   64-token context holds about one bar of Lakh drums (3.6 tokens per note,
   ~17 notes per bar), so the model can barely see the bar it should repeat.
-  With the cache, longer contexts are now affordable; that's the next run. Not yet done: the
+  With the cache, longer contexts are now affordable; that's the next run.
+
+### Longer context (Lakh sample, event format, candle, 10000 steps)
+
+Equal tokens per step (512), so a longer context means a smaller batch.
+Sampled at penalty 1.0 and temperature 0.8; 8 samples × 896 tokens each.
+
+| context × batch | held-out loss/token | gen notes/bar | repeat lag 1 / 4 | rests > 2.5 bars |
+|---|---|---|---|---|
+| 64 × 8 | 1.308 | 13.2 | 0.56 / 0.47 | 0% |
+| 128 × 4 | 1.327 | 12.8-13.9 | 0.52-0.60 / 0.38-0.51 | 0% |
+| 256 × 2 | 1.397 | 0.8 | 0.33 / 0.20 | 25% |
+| data | | 16.8 | 0.68 / 0.70 | 3.6% |
+
+- 64 and 128 are tied: two samplings of the 128 model differ by about
+  ±0.05 in repetition, as much as the gap between the models.
+- 256 at batch 2 is badly calibrated: training loss bounced between 1.05 and
+  1.53, and samples drift into long silences (25% of rests over 2.5 bars vs
+  3.6% in the data). Batch 2 is too noisy. A fair 256 test needs batch 8 (4×
+  the tokens per step) or a lower learning rate, so longer context isn't free
+  with this data volume.
+- These samples exposed a grammar gap: the event grammar allowed `<BOS>`
+  almost anywhere, and models sampled `<BOS> <BOS> <EOS> <BOS> ...`. Fixed:
+  `<BOS>` only after `<EOS>`, `<EOS>` never straight after `<BOS>`. The plugin
+  uses the same grammar. Not yet done: the
 plugin still embeds femtoGPT, and dropout is ignored (it's 0 in all runs).

@@ -53,6 +53,18 @@ pub fn token_allowed(last: usize, token: usize) -> bool {
     if token == PAD_ID || token >= VOCAB_SIZE {
         return false;
     }
+    // Streams are `<BOS> ... <EOS>`: after `<EOS>` only a new stream may
+    // start, `<BOS>` appears nowhere else, and a stream can't be empty.
+    // Without this, models sampled runs like `<BOS> <BOS> <EOS> <BOS>`.
+    if last == EOS_ID {
+        return token == BOS_ID;
+    }
+    if token == BOS_ID {
+        return false;
+    }
+    if last == BOS_ID && token == EOS_ID {
+        return false;
+    }
     if last == SAME_ID {
         return (NOTE_ID_START..VELOCITY_ID_START).contains(&token);
     }
@@ -629,5 +641,17 @@ mod tests {
             .collect();
         assert_eq!(ons, vec![0, 24]);
         assert_eq!(decoder.tick(), 48);
+    }
+
+    #[test]
+    fn stream_boundaries_are_strict() {
+        assert!(token_allowed(EOS_ID, BOS_ID));
+        assert!(!token_allowed(EOS_ID, NOTE_ID_START));
+        assert!(!token_allowed(EOS_ID, EOS_ID));
+        assert!(!token_allowed(BOS_ID, BOS_ID));
+        assert!(!token_allowed(BOS_ID, EOS_ID));
+        assert!(token_allowed(BOS_ID, REST_ID));
+        assert!(!token_allowed(DURATION_ID_START, BOS_ID));
+        assert!(token_allowed(DURATION_ID_START, EOS_ID));
     }
 }

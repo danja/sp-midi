@@ -107,11 +107,61 @@ candle and write a small inference-only forward pass with a KV cache by hand.
 - [x] Checkpoints as safetensors plus the JSON config and a step file.
 - [ ] Save AdamW moments so resumed runs continue exactly.
 - [x] Parity on the Lakh sample: candle 23% lower loss at 2000 steps.
-- [ ] Context 128-256 with candle: 64 tokens is about one bar of Lakh drums,
-      too little to learn bar repetition.
+- [x] Context 128-256 with candle at equal tokens per step
+      (`docs/model-core.md`): 128 ties with 64; 256 at batch 2 is unstable
+      and drifts into long silences.
+- [ ] Context 256 at batch 8 (4× tokens per step) or with a lower learning
+      rate, to separate the context effect from gradient noise.
+- [ ] More samples per comparison (8 × 896 tokens gives about ±0.05 noise on
+      repetition), or several seeds per model.
 - [ ] Plugin: embed a candle checkpoint and stream with the cache.
 - [ ] Switch the default core once it matches or beats femtoGPT; keep femtoGPT
       behind a feature flag for one release.
+
+## Phase 2b: periodic inductive bias (research needed)
+
+Drums are strongly periodic (beat, bar, 2- and 4-bar phrases), but GELU
+feed-forward layers have no periodic bias: off the data they extrapolate
+roughly linearly. Try "transfer functions" (activations) and positions that
+suit periodic data. The candle core makes each a contained change in
+`src/nn/candle.rs`. Read the papers first; findings are mixed.
+
+- [ ] **Literature pass.** Starting points:
+  - Liu Ziyin et al., *Neural Networks Fail to Learn Periodic Functions and
+    How to Fix It* (NeurIPS 2020, arXiv:2006.08195). Proposes Snake,
+    `x + sin²(a·x)/a`: periodic, but monotonic like ReLU so it still trains
+    well; `a` sets the frequency.
+  - Belcák & Wattenhofer, *Periodic Extrapolative Generalisation in Neural
+    Networks* (arXiv:2209.10280). Counter-evidence: Snake and sin activations
+    failed their periodic *extrapolation* tests, with trainable frequencies
+    too. Check whether their tasks resemble ours (we interpolate within a
+    groove style more than we extrapolate).
+  - Dong et al., *FAN: Fourier Analysis Networks* (arXiv:2410.02675) and
+    *FANformer* (arXiv:2502.21309). Part of each layer's hidden units are
+    `[cos(Wx), sin(Wx)]` next to the usual GELU branch; FANformer puts this
+    into the attention projections and reports better learning efficiency
+    than a standard transformer on language modelling.
+  - Positional side: Music Transformer (Huang et al., ICLR 2019,
+    arXiv:1809.04281) on relative attention for repetition and timing grids,
+    and recent work on musically informed positional encodings for symbolic
+    music (F-StrIPE, arXiv:2502.10491; Télécom Paris thesis 2026).
+- [ ] **Activation swap**, MLP only, all else fixed:
+  1. GELU (baseline)
+  2. Snake with a per-channel learnable `a` (BigVGAN-style), initialised
+     at 1.0
+  3. A FAN-style MLP: a quarter of the hidden units are cos/sin, the rest
+     GELU
+  4. FANformer-style attention projections, if 3 helps
+- [ ] **Musical-time RoPE**: rotate by the decoded tick (the codec's stream
+      decoder already tracks it) instead of the token index, with some
+      frequencies fixed at the beat and bar periods. A hit four beats back
+      would then sit at a fixed phase whatever the token count in between.
+      Directly targets bar repetition.
+- [ ] **Protocol**: Lakh sample, event format, best context from the context
+      run, 10k steps, 3 seeds each (the differences may be small). Report
+      held-out loss per note, bar repetition at lags 1/4 against the data, and
+      grid share, with sampling fixed at penalty 1.0 and temperature 0.8.
+      Keep a change only if repetition improves without losing loss.
 
 ## Phase 3: compound tokens
 
@@ -164,4 +214,7 @@ candle and write a small inference-only forward pass with a KV cache by hand.
   generation than femtoGPT.
 - 2026-12-09 (afternoon): Lakh sample runs. candle keeps its 23% loss lead;
   event beats metric on real drums; the repetition penalty was suppressing
-  grooves. Next: longer context.
+  grooves.
+- 2026-12-09 (evening): context runs. 128 = 64 within noise, 256 unstable at
+  batch 2. Event grammar now restricts `<BOS>`/`<EOS>` to stream boundaries.
+  Phase 2b (periodic activations, musical-time RoPE) added to the plan.
