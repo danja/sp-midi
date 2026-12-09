@@ -1,0 +1,158 @@
+//! Model cores behind one interface.
+//!
+//! Generation, evaluation and (later) the plugin talk to [`LanguageModel`] /
+//! [`IncrementalModel`], so femtoGPT and the candle transformer are
+//! interchangeable and can be compared on the same data.
+//!
+//! - [`femto`]: the vendored femtoGPT, wrapped. Recomputes the window for
+//!   every token.
+//! - `candle` (cargo feature `candle`): pre-norm transformer with rotary
+//!   positions, weight-tied embeddings and a key-value cache.
+
+#[cfg(feature = "candle")]
+pub mod candle;
+pub mod femto;
+
+use anyhow::{Context, Result};
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+use crate::codec::{Codec, EOS_ID};
+use crate::model::ModelConfig;
+use crate::runtime::{sample_masked, SamplingOptions};
+
+/// Which implementation a checkpoint belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Core {
+    /// Vendored femtoGPT (`.bin` checkpoints, bincode).
+    #[default]
+    Femto,
+    /// candle transformer (`.safetensors` checkpoints). Needs the `candle`
+    /// cargo feature.
+    Candle,
+}
+
+/// A next-token model over a fixed context window.
+pub trait LanguageModel {
+    fn config(&self) -> &ModelConfig;
+    /// Logits for the token after `tokens` (at most `num_tokens` of them).
+    fn next_logits(&mut self, tokens: &[usize]) -> Result<Vec<f32>>;
+}
+
+/// Token-by-token inference. Cores with a cache make each step cheap.
+pub trait IncrementalModel: LanguageModel {
+    /// Forget all state.
+    fn reset(&mut self);
+    /// Feed one token; returns logits for the next one.
+    fn push(&mut self, token: usize) -> Result<Vec<f32>>;
+}
+
+/// Incremental inference for any [`LanguageModel`] by keeping the last
+/// `num_tokens` tokens and recomputing them each step.
+pub struct Windowed<M> {
+    pub model: M,
+    window: Vec<usize>,
+}
+
+impl<M: LanguageModel> Windowed<M> {
+    pub fn new(model: M) -> Self {
+        Self {
+            model,
+            window: Vec::new(),
+        }
+    }
+}
+
+impl<M: LanguageModel> LanguageModel for Windowed<M> {
+    fn config(&self) -> &ModelConfig {
+        self.model.config()
+    }
+
+    fn next_logits(&mut self, tokens: &[usize]) -> Result<Vec<f32>> {
+        self.model.next_logits(tokens)
+    }
+}
+
+impl<M: LanguageModel> IncrementalModel for Windowed<M> {
+    fn reset(&mut self) {
+        self.window.clear();
+    }
+
+    fn push(&mut self, token: usize) -> Result<Vec<f32>> {
+        self.window.push(token);
+        let context = self.model.config().num_tokens;
+        if self.window.len() > context {
+            self.window.drain(..self.window.len() - context);
+        }
+        self.model.next_logits(&self.window)
+    }
+}
+
+/// Generate `count` tokens after `prompt` under the codec's grammar.
+/// Returns prompt plus generated tokens.
+pub fn generate_with<R: Rng>(
+    model: &mut dyn IncrementalModel,
+    codec: &dyn Codec,
+    rng: &mut R,
+    prompt: &[usize],
+    count: usize,
+    options: SamplingOptions,
+) -> Result<Vec<usize>> {
+    anyhow::ensure!(!prompt.is_empty(), "prompt must not be empty");
+    let vocab_size = codec.vocab().len();
+    let mut grammar = codec.grammar();
+    let mut counts = vec![0u32; vocab_size];
+    let mut tokens = Vec::with_capacity(prompt.len() + count);
+    model.reset();
+    let mut logits = Vec::new();
+    for &token in prompt {
+        if grammar.allowed(token) {
+            grammar.push(token);
+        }
+        counts[token.min(vocab_size - 1)] += 1;
+        tokens.push(token);
+        logits = model.push(token)?;
+    }
+    for _ in 0..count {
+        let token = sample_masked(rng, &logits, |id| grammar.allowed(id), &counts, options)
+            .unwrap_or(EOS_ID);
+        grammar.push(token);
+        counts[token] = counts[token].saturating_add(1);
+        tokens.push(token);
+        logits = model.push(token)?;
+    }
+    Ok(tokens)
+}
+
+/// Config sidecar of a checkpoint: `model.bin` / `model.safetensors` →
+/// `model.json`.
+pub fn config_path(checkpoint: &Path) -> PathBuf {
+    checkpoint.with_extension("json")
+}
+
+pub fn read_config(checkpoint: &Path) -> Result<ModelConfig> {
+    let path = config_path(checkpoint);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("reading model config {}", path.display()))?;
+    let config: ModelConfig = serde_json::from_str(&text)?;
+    config.validate()?;
+    Ok(config)
+}
+
+/// Load a checkpoint of either core for inference.
+pub fn load_incremental(checkpoint: &Path) -> Result<(Box<dyn IncrementalModel>, ModelConfig)> {
+    let config = read_config(checkpoint)?;
+    let model: Box<dyn IncrementalModel> = match config.core {
+        Core::Femto => Box::new(Windowed::new(femto::FemtoModel::load(checkpoint)?)),
+        #[cfg(feature = "candle")]
+        Core::Candle => Box::new(candle::CandleGpt::load(checkpoint)?),
+        #[cfg(not(feature = "candle"))]
+        Core::Candle => anyhow::bail!(
+            "{} is a candle checkpoint; rebuild with `--features candle`",
+            checkpoint.display()
+        ),
+    };
+    Ok((model, config))
+}

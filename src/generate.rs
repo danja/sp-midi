@@ -7,8 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::midi::write_notes_midi_on_channel;
-use crate::model::{build_model, load_checkpoint, ModelConfig};
-use crate::runtime::{generate_tokens, SamplingOptions};
+use crate::nn::{generate_with, load_incremental};
+use crate::runtime::SamplingOptions;
 
 #[derive(Clone, Debug)]
 pub struct GenerateOptions {
@@ -37,17 +37,10 @@ pub fn generate(options: &GenerateOptions) -> Result<()> {
         bail!("repetition_penalty must be between 1.0 and 2.0");
     }
 
-    let metadata_path = options.checkpoint.with_extension("json");
-    let metadata = fs::read_to_string(&metadata_path)
-        .with_context(|| format!("reading {}", metadata_path.display()))?;
-    let config: ModelConfig = serde_json::from_str(&metadata)?;
-
+    // Either core: femtoGPT recomputes its window per token, candle uses a
+    // key-value cache.
+    let (mut model, config) = load_incremental(&options.checkpoint)?;
     let mut rng = StdRng::seed_from_u64(options.seed);
-    let mut model = build_model(&mut rng, &config)?;
-    let loaded = load_checkpoint(&mut model, &options.checkpoint)?;
-    if loaded != config {
-        bail!("checkpoint config does not match its sidecar");
-    }
 
     let codec = config.codec()?;
     let prompt = codec
@@ -60,8 +53,8 @@ pub fn generate(options: &GenerateOptions) -> Result<()> {
         bail!("prompt is longer than the model context");
     }
 
-    let tokens = generate_tokens(
-        &mut model,
+    let tokens = generate_with(
+        model.as_mut(),
         codec.as_ref(),
         &mut rng,
         &prompt,

@@ -88,15 +88,22 @@ outputs, a KV cache) needs hand-written forward and backward code, while candle
 supplies these. Fallback if candle is too heavy for the plugin: keep training in
 candle and write a small inference-only forward pass with a KV cache by hand.
 
-- [ ] `SequenceModel` trait: `logits(&tokens)`, `train_step(batch, lr)`, `save`,
-      `load`, and an incremental `step(token) -> logits` with a cache.
-- [ ] femtoGPT adapter implementing the trait (current behaviour).
-- [ ] candle transformer: pre-norm, RoPE, weight-tied embeddings, KV cache, the
-      same hyperparameters as `ModelConfig`.
-- [ ] Parity run: the same data and budget on both cores; compare loss,
-      metrics, train steps per second and plugin tokens per second.
-- [ ] Checkpoints as safetensors plus the JSON config. Drop the bincode
-      optimizer blob from inference assets.
+- [x] Model interface (`src/nn/`): `LanguageModel::next_logits` and
+      `IncrementalModel::{reset, push}`; `generate` and `evaluate` load either
+      core from the checkpoint config. Training stays per core: femtoGPT's loop
+      versus `nn::candle::train`.
+- [x] femtoGPT adapter (`Windowed<FemtoModel>`), same behaviour as before.
+- [x] candle transformer behind `--features candle`: pre-norm, RoPE,
+      weight-tied embeddings, GPT-2 init, KV cache (sliding window), the same
+      `ModelConfig` shape. Own LayerNorm/softmax because candle_nn's fused
+      kernels have no backward pass.
+- [x] Parity run (`docs/model-core.md`): on the same data and budget, candle
+      is 8× faster per step, 23% lower held-out loss, and 14× faster
+      generation (1453 vs 100 tokens/s).
+- [x] Checkpoints as safetensors plus the JSON config and a step file.
+- [ ] Save AdamW moments so resumed runs continue exactly.
+- [ ] Parity on LMD drums (Danny's PC).
+- [ ] Plugin: embed a candle checkpoint and stream with the cache.
 - [ ] Switch the default core once it matches or beats femtoGPT; keep femtoGPT
       behind a feature flag for one release.
 
@@ -143,5 +150,7 @@ candle and write a small inference-only forward pass with a KV cache by hand.
   Synthetic comparison in `docs/codecs.md`: metric beat/sub leads early,
   event leads at 2000 steps.
 - 2026-12-09 (later): dense beats for the metric codec. Fixes beat skipping in
-  generation; event still has the lower loss per note. Phase 2 groundwork
-  started.
+  generation; event still has the lower loss per note.
+- 2026-12-09 (later): Phase 2 core. Model interface plus a candle transformer;
+  synthetic parity run: 8× faster training, 23% lower loss, 14× faster
+  generation than femtoGPT.

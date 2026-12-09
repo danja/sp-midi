@@ -86,6 +86,14 @@ polyphony, bar repetition) for data or generated samples, and
 `scripts/compare-codecs.sh` puts runs side by side. The plugin still plays the
 `event` format only.
 
+### Model cores
+
+`train --core candle` (build with `--features candle`) trains a new
+transformer core (rotary positions, KV cache) in place of femtoGPT. On the
+synthetic drums it trained 8× faster per step, reached 23% lower held-out loss
+and generated 14× faster. `generate`, `evaluate` and the scripts pick the core
+from the checkpoint. See `docs/model-core.md`.
+
 ## Training and generation
 
 For a full dev run with logs, checkpoints and samples:

@@ -8,6 +8,7 @@ use sp_midi::manifest::{
 };
 use sp_midi::midi::ChannelFilter;
 use sp_midi::model::{LrSchedule, ModelConfig};
+use sp_midi::nn::Core;
 use sp_midi::train::{evaluate_loss, train, EvaluateOptions, TrainOptions};
 use std::path::PathBuf;
 
@@ -116,6 +117,10 @@ enum Command {
     },
     /// Train or resume a femtoGPT model on the extracted token streams.
     Train {
+        /// Model implementation: femto (default) or candle (needs
+        /// `--features candle`; checkpoint should end in .safetensors).
+        #[arg(long, value_enum, default_value_t = Core::Femto)]
+        core: Core,
         #[arg(long, default_value = "data/dev/tokens")]
         tokens_dir: PathBuf,
         #[arg(long, default_value = "data/dev/model.bin")]
@@ -300,9 +305,18 @@ fn main() -> Result<()> {
                 steps,
                 batch_size,
             };
-            evaluate_loss(&options)?;
+            match sp_midi::nn::read_config(&options.checkpoint)?.core {
+                Core::Femto => evaluate_loss(&options)?,
+                #[cfg(feature = "candle")]
+                Core::Candle => sp_midi::nn::candle::evaluate_loss(&options)?,
+                #[cfg(not(feature = "candle"))]
+                Core::Candle => {
+                    anyhow::bail!("rebuild with `--features candle` for the candle core")
+                }
+            }
         }
         Command::Train {
+            core,
             tokens_dir,
             checkpoint,
             steps,
@@ -339,6 +353,7 @@ fn main() -> Result<()> {
                 head_size: embedding / heads.max(1),
                 dropout,
                 seed,
+                core,
                 ..config
             };
             let schedule = LrSchedule {
@@ -368,7 +383,15 @@ fn main() -> Result<()> {
                 sample_every,
                 schedule,
             };
-            train(&config, &options)?;
+            match core {
+                Core::Femto => train(&config, &options)?,
+                #[cfg(feature = "candle")]
+                Core::Candle => sp_midi::nn::candle::train(&config, &options)?,
+                #[cfg(not(feature = "candle"))]
+                Core::Candle => {
+                    anyhow::bail!("rebuild with `--features candle` for the candle core")
+                }
+            }
         }
         Command::Metrics {
             inputs,

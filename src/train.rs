@@ -123,7 +123,7 @@ pub fn load_dataset(
 }
 
 /// Refuse to train or evaluate on tokens written with a different layout.
-fn check_tokens_codec(dir: &Path, codec: &CodecSpec) -> Result<()> {
+pub(crate) fn check_tokens_codec(dir: &Path, codec: &CodecSpec) -> Result<()> {
     let found = CodecSpec::for_tokens_dir(dir)?;
     if !found.same_layout(codec) {
         bail!(

@@ -15,7 +15,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
-cargo build --release --quiet
+# candle checkpoints (.safetensors) need the candle feature.
+features=()
+if [[ "$*" == *.safetensors* ]]; then features=(--features candle); fi
+cargo build --release --quiet "${features[@]}"
 B=target/release/sp-midi
 EVAL_STEPS="${EVAL_STEPS:-100}"
 COUNT="${COUNT:-448}"
@@ -42,7 +45,7 @@ for pair in "$@"; do
     $B generate --checkpoint "$checkpoint" --count "$COUNT" --temperature "$TEMPERATURE" \
       --seed "$seed" --output "$gen/s$seed.tok" > /dev/null
   done
-  $B metrics "$gen" --codec "${checkpoint%.bin}.json" --json > "$gen/metrics.json"
+  $B metrics "$gen" --codec "${checkpoint%.*}.json" --json > "$gen/metrics.json"
 
   python3 - "$name" "$loss" "$tokens" "$notes" "$gen/metrics.json" <<'PY'
 import json, sys

@@ -7,6 +7,7 @@ pub mod manifest;
 pub mod metrics;
 pub mod midi;
 pub mod model;
+pub mod nn;
 pub mod runtime;
 pub mod tokens;
 pub mod train;

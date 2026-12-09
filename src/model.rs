@@ -35,6 +35,9 @@ pub struct ModelConfig {
     /// existed have no field and use the event codec.
     #[serde(default)]
     pub codec: CodecSpec,
+    /// Which model implementation the checkpoint belongs to.
+    #[serde(default)]
+    pub core: crate::nn::Core,
 }
 
 impl Default for ModelConfig {
@@ -59,6 +62,7 @@ impl ModelConfig {
             dropout: 0.0,
             seed: 42,
             codec,
+            core: crate::nn::Core::Femto,
         })
     }
 

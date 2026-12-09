@@ -133,6 +133,37 @@ bash scripts/compare-codecs.sh \
 
 The plugin can't play metric-format models yet; use the `.mid` samples.
 
+## 9. Optional: the new candle model core
+
+First build takes a few minutes (downloads and compiles candle).
+
+```sh
+git pull
+cargo build --release --features candle
+target/release/sp-midi train --core candle \
+  --tokens-dir data/drums/train-tokens \
+  --checkpoint data/drums/candle-15000/model.safetensors \
+  --steps 15000 --batch-size 8 --warmup 100 --decay 15000 --checkpoint-every 1000 \
+  2>&1 | tee data/drums/candle-15000.out
+```
+
+Compare with the femtoGPT run (both use the event-format tokens):
+
+```sh
+bash scripts/compare-codecs.sh \
+  data/drums/val-tokens,data/drums/runs/drums-15000/best.bin \
+  data/drums/val-tokens,data/drums/candle-15000/model.safetensors
+```
+
+Render more samples (`--channel 10` for drums):
+
+```sh
+target/release/sp-midi generate --checkpoint data/drums/candle-15000/model.safetensors \
+  --count 1024 --channel 10 --output data/drums/candle-15000/sample.tok
+```
+
+The plugin still uses femtoGPT checkpoints.
+
 ## Sharing results back
 
 Paste or attach `summary.json`, `loss-summary.txt`, the `compare-codecs.sh`

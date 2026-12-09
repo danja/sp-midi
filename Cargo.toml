@@ -6,6 +6,11 @@ description = "Stochastic Parrot for MIDI: data preparation and tiny transformer
 license = "MIT"
 exclude = ["plugin"]
 
+[features]
+default = []
+# The candle transformer core (src/nn/candle.rs): `cargo build --features candle`.
+candle = ["dep:candle-core", "dep:candle-nn"]
+
 [dependencies]
 anyhow = "1"
 bincode = "1.3.3"
@@ -17,3 +22,5 @@ rayon = "1.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+candle-core = { version = "0.11", optional = true }
+candle-nn = { version = "0.11", optional = true }
