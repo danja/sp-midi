@@ -62,5 +62,27 @@ Same data, the same 64-token × 64-dim × 4-layer × 4-head shape, batch 8,
 | data | | | | 20.7 | 1.59 | 0.92 | |
 
 candle trains 8× faster per step, reaches 23% lower held-out loss at the same
-step count, and generates 14× faster thanks to the cache. Not yet done: the
+step count, and generates 14× faster thanks to the cache.
+
+## Lakh sample (405 files, event format)
+
+`data-preserve/sample-midi.zip`: 541 drum tracks (32+ hits), 4.4M training
+tokens and 0.48M validation tokens; the same shape and schedule as above.
+
+| run | held-out loss/token | loss/note | gen notes/bar | polyphony | repeat lag 1 / 4 |
+|---|---|---|---|---|---|
+| femtoGPT, 2000 steps | 1.938 | 6.90 | 25.3 | 1.94 | 0.06 / 0.04 |
+| candle, 2000 steps | **1.497** | **5.33** | 14.5 | 1.75 | 0.06 / 0.01 |
+| candle, 10000 steps | **1.308** | **4.66** | 10.5 | 1.38 | 0.26 / 0.19 |
+| candle, 10000, sampled at rep. penalty 1.0, temp 0.8 | | | 13.2 | 1.28 | **0.56 / 0.47** |
+| data | | | 16.8 | 1.96 | 0.68 / 0.70 |
+
+- candle's 23% loss advantage holds on real drums.
+- **Sample drums with `--repetition-penalty 1.0 --temperature 0.8`.** The
+  default penalty (1.08) suppresses exactly the repetition that grooves need;
+  turning it off roughly doubles bar repetition.
+- Generated bars are still sparser and less polyphonic than the data. A
+  64-token context holds about one bar of Lakh drums (3.6 tokens per note,
+  ~17 notes per bar), so the model can barely see the bar it should repeat.
+  With the cache, longer contexts are now affordable; that's the next run. Not yet done: the
 plugin still embeds femtoGPT, and dropout is ignored (it's 0 in all runs).

@@ -159,7 +159,8 @@ Render more samples (`--channel 10` for drums):
 
 ```sh
 target/release/sp-midi generate --checkpoint data/drums/candle-15000/model.safetensors \
-  --count 1024 --channel 10 --output data/drums/candle-15000/sample.tok
+  --count 1024 --channel 10 --repetition-penalty 1.0 --temperature 0.8 \
+  --output data/drums/candle-15000/sample.tok
 ```
 
 The plugin still uses femtoGPT checkpoints.

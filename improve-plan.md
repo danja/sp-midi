@@ -69,7 +69,11 @@ reached through small, separately testable modules rather than one rewrite.
       drums (`docs/codecs.md`). Beat/sub was 20% better per note at 600 steps,
       but event was 12% better at 2000 steps and generated more repetitive
       grooves. Event stays the default.
-- [ ] The same comparison on LMD drums (commands.md step 8).
+- [x] The same comparison on the Lakh sample (`docs/codecs.md`): event
+      generates far more repetitive, groove-like output (lag-1 repetition 0.56
+      vs 0.18). Metric stays experimental; event is the drum format.
+- [ ] Merge drum tracks of one song before encoding: Lakh often splits the
+      kit (snare-only tracks), which the metric model latched onto.
 - [x] Beat tracking: beat/sub models still skip beats at 2000 steps. Fixed
       with `beat_sub_dense` (now the default): `B` at every beat, consecutive,
       bars close after the last beat. Generated notes per bar went from 10.6 to
@@ -102,7 +106,9 @@ candle and write a small inference-only forward pass with a KV cache by hand.
       generation (1453 vs 100 tokens/s).
 - [x] Checkpoints as safetensors plus the JSON config and a step file.
 - [ ] Save AdamW moments so resumed runs continue exactly.
-- [ ] Parity on LMD drums (Danny's PC).
+- [x] Parity on the Lakh sample: candle 23% lower loss at 2000 steps.
+- [ ] Context 128-256 with candle: 64 tokens is about one bar of Lakh drums,
+      too little to learn bar repetition.
 - [ ] Plugin: embed a candle checkpoint and stream with the cache.
 - [ ] Switch the default core once it matches or beats femtoGPT; keep femtoGPT
       behind a feature flag for one release.
@@ -118,6 +124,8 @@ candle and write a small inference-only forward pass with a KV cache by hand.
 
 ## Phase 4: training and data
 
+- [ ] Drum sampling defaults: repetition penalty 1.0, temperature 0.8 (doubles
+      bar repetition on Lakh drums vs the 1.08 / 0.95 defaults).
 - [ ] Augmentation: transposition for melodic data; for drums, velocity and
       tempo jitter and kit-piece swaps (ride ↔ closed hat, tom permutations).
 - [ ] Conditioning prefix tokens: busyness bucket, fill or groove, style
@@ -154,3 +162,6 @@ candle and write a small inference-only forward pass with a KV cache by hand.
 - 2026-12-09 (later): Phase 2 core. Model interface plus a candle transformer;
   synthetic parity run: 8× faster training, 23% lower loss, 14× faster
   generation than femtoGPT.
+- 2026-12-09 (afternoon): Lakh sample runs. candle keeps its 23% loss lead;
+  event beats metric on real drums; the repetition penalty was suppressing
+  grooves. Next: longer context.

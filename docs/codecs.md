@@ -96,5 +96,22 @@ number, because the formats use different numbers of tokens per note.
   varied and may favour either format differently; the LMD comparison is
   still to run.
 
+### On the Lakh sample
+
+The formats see different data: `metric` skips non-4/4 files (80 of 405) and
+folds the kit into 9 pieces, dropping other percussion (tambourine alone is 9%
+of event-format notes). So loss per note isn't comparable across the formats
+here; each model's output is compared with its own reference data
+(candle core, 10000 steps, best sampling settings of a small sweep):
+
+| format | gen notes/bar (data) | polyphony (data) | repeat lag 1 / 4 (data) |
+|---|---|---|---|
+| event | 13.2 (16.8) | 1.28 (1.96) | **0.56 / 0.47** (0.68 / 0.70) |
+| metric, dense beats | 10.1 (12.6) | 1.71 (1.49) | 0.18 / 0.10 (0.78 / 0.82) |
+
+On real drums the event format generates much more convincing grooves. The
+metric samples often lock onto single-instrument patterns (snare only), which
+are common in Lakh because many songs split the kit across tracks.
+
 Reproduce with `scripts/compare-codecs.sh`. For now `event` stays the
 default; `metric` is experimental.
