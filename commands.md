@@ -109,7 +109,31 @@ INSTALL=1 scripts/build-plugin.sh
 Set the plugin's `Output Channel` to 10 and `Density` to 0. Density fills gaps
 with pentatonic notes, which makes sense for melody but not for drums.
 
+## 8. Optional: metric format (bars/beats) for comparison
+
+Same files, different token layout. Non-4/4 files are skipped; check
+`files_wrong_meter` in the summary.
+
+```sh
+git pull
+CODEC=metric COUNT=10000 bash scripts/prepare-drums.sh     # -> data/drums-metric
+cat data/drums-metric/summary.json
+TOKENS_DIR=data/drums-metric/train-tokens VALIDATION_DIR=data/drums-metric/val-tokens \
+  RUNS_DIR=data/drums-metric/runs RUN_NAME=metric-15000 STEPS=15000 MIDI_CHANNEL=10 \
+  bash scripts/train-dev.sh 2>&1 | tee data/drums-metric/metric-15000.out
+```
+
+Compare both runs (loss per note plus musical metrics of generated samples):
+
+```sh
+bash scripts/compare-codecs.sh \
+  data/drums/val-tokens,data/drums/runs/drums-15000/best.bin \
+  data/drums-metric/val-tokens,data/drums-metric/runs/metric-15000/best.bin
+```
+
+The plugin can't play metric-format models yet; use the `.mid` samples.
+
 ## Sharing results back
 
-Paste or attach `summary.json`, `loss-summary.txt` and a sample `.mid` or `.tok`
-into the chat.
+Paste or attach `summary.json`, `loss-summary.txt`, the `compare-codecs.sh`
+output, and a sample `.mid` or `.tok` into the chat.

@@ -73,6 +73,18 @@ TOKENS_DIR=data/drums/train-tokens VALIDATION_DIR=data/drums/val-tokens \
 `generate --channel 10` (or `MIDI_CHANNEL=10` in the script) renders samples on
 the drum channel so any GM player uses a kit.
 
+### Token formats
+
+`extract --codec event|metric` picks the token layout; the choice is recorded
+in `codec.json` and in checkpoints, so training and generation follow it
+automatically. `metric` writes bar, beat and slot tokens instead of durations
+(and 9 kit classes for drums), and predicted synthetic drums about 20% better
+per note than `event` at the same budget. See `docs/codecs.md`.
+`sp-midi metrics DIR...` reports musical statistics (notes per bar, grid share,
+polyphony, bar repetition) for data or generated samples, and
+`scripts/compare-codecs.sh` puts runs side by side. The plugin still plays the
+`event` format only.
+
 ## Training and generation
 
 For a full dev run with logs, checkpoints and samples:

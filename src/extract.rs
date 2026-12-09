@@ -8,12 +8,12 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::codec::{Codec, CodecSpec};
 use crate::manifest::read_paths;
 use crate::midi::{extract_notes_filtered, ChannelFilter};
-use crate::tokens::{decode_stream, encode_stream_with, NoteLengths};
 
 /// What to keep from each MIDI file and how to encode it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ExtractOptions {
     pub channels: ChannelFilter,
     /// Snap onsets to a multiple of this many normalized ticks (0 = off).
@@ -21,6 +21,8 @@ pub struct ExtractOptions {
     pub grid: u32,
     /// Skip tracks with fewer notes than this after filtering.
     pub min_notes: usize,
+    /// Token layout to write; recorded in `codec.json` in the output dir.
+    pub codec: CodecSpec,
 }
 
 impl Default for ExtractOptions {
@@ -29,19 +31,7 @@ impl Default for ExtractOptions {
             channels: ChannelFilter::All,
             grid: 0,
             min_notes: 1,
-        }
-    }
-}
-
-impl ExtractOptions {
-    /// Drums encode the time to the next hit as `D`; note-offs are ignored.
-    fn lengths(&self) -> NoteLengths {
-        match self.channels {
-            ChannelFilter::Drums => NoteLengths::UntilNext {
-                max_gap: 4 * crate::tokens::TICKS_PER_QUARTER,
-                last: crate::tokens::TICKS_PER_QUARTER / 4,
-            },
-            _ => NoteLengths::Played,
+            codec: CodecSpec::default(),
         }
     }
 }
@@ -60,20 +50,21 @@ pub struct Summary {
     pub streams_written: usize,
     pub tracks_with_notes: usize,
     pub notes: usize,
-    pub overflows: usize,
     pub dangling_closed: usize,
     pub failures: usize,
     /// Tracks that had notes but fewer than `min_notes` after filtering.
     pub tracks_too_short: usize,
+    /// Files skipped because their meter doesn't fit the codec's bars.
+    pub files_wrong_meter: usize,
 }
 
 #[derive(Debug, Default)]
 struct FileResult {
     tracks_too_short: usize,
+    wrong_meter: bool,
     streams_written: usize,
     tracks_with_notes: usize,
     notes: usize,
-    overflows: usize,
     dangling_closed: usize,
 }
 
@@ -86,7 +77,12 @@ fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-fn extract_file(path: &Path, output_dir: &Path, options: &ExtractOptions) -> Result<FileResult> {
+fn extract_file(
+    path: &Path,
+    output_dir: &Path,
+    options: &ExtractOptions,
+    codec: &dyn Codec,
+) -> Result<FileResult> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let file_notes = extract_notes_filtered(&bytes, options.channels)
         .with_context(|| format!("parsing {}", path.display()))?;
@@ -100,6 +96,15 @@ fn extract_file(path: &Path, output_dir: &Path, options: &ExtractOptions) -> Res
         dangling_closed: file_notes.dangling_count(),
         ..FileResult::default()
     };
+    if let CodecSpec::Metric(spec) = &options.codec {
+        // Bars are fixed-length; other meters would put bar lines in the
+        // wrong place.
+        let beats = u8::try_from(spec.beats_per_bar).unwrap_or(0);
+        if !file_notes.meter_is(beats, 4) {
+            result.wrong_meter = true;
+            return Ok(result);
+        }
+    }
 
     for (track_index, track) in file_notes.tracks.iter().enumerate() {
         if track.notes.is_empty() {
@@ -118,8 +123,11 @@ fn extract_file(path: &Path, output_dir: &Path, options: &ExtractOptions) -> Res
                 note.duration = end.saturating_sub(note.onset).max(1);
             }
         }
-        let (stream, overflows) = encode_stream_with(&notes, options.lengths());
-        result.overflows += overflows;
+        let tokens = codec.encode(&notes);
+        codec
+            .validate(&tokens)
+            .map_err(|error| anyhow::anyhow!("encoder produced an invalid stream: {error}"))?;
+        let stream = codec.render(&tokens);
 
         let output = output_dir.join(format!("{stem}.{track_index}.tok"));
         if !output.exists() {
@@ -156,6 +164,22 @@ pub fn extract_manifest_with(
 ) -> Result<Summary> {
     let paths = read_paths(manifest_path)?;
     fs::create_dir_all(output_dir)?;
+    // Extraction resumes by skipping existing files, so mixing layouts in one
+    // directory would go unnoticed without this check.
+    let existing = CodecSpec::for_tokens_dir(output_dir)?;
+    let has_tokens = fs::read_dir(output_dir)?
+        .filter_map(|entry| entry.ok())
+        .any(|entry| entry.path().extension().is_some_and(|ext| ext == "tok"));
+    if has_tokens && existing != options.codec {
+        anyhow::bail!(
+            "{} already holds tokens encoded as {:?}; use a new directory for {:?}",
+            output_dir.display(),
+            existing,
+            options.codec
+        );
+    }
+    options.codec.write_to_dir(output_dir)?;
+    let codec = options.codec.build()?;
     if let Some(parent) = errors_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -165,7 +189,7 @@ pub fn extract_manifest_with(
 
     let results: Vec<Result<FileResult>> = paths
         .par_iter()
-        .map(|path| extract_file(path, output_dir, options))
+        .map(|path| extract_file(path, output_dir, options, codec.as_ref()))
         .collect();
 
     let mut summary = Summary {
@@ -180,9 +204,9 @@ pub fn extract_manifest_with(
                 summary.streams_written += result.streams_written;
                 summary.tracks_with_notes += result.tracks_with_notes;
                 summary.notes += result.notes;
-                summary.overflows += result.overflows;
                 summary.dangling_closed += result.dangling_closed;
                 summary.tracks_too_short += result.tracks_too_short;
+                summary.files_wrong_meter += usize::from(result.wrong_meter);
             }
             Err(error) => {
                 summary.failures += 1;
@@ -205,6 +229,7 @@ pub fn extract_manifest_with(
 
 /// Decode every token stream in a directory, returning (files, notes).
 pub fn validate_streams(dir: &Path) -> Result<(usize, usize)> {
+    let codec = CodecSpec::for_tokens_dir(dir)?.build()?;
     let mut files = 0usize;
     let mut notes = 0usize;
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
@@ -219,8 +244,11 @@ pub fn validate_streams(dir: &Path) -> Result<(usize, usize)> {
         }
         let stream =
             fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        let decoded = decode_stream(&stream)
+        let tokens = codec
+            .parse(&stream)
+            .and_then(|tokens| codec.validate(&tokens).map(|()| tokens))
             .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
+        let decoded = codec.decode(&tokens);
         files += 1;
         notes += decoded.len();
     }

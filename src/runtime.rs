@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use crate::codec::Codec;
 use crate::model::{build_model, ModelConfig};
 use crate::tokens::{
     velocity_bin_value, OnsetPitches, BOS_ID, DURATION_ID_END, DURATION_ID_START, DURATION_TICKS,
@@ -68,7 +69,7 @@ pub fn token_allowed(last: usize, token: usize) -> bool {
         || (NOTE_ID_START..VELOCITY_ID_START).contains(&token)
 }
 
-/// Grammar-aware top-k/top-p sampler over raw model logits.
+/// Grammar-aware top-k/top-p sampler for the event codec (used by the plugin).
 pub fn sample_next_token<R: Rng>(
     rng: &mut R,
     logits: &[f32],
@@ -76,8 +77,32 @@ pub fn sample_next_token<R: Rng>(
     counts: &[u32; VOCAB_SIZE],
     options: SamplingOptions,
 ) -> usize {
-    let mut candidates: Vec<(usize, f32)> = (0..VOCAB_SIZE)
-        .filter(|id| token_allowed(last_token, *id))
+    sample_masked(
+        rng,
+        logits,
+        |id| token_allowed(last_token, id),
+        counts,
+        options,
+    )
+    .unwrap_or(if token_allowed(last_token, EOS_ID) {
+        EOS_ID
+    } else {
+        DURATION_ID_START
+    })
+}
+
+/// Top-k/top-p sampling over the tokens `allowed` accepts, with a repetition
+/// penalty from `counts` (one entry per vocabulary ID). `None` if nothing is
+/// allowed.
+pub fn sample_masked<R: Rng>(
+    rng: &mut R,
+    logits: &[f32],
+    allowed: impl Fn(usize) -> bool,
+    counts: &[u32],
+    options: SamplingOptions,
+) -> Option<usize> {
+    let mut candidates: Vec<(usize, f32)> = (0..counts.len())
+        .filter(|id| allowed(*id))
         .map(|id| {
             let mut logit = logits.get(id).copied().unwrap_or(f32::NEG_INFINITY);
             if !logit.is_finite() {
@@ -93,11 +118,7 @@ pub fn sample_next_token<R: Rng>(
         })
         .collect();
     if candidates.is_empty() {
-        return if token_allowed(last_token, EOS_ID) {
-            EOS_ID
-        } else {
-            DURATION_ID_START
-        };
+        return None;
     }
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
     if options.top_k > 0 && candidates.len() > options.top_k {
@@ -106,7 +127,7 @@ pub fn sample_next_token<R: Rng>(
 
     let max = candidates[0].1;
     if !max.is_finite() {
-        return candidates[0].0;
+        return Some(candidates[0].0);
     }
     let fallback = candidates[0].0;
     let mut weights: Vec<f32> = candidates
@@ -134,29 +155,50 @@ pub fn sample_next_token<R: Rng>(
     for ((id, _), weight) in candidates.into_iter().zip(weights) {
         dice -= weight;
         if dice <= 0.0 {
-            return id;
+            return Some(id);
         }
     }
-    fallback
+    Some(fallback)
 }
 
-/// One musical action produced while streaming tokens.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MusicEventKind {
-    /// A note starts at the current stream tick.
-    NoteOn { pitch: u8, velocity: f32 },
-    /// A previously started note ends at the current stream tick.
-    NoteOff { pitch: u8 },
-    /// `<EOS>` was emitted; the stream restarts at tick zero.
-    Restart,
+/// Generate `count` tokens after `prompt`, masking every step with the codec's
+/// grammar. Returns prompt plus generated tokens.
+pub fn generate_tokens<R: Rng>(
+    model: &mut GPT<CpuGraph>,
+    codec: &dyn Codec,
+    rng: &mut R,
+    prompt: &[usize],
+    count: usize,
+    options: SamplingOptions,
+) -> Result<Vec<usize>> {
+    let vocab_size = codec.vocab().len();
+    let mut grammar = codec.grammar();
+    let mut counts = vec![0u32; vocab_size];
+    for &token in prompt {
+        if grammar.allowed(token) {
+            grammar.push(token);
+        }
+        if token < vocab_size {
+            counts[token] = counts[token].saturating_add(1);
+        }
+    }
+    let tokens = model.infer_with_sampler(
+        rng,
+        prompt,
+        count,
+        |_| {},
+        |rng, logits| {
+            let token = sample_masked(rng, logits, |id| grammar.allowed(id), &counts, options)
+                .unwrap_or(crate::codec::EOS_ID);
+            grammar.push(token);
+            counts[token] = counts[token].saturating_add(1);
+            Ok(token)
+        },
+    )?;
+    Ok(tokens)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MusicEvent {
-    /// Position in normalized 96-ticks-per-quarter notes.
-    pub tick: u64,
-    pub kind: MusicEventKind,
-}
+pub use crate::codec::{MusicEvent, MusicEventKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {

@@ -11,9 +11,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::tokens::{vocabulary, BOS_TOKEN};
+use crate::codec::{Codec, CodecSpec, Vocab};
+use crate::tokens::BOS_TOKEN;
 
 pub const CONFIG_VERSION: u32 = 1;
+/// Layout version of the default (event) codec.
 pub const VOCAB_VERSION: u32 = 3;
 
 /// Hyperparameters needed to reconstruct a model from a checkpoint.
@@ -29,14 +31,26 @@ pub struct ModelConfig {
     pub head_size: usize,
     pub dropout: f32,
     pub seed: u64,
+    /// Token layout the model was trained on. Configs written before codecs
+    /// existed have no field and use the event codec.
+    #[serde(default)]
+    pub codec: CodecSpec,
 }
 
 impl Default for ModelConfig {
     fn default() -> Self {
-        Self {
+        Self::for_codec(CodecSpec::default()).expect("default codec builds")
+    }
+}
+
+impl ModelConfig {
+    /// Default hyperparameters with vocabulary fields filled from `codec`.
+    pub fn for_codec(codec: CodecSpec) -> Result<Self> {
+        let vocab_size = codec.build()?.vocab().len();
+        Ok(Self {
             config_version: CONFIG_VERSION,
-            vocab_version: VOCAB_VERSION,
-            vocab_size: vocabulary().len(),
+            vocab_version: codec.vocab_version(),
+            vocab_size,
             embedding_degree: 64,
             num_tokens: 64,
             num_layers: 4,
@@ -44,23 +58,31 @@ impl Default for ModelConfig {
             head_size: 16,
             dropout: 0.0,
             seed: 42,
-        }
+            codec,
+        })
     }
-}
 
-impl ModelConfig {
+    pub fn codec(&self) -> Result<Box<dyn Codec>> {
+        self.codec.build()
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.config_version != CONFIG_VERSION {
             bail!("unsupported config version {}", self.config_version);
         }
-        if self.vocab_version != VOCAB_VERSION {
-            bail!("unsupported vocabulary version {}", self.vocab_version);
-        }
-        if self.vocab_size != vocabulary().len() {
+        if self.vocab_version != self.codec.vocab_version() {
             bail!(
-                "vocab size {} does not match vocabulary {}",
+                "vocabulary version {} does not match codec version {}",
+                self.vocab_version,
+                self.codec.vocab_version()
+            );
+        }
+        let vocab_len = self.codec()?.vocab().len();
+        if self.vocab_size != vocab_len {
+            bail!(
+                "vocab size {} does not match the codec's {}",
                 self.vocab_size,
-                vocabulary().len()
+                vocab_len
             );
         }
         if self.num_heads == 0 || !self.embedding_degree.is_multiple_of(self.num_heads) {
@@ -86,8 +108,17 @@ impl Default for MidiTokenizer {
 }
 
 impl MidiTokenizer {
+    /// Tokenizer for the default event codec.
     pub fn new() -> Self {
-        let symbols = vocabulary();
+        Self::from_vocab(CodecSpec::default().build().expect("event codec").vocab())
+    }
+
+    pub fn for_config(config: &ModelConfig) -> Result<Self> {
+        Ok(Self::from_vocab(config.codec()?.vocab()))
+    }
+
+    pub fn from_vocab(vocab: &Vocab) -> Self {
+        let symbols = vocab.symbols().to_vec();
         let ids = symbols
             .iter()
             .enumerate()

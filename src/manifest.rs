@@ -133,6 +133,11 @@ pub fn split_validation(
 
     fs::create_dir_all(train_dir)?;
     fs::create_dir_all(val_dir)?;
+    let codec_file = tokens_dir.join(crate::codec::CODEC_FILE);
+    if codec_file.is_file() {
+        fs::copy(&codec_file, train_dir.join(crate::codec::CODEC_FILE))?;
+        fs::copy(&codec_file, val_dir.join(crate::codec::CODEC_FILE))?;
+    }
 
     let threshold = (val_fraction * 10_000.0).round() as u64;
     let mut decisions = String::new();

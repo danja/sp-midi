@@ -34,36 +34,43 @@ reached through small, separately testable modules rather than one rewrite.
 
 ## Phase 0: foundations
 
-- [ ] `src/codec/`: `Codec`, `Grammar` (stateful sampling mask) and
+- [x] `src/codec/`: `Codec`, `Grammar` (stateful sampling mask) and
       `StreamDecoder` traits; `Vocab` helper; `CodecSpec` (serde-tagged) to
       build a codec from config.
-- [ ] `EventCodec`: the existing v3 format behind the trait (no behaviour change).
-- [ ] `ModelConfig.codec` (defaults to event v3, so existing checkpoints load);
+- [x] `EventCodec`: the existing v3 format behind the trait (no behaviour change).
+- [x] `ModelConfig.codec` (defaults to event v3, so existing checkpoints load);
       validation checks vocab size and version against the codec.
-- [ ] Sampler takes a grammar mask, not just the last token. `sample_next_token`
+- [x] Sampler takes a grammar mask, not just the last token. `sample_next_token`
       and `token_allowed` stay as event-codec wrappers for the plugin.
-- [ ] `extract --codec`, with `codec.json` written next to tokens; `train`,
+- [x] `extract --codec`, with `codec.json` written next to tokens; `train`,
       `evaluate` and `generate` read the codec from it or from the checkpoint.
-- [ ] `sp-midi metrics`: notes per bar, share of onsets on a 16th grid,
+- [x] `sp-midi metrics`: notes per bar, share of onsets on a 16th grid,
       polyphony, bar self-similarity at lags 1 and 4, and the pitch or drum
       histogram. Run on reference tokens and on generated samples.
 
 ## Phase 1: metric codec (bar and position tokens)
 
-- [ ] Vocabulary: `Bar`, `P0..P{n-1}` (position in bar on a configurable grid,
-      default 12 per quarter = 8 ticks: 16ths, 16th triplets, 8th triplets),
-      `N`, `V`, `D` as in v3.
-- [ ] Grammar: `<BOS> Bar (P (N V [D])+)* Bar ...`. Positions strictly increase
+- [x] Vocabulary: `Bar`, position on a configurable grid (default 12 per
+      quarter = 8 ticks: 16ths, 16th triplets, 8th triplets), `N`, `V`, `D` as
+      in v3. Two position styles: `flat` (`P0..P47`) and `beat_sub` (`B0..B3`
+      when the beat changes, then `S0..S11`). Beat/sub is the default: flat
+      failed on synthetic data (the model can't learn "next slot" over 48
+      unrelated symbols).
+- [x] Grammar: `<BOS> Bar (P (N V [D])+)* Bar ...`. Positions strictly increase
       within a bar and pitches strictly increase within a position, so
       duplicate hits and time reversal can't be sampled.
-- [ ] Drum mode: no `D` (fixed short hits).
-- [ ] `PitchMap` component: identity, or a GM drum → ~9 classes reduction
+- [x] Drum mode: no `D` (fixed short hits).
+- [x] `PitchMap` component: identity, or a GM drum → ~9 classes reduction
       (kick, snare, closed hat, open hat, low/mid/high tom, crash, ride), with a
       fixed playback note per class.
-- [ ] Meter: parse time-signature meta events. Start with 4/4 only: files with
+- [x] Meter: parse time-signature meta events. Start with 4/4 only: files with
       other meters are skipped and counted. Variable meters are a later item.
-- [ ] Compare event and metric codecs at an equal training budget on synthetic
-      drums, then on LMD drums.
+- [x] Compare event and metric codecs at an equal training budget on synthetic
+      drums (`docs/codecs.md`): beat/sub is about 20% lower loss per note.
+- [ ] The same comparison on LMD drums (commands.md step 8).
+- [ ] Beat tracking: at short budgets beat/sub models skip beats 2-3. Check
+      whether longer training fixes it; if not, write `B` at every beat (even
+      empty) or add a bar-position embedding (Phase 2).
 - [ ] Plugin: codec-generic generator; bar position synced to host transport.
 
 ## Phase 2: new model core (`src/nn/`)
@@ -123,4 +130,8 @@ candle and write a small inference-only forward pass with a KV cache by hand.
 
 ## Progress log
 
-- 2026-12-09: plan written; Phase 0 and Phase 1 started.
+- 2026-12-09: plan written. Phase 0 done: codec interface, event codec,
+  `codec.json`, grammar-mask sampler, `metrics` command. Phase 1: metric codec
+  (flat and beat/sub positions, GM kit classes, 4/4 filter),
+  `CODEC=metric` in `prepare-drums.sh`, `scripts/compare-codecs.sh`.
+  Synthetic comparison in `docs/codecs.md`.

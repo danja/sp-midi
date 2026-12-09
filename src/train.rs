@@ -11,11 +11,11 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::codec::CodecSpec;
 use crate::model::{
     build_model, load_checkpoint, save_checkpoint, LrSchedule, MidiTokenizer, ModelConfig,
 };
-use crate::runtime::{sample_next_token, SamplingOptions};
-use crate::tokens::VOCAB_SIZE;
+use crate::runtime::{generate_tokens, SamplingOptions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShardOptions {
@@ -122,6 +122,20 @@ pub fn load_dataset(
     Ok((dataset, paths.len()))
 }
 
+/// Refuse to train or evaluate on tokens written with a different layout.
+fn check_tokens_codec(dir: &Path, codec: &CodecSpec) -> Result<()> {
+    let found = CodecSpec::for_tokens_dir(dir)?;
+    if !found.same_layout(codec) {
+        bail!(
+            "{} was encoded with {:?}, but the model uses {:?}",
+            dir.display(),
+            found,
+            codec
+        );
+    }
+    Ok(())
+}
+
 /// Train (or resume) a model and save checkpoints along the way.
 pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
     config.validate()?;
@@ -160,7 +174,9 @@ pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
     }
     println!("Model parameters: {}", model.num_params());
 
-    let tokenizer = MidiTokenizer::new();
+    check_tokens_codec(&options.tokens_dir, &config.codec)?;
+    let codec = config.codec()?;
+    let tokenizer = MidiTokenizer::for_config(config)?;
     let (dataset, streams) = load_dataset(
         &options.tokens_dir,
         &tokenizer,
@@ -204,27 +220,15 @@ pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
         if count.is_multiple_of(sample_every) {
             let mut rng = sample_rng.borrow_mut();
             let prompt = [tokenizer.bos_id()];
-            let mut counts = [0u32; VOCAB_SIZE];
-            for &token in &prompt {
-                if token < VOCAB_SIZE {
-                    counts[token] = counts[token].saturating_add(1);
-                }
-            }
-            let mut last_token = prompt[0];
-            let tokens = model.infer_with_sampler(
+            let tokens = generate_tokens(
+                model,
+                codec.as_ref(),
                 &mut *rng,
                 &prompt,
                 sample_tokens,
-                |_| {},
-                |rng, logits| {
-                    let token = sample_next_token(rng, logits, last_token, &counts, sampling);
-                    last_token = token;
-                    if token < VOCAB_SIZE {
-                        counts[token] = counts[token].saturating_add(1);
-                    }
-                    Ok(token)
-                },
-            )?;
+                sampling,
+            )
+            .expect("sampling during training failed");
             println!("Sample:\n{}\n", tokenizer.untokenize(&tokens));
         }
         Ok(())
@@ -273,7 +277,8 @@ pub fn evaluate_loss(options: &EvaluateOptions) -> Result<()> {
     let mut model = build_model(&mut rng, &config)?;
     let _ = load_checkpoint(&mut model, &options.checkpoint)?;
 
-    let tokenizer = MidiTokenizer::new();
+    check_tokens_codec(&options.tokens_dir, &config.codec)?;
+    let tokenizer = MidiTokenizer::for_config(&config)?;
     let (dataset, _) = load_dataset(
         &options.tokens_dir,
         &tokenizer,

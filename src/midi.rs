@@ -54,6 +54,22 @@ pub struct TrackNotes {
 pub struct FileNotes {
     pub ppq: u16,
     pub tracks: Vec<TrackNotes>,
+    /// Every time signature in the file as (numerator, denominator), in order
+    /// of appearance. Empty means none was given (MIDI then implies 4/4).
+    pub time_signatures: Vec<(u8, u8)>,
+}
+
+impl FileNotes {
+    /// True if every time signature in the file is `numerator/denominator`
+    /// (a file with none counts as 4/4).
+    pub fn meter_is(&self, numerator: u8, denominator: u8) -> bool {
+        if self.time_signatures.is_empty() {
+            return (numerator, denominator) == (4, 4);
+        }
+        self.time_signatures
+            .iter()
+            .all(|meter| *meter == (numerator, denominator))
+    }
 }
 
 impl FileNotes {
@@ -113,6 +129,7 @@ pub fn extract_notes_filtered(bytes: &[u8], filter: ChannelFilter) -> Result<Fil
     let mut result = FileNotes {
         ppq,
         tracks: Vec::with_capacity(smf.tracks.len()),
+        time_signatures: Vec::new(),
     };
 
     for track in &smf.tracks {
@@ -124,6 +141,11 @@ pub fn extract_notes_filtered(bytes: &[u8], filter: ChannelFilter) -> Result<Fil
             tick += event.delta.as_int();
             let (channel, message) = match event.kind {
                 TrackEventKind::Midi { channel, message } => (channel.as_int(), message),
+                TrackEventKind::Meta(MetaMessage::TimeSignature(numerator, power, _, _)) => {
+                    let denominator = 1u8.checked_shl(u32::from(power)).unwrap_or(0);
+                    result.time_signatures.push((numerator, denominator));
+                    continue;
+                }
                 _ => continue,
             };
             if !filter.keeps(channel) {
@@ -306,5 +328,16 @@ mod tests {
         assert_eq!(count(ChannelFilter::All), 1);
         assert_eq!(count(ChannelFilter::Drums), 1);
         assert_eq!(count(ChannelFilter::NoDrums), 0);
+    }
+
+    #[test]
+    fn meter_check_treats_missing_signature_as_four_four() {
+        let mut file = FileNotes::default();
+        assert!(file.meter_is(4, 4));
+        assert!(!file.meter_is(3, 4));
+        file.time_signatures = vec![(4, 4), (3, 4)];
+        assert!(!file.meter_is(4, 4));
+        file.time_signatures = vec![(3, 4)];
+        assert!(file.meter_is(3, 4));
     }
 }

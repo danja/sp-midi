@@ -1,16 +1,14 @@
 //! Generation harness: sample token streams from a checkpoint and render MIDI.
 
 use anyhow::{bail, Context, Result};
-use femto_gpt::tokenizer::Tokenizer;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use std::fs;
 use std::path::PathBuf;
 
 use crate::midi::write_notes_midi_on_channel;
-use crate::model::{build_model, load_checkpoint, MidiTokenizer, ModelConfig};
-use crate::runtime::{sample_next_token, SamplingOptions};
-use crate::tokens::{decode_stream, repair_tokens, VOCAB_SIZE};
+use crate::model::{build_model, load_checkpoint, ModelConfig};
+use crate::runtime::{generate_tokens, SamplingOptions};
 
 #[derive(Clone, Debug)]
 pub struct GenerateOptions {
@@ -51,8 +49,10 @@ pub fn generate(options: &GenerateOptions) -> Result<()> {
         bail!("checkpoint config does not match its sidecar");
     }
 
-    let tokenizer = MidiTokenizer::new();
-    let prompt = tokenizer.tokenize(&options.prompt);
+    let codec = config.codec()?;
+    let prompt = codec
+        .parse(&options.prompt)
+        .map_err(|error| anyhow::anyhow!("prompt: {error}"))?;
     if prompt.is_empty() {
         bail!("prompt must contain at least one token");
     }
@@ -60,32 +60,15 @@ pub fn generate(options: &GenerateOptions) -> Result<()> {
         bail!("prompt is longer than the model context");
     }
 
-    let mut counts = [0u32; VOCAB_SIZE];
-    for &token in &prompt {
-        if token < VOCAB_SIZE {
-            counts[token] = counts[token].saturating_add(1);
-        }
-    }
-    let mut last_token = *prompt.last().unwrap_or(&0);
-    let tokens = model.infer_with_sampler(
+    let tokens = generate_tokens(
+        &mut model,
+        codec.as_ref(),
         &mut rng,
         &prompt,
         options.count,
-        |_| {},
-        |rng, logits| {
-            let token = sample_next_token(rng, logits, last_token, &counts, sampling);
-            last_token = token;
-            if token < VOCAB_SIZE {
-                counts[token] = counts[token].saturating_add(1);
-            }
-            Ok(token)
-        },
+        sampling,
     )?;
-    let (repaired, dropped) = repair_tokens(&tokens);
-    let stream = tokenizer.untokenize(&repaired);
-    if dropped > 0 {
-        println!("Dropped {dropped} tokens that did not form valid note/rest pairs");
-    }
+    let stream = codec.render(&tokens);
 
     if let Some(parent) = options.output.parent() {
         fs::create_dir_all(parent)?;
@@ -93,13 +76,13 @@ pub fn generate(options: &GenerateOptions) -> Result<()> {
     fs::write(&options.output, &stream)
         .with_context(|| format!("writing {}", options.output.display()))?;
 
-    let notes = decode_stream(&stream).map_err(|error| anyhow::anyhow!(error))?;
+    let notes = codec.decode(&tokens);
     let midi_path = options.output.with_extension("mid");
     write_notes_midi_on_channel(&notes, &midi_path, options.channel)?;
 
     println!(
         "Wrote {} tokens to {}",
-        repaired.len(),
+        tokens.len(),
         options.output.display()
     );
     println!("Wrote {} notes to {}", notes.len(), midi_path.display());

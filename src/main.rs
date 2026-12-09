@@ -1,5 +1,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use sp_midi::codec::{CodecSpec, MetricSpec};
 use sp_midi::extract::{extract_manifest_with, validate_streams, ExtractOptions};
 use sp_midi::generate::{generate, GenerateOptions};
 use sp_midi::manifest::{
@@ -56,6 +57,27 @@ enum Command {
         /// Skip tracks with fewer notes than this after filtering.
         #[arg(long, default_value_t = 1)]
         min_notes: usize,
+        /// Token layout: `event` (v3 durations/rests) or `metric` (bars and
+        /// grid positions; drum kit classes when --channels drums).
+        #[arg(long, value_enum, default_value_t = CodecChoice::Event)]
+        codec: CodecChoice,
+        /// Metric codec grid resolution (must divide 96).
+        #[arg(long, default_value_t = 12)]
+        positions_per_quarter: u32,
+    },
+    /// Musical metrics (density, grid share, polyphony, bar repetition) for
+    /// token files or directories, e.g. training data vs generated samples.
+    Metrics {
+        /// `.tok` files or directories of them.
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// `codec.json` or a checkpoint's `.json` to decode with (default:
+        /// `codec.json` next to the inputs, else the event codec).
+        #[arg(long)]
+        codec: Option<PathBuf>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Check that every token stream decodes without grammar errors.
     Validate {
@@ -203,11 +225,29 @@ fn main() -> Result<()> {
             channels,
             grid,
             min_notes,
+            codec,
+            positions_per_quarter,
         } => {
+            let drums = channels == ChannelFilter::Drums;
+            let codec = match codec {
+                CodecChoice::Event => CodecSpec::Event {
+                    drum_lengths: drums,
+                },
+                CodecChoice::Metric => {
+                    let mut spec = if drums {
+                        MetricSpec::drums()
+                    } else {
+                        MetricSpec::melodic()
+                    };
+                    spec.positions_per_quarter = positions_per_quarter;
+                    CodecSpec::Metric(spec)
+                }
+            };
             let options = ExtractOptions {
                 channels,
                 grid,
                 min_notes,
+                codec,
             };
             let result =
                 extract_manifest_with(&manifest, &output_dir, &errors, &summary, &options)?;
@@ -283,6 +323,9 @@ fn main() -> Result<()> {
             decay,
         } => {
             let config = ModelConfig {
+                ..ModelConfig::for_codec(CodecSpec::for_tokens_dir(&tokens_dir)?)?
+            };
+            let config = ModelConfig {
                 num_tokens: context,
                 embedding_degree: embedding,
                 num_layers: layers,
@@ -290,7 +333,7 @@ fn main() -> Result<()> {
                 head_size: embedding / heads.max(1),
                 dropout,
                 seed,
-                ..ModelConfig::default()
+                ..config
             };
             let schedule = LrSchedule {
                 base: lr_base,
@@ -320,6 +363,34 @@ fn main() -> Result<()> {
                 schedule,
             };
             train(&config, &options)?;
+        }
+        Command::Metrics {
+            inputs,
+            codec,
+            json,
+        } => {
+            let spec = sp_midi::metrics::codec_for(&inputs, codec.as_deref())?;
+            let codec = spec.build()?;
+            let files = sp_midi::metrics::token_files(&inputs)?;
+            let streams = sp_midi::metrics::load_streams(codec.as_ref(), &files)?;
+            let metrics = sp_midi::metrics::compute(&streams);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&metrics)?);
+            } else {
+                println!("streams        {}", metrics.streams);
+                println!("notes          {}", metrics.notes);
+                println!("notes/bar      {:.2}", metrics.notes_per_bar);
+                println!("on 16th grid   {:.3}", metrics.grid16_share);
+                println!("polyphony      {:.2}", metrics.polyphony);
+                println!("repeat lag 1   {:.3}", metrics.repeat_1);
+                println!("repeat lag 4   {:.3}", metrics.repeat_4);
+                let top: Vec<String> = metrics
+                    .top_pitches
+                    .iter()
+                    .map(|(pitch, share)| format!("{pitch}:{share:.2}"))
+                    .collect();
+                println!("top pitches    {}", top.join(" "));
+            }
         }
         Command::Generate {
             checkpoint,
@@ -359,4 +430,10 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum CodecChoice {
+    Event,
+    Metric,
 }
