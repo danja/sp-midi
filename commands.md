@@ -106,8 +106,9 @@ cargo test --release            # checks the asset matches the vocabulary
 INSTALL=1 scripts/build-plugin.sh
 ```
 
-Set the plugin's `Output Channel` to 10 and `Density` to 0. Density fills gaps
-with pentatonic notes, which makes sense for melody but not for drums.
+Set the plugin's `Output Channel` to 10. On channel 10 the Density control adds
+ghost notes on the groove's most used kit piece (see `docs/infill.md`); 0 turns
+it off.
 
 ## 8. Optional: metric format (bars/beats) for comparison
 

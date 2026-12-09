@@ -3,6 +3,7 @@
 pub mod codec;
 pub mod extract;
 pub mod generate;
+pub mod infill;
 pub mod manifest;
 pub mod metrics;
 pub mod midi;

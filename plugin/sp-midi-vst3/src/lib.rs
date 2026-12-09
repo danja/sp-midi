@@ -17,6 +17,7 @@ use nice_plug_egui::{
 };
 use rand::rngs::StdRng;
 use rand::SeedableRng;
+use sp_midi::infill::Infill;
 use sp_midi::runtime::{
     model_from_bytes, sample_next_token, MusicEvent, MusicEventKind, SamplingOptions,
     StreamingDecoder,
@@ -473,129 +474,8 @@ fn voice_channel_number(base: u8, voice: u8) -> u8 {
     (base + voice % MAX_VOICES as u8) % 16
 }
 
-/// Turn raw decoded events into a denser monophonic line. Long notes are split
-/// into repeats and long rests are filled with short notes on a pentatonic
-/// offsets sequence. `density == 0` is a pass-through.
-struct DensityProcessor {
-    strength: f32,
-    max_ticks: u64,
-    fill_gap: u64,
-    last_pitch: u8,
-    note_index: usize,
-}
-
-impl DensityProcessor {
-    fn new(strength: f32) -> Self {
-        let mut processor = Self {
-            strength: 0.0,
-            max_ticks: TICKS_PER_QUARTER as u64,
-            fill_gap: TICKS_PER_QUARTER as u64 / 2,
-            last_pitch: 60,
-            note_index: 0,
-        };
-        processor.set_strength(strength);
-        processor
-    }
-
-    fn set_strength(&mut self, strength: f32) {
-        let strength = strength.clamp(0.0, 1.0);
-        if strength == self.strength {
-            return;
-        }
-        self.strength = strength;
-        self.max_ticks = (TICKS_PER_QUARTER - 72.0 * f64::from(strength))
-            .round()
-            .max(1.0) as u64;
-        self.fill_gap = (TICKS_PER_QUARTER / 2.0 - 24.0 * f64::from(strength))
-            .round()
-            .max(1.0) as u64;
-    }
-
-    fn filler_pitch(&mut self) -> u8 {
-        // Minor pentatonic offsets keep filler notes related to the last real
-        // pitch instead of scattering random notes across the keyboard.
-        const OFFSETS: [i16; 6] = [0, 3, 5, 7, 10, 12];
-        let offset = OFFSETS[self.note_index % OFFSETS.len()];
-        self.note_index = self.note_index.wrapping_add(1);
-        let pitch = (i16::from(self.last_pitch) + offset).clamp(36, 84) as u8;
-        self.last_pitch = pitch;
-        pitch
-    }
-
-    fn fill_gap(&mut self, start: u64, end: u64, out: &mut Vec<MusicEvent>) {
-        if self.strength <= 0.0 || end <= start {
-            return;
-        }
-        let mut cursor = start;
-        while cursor < end {
-            let remaining = end - cursor;
-            if remaining < self.fill_gap {
-                break;
-            }
-            let duration = remaining.min(self.max_ticks).max(1);
-            let pitch = self.filler_pitch();
-            out.push(MusicEvent {
-                tick: cursor,
-                kind: MusicEventKind::NoteOn {
-                    pitch,
-                    velocity: 0.8,
-                },
-            });
-            out.push(MusicEvent {
-                tick: cursor + duration,
-                kind: MusicEventKind::NoteOff { pitch },
-            });
-            cursor += self.fill_gap.max(duration);
-        }
-    }
-
-    fn process(&mut self, events: &[MusicEvent], start_tick: u64, out: &mut Vec<MusicEvent>) {
-        if self.strength <= 0.0 {
-            out.extend_from_slice(events);
-            return;
-        }
-        let mut cursor = start_tick;
-        let mut index = 0;
-        while index < events.len() {
-            match events[index].kind {
-                MusicEventKind::NoteOn { pitch, .. } => {
-                    self.fill_gap(cursor, events[index].tick, out);
-                    let end = match events.get(index + 1) {
-                        Some(next) if matches!(next.kind, MusicEventKind::NoteOff { .. }) => {
-                            next.tick.max(events[index].tick + 1)
-                        }
-                        _ => events[index].tick + 1,
-                    };
-                    self.last_pitch = pitch;
-                    let mut tick = events[index].tick;
-                    while tick < end {
-                        let duration = (end - tick).min(self.max_ticks).max(1);
-                        out.push(MusicEvent {
-                            tick,
-                            kind: MusicEventKind::NoteOn {
-                                pitch,
-                                velocity: 0.8,
-                            },
-                        });
-                        out.push(MusicEvent {
-                            tick: tick + duration,
-                            kind: MusicEventKind::NoteOff { pitch },
-                        });
-                        tick += duration;
-                    }
-                    cursor = end;
-                    index += 2;
-                }
-                MusicEventKind::NoteOff { .. } => index += 1,
-                MusicEventKind::Restart => {
-                    self.fill_gap(cursor, events[index].tick, out);
-                    cursor = events[index].tick;
-                    index += 1;
-                }
-            }
-        }
-    }
-}
+// Density infill (Euclidean fills on the line's grid, passing tones in its
+// own pitch set, drum ghosts) lives in `sp_midi::infill` with its tests.
 
 // Sampling is shared with the CLI in `sp_midi::runtime`.
 
@@ -746,7 +626,13 @@ fn generation_worker(
     let mut streams: Vec<StreamState> = (0..voice_count).map(|_| StreamState::new()).collect();
     let mut stream_id = 0u32;
     let mut next_voice = 0i32;
-    let mut density = DensityProcessor::new(params.density.value());
+    // One infill per voice: each learns its own line's pitch set and grid phase.
+    let new_infills = || -> Vec<Infill> {
+        (0..MAX_VOICES)
+            .map(|_| Infill::new(params.density.value()))
+            .collect()
+    };
+    let mut infills = new_infills();
     let mut last_control = shared.control.load(Ordering::SeqCst);
     let mut last_transport_revision = shared.transport_revision.load(Ordering::SeqCst);
 
@@ -772,6 +658,7 @@ fn generation_worker(
         let voices_changed = requested_voices != streams.len();
         if voices_changed {
             streams = (0..requested_voices).map(|_| StreamState::new()).collect();
+            infills = new_infills();
         }
 
         let control = shared.control.load(Ordering::SeqCst);
@@ -807,7 +694,12 @@ fn generation_worker(
             // already queued for the current one.
             seed_streams(&mut streams, seed_note);
         }
-        density.set_strength(params.density.value());
+        let output_base = channel_number(params.output_channel.value());
+        for (voice, infill) in infills.iter_mut().enumerate() {
+            infill.set_strength(params.density.value());
+            // A voice on MIDI channel 10 plays GM drums: ghost-note infill.
+            infill.set_drums(voice_channel_number(output_base, voice as u8) == 9);
+        }
 
         // A stopped DAW transport pauses generation. Standalone and hosts
         // without BBT info stay free-running, so the plugin remains usable.
@@ -934,7 +826,7 @@ fn generation_worker(
             stream.tick_offset.set(offset);
 
             let mut dense = Vec::new();
-            density.process(&converted, start_tick, &mut dense);
+            infills[voice_index].process(&converted, start_tick, &mut dense);
 
             // Density splitting/filling keeps note/off pairs adjacent, so a
             // single rolling voice ID is enough for this voice's note-offs.
@@ -2217,11 +2109,11 @@ mod tests {
         ];
 
         let mut pass = Vec::new();
-        DensityProcessor::new(0.0).process(&events, 0, &mut pass);
+        Infill::new(0.0).process(&events, 0, &mut pass);
         assert_eq!(pass, events);
 
         let mut dense = Vec::new();
-        DensityProcessor::new(0.5).process(&events, 0, &mut dense);
+        Infill::new(0.5).process(&events, 0, &mut dense);
         let onsets: Vec<u64> = dense
             .iter()
             .filter_map(|event| match event.kind {
@@ -2229,7 +2121,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(onsets, vec![0, 60, 120, 180, 192, 240]);
+        // The long note repeats on 8ths; the 192..240 gap gets one Euclidean
+        // fill on the half-bar (its strongest slot), passing from C towards D
+        // but snapped to the line's pitch set (only C so far).
+        assert_eq!(onsets, vec![0, 48, 96, 144, 192, 240]);
     }
 
     #[test]

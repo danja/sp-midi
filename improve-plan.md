@@ -195,7 +195,11 @@ suit periodic data. The candle core makes each a contained change in
 - [ ] Fix the Reaper crash (open: needs the panic log; editor `unwrap` on
       reopen is a suspect).
 - [ ] Generator uses the codec and core interfaces; KV-cache streaming.
-- [ ] Drum mode UI: class → note mapping, busyness and fill knobs, density off.
+- [x] Density infill replaced (`docs/infill.md`): Euclidean fills on the
+      line's own grid, passing tones in its own pitch set, drum ghosts on
+      channel 10, one infill per voice. The plugin code is updated but not
+      compiled here (needs nice-plug).
+- [ ] Drum mode UI: class → note mapping, busyness and fill knobs.
 
 ## Order of work
 
