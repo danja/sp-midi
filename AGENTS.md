@@ -89,6 +89,7 @@ src/
   tokens.rs        event-format (vocab v3) encoder/decoder and constants
   codec/           token formats: event (v3) and metric (bar/beat/slot), Vocab, Grammar
   runtime.rs       shared with the plugin: grammar mask, sampler, streaming decoder
+  session.rs       one generated part chunk by chunk on a tick timeline (used by wasm/)
   nn/              model cores: femto.rs (vendored femtoGPT), candle.rs (RoPE, KV cache),
                    lstm.rs (training) and lstm_cpu.rs (plain-Rust inference, no candle),
                    candle_train.rs (training loop shared by the candle cores),
@@ -102,8 +103,13 @@ src/
   extract.rs, manifest.rs   corpus preparation and splits
 plugin/sp-midi-vst3/   the VST3/CLAP plugin (nice-plug), embeds assets/model.bin (femtoGPT)
                        and assets/lstm.safetensors, picked by the Model menu
+wasm/                  wasm-bindgen wrapper (Generator) for the browser, own Cargo.lock
+web/                   the browser page: worker.js runs the model, app.js schedules, drums.js synthesizes
+.github/workflows/     plugin.yml (tests, Linux/Windows/macOS bundles, releases on v* tags),
+                       web.yml (wasm build, Pages from main)
 vendor/femto-gpt/      minimal femtoGPT fork
-scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, build-plugin.sh
+scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh,
+                       build-plugin.sh, bundle-plugin.sh
 examples/              experiment harnesses
 docs/                  design notes and experiment write-ups
 improve-plan.md        the phased plan with checkboxes and a progress log
@@ -124,12 +130,16 @@ cargo build --release --no-default-features   # the build the plugin uses
 cargo fmt -p sp-midi             # format the crate, not vendor/
 ```
 
-The plugin builds only where nice-plug is checked out at `~/github/nice-plug`
-(Danny's PC): `scripts/build-plugin.sh`, or `INSTALL=1 scripts/build-plugin.sh`
-to install. A cloud session can't compile it. When you change plugin code
-there, keep the change small, put the logic in the library with tests, check
-the file still parses (`rustfmt --edition 2021 --check
-plugin/sp-midi-vst3/src/lib.rs`), and tell Danny it's uncompiled.
+The plugin takes nice-plug from crates.io, so it builds anywhere with the
+Linux packages listed in `.github/workflows/plugin.yml`:
+`cargo test --release --manifest-path plugin/sp-midi-vst3/Cargo.toml`, then
+`scripts/bundle-plugin.sh` for bundles. Nobody can try it in a DAW from a
+cloud session, so say so when plugin behaviour changes.
+
+The wasm crate tests natively (`cargo test --release --manifest-path
+wasm/Cargo.toml`). Building it for the browser needs the
+`wasm32-unknown-unknown` target, which a cloud session may not be able to
+download; the Web workflow builds it on every push, so check that run.
 
 Data for quick experiments: unzip `data-preserve/sample-midi.zip` into
 `data/lmd-sample/`, then `sp-midi extract --channels drums` and

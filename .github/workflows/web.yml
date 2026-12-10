@@ -38,6 +38,11 @@ jobs:
           wasm-bindgen --target web --no-typescript --out-dir web/pkg \
             wasm/target/wasm32-unknown-unknown/release/sp_midi_wasm.wasm
           ls -la web web/pkg
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run both models from the wasm module
+        run: node scripts/web-smoke-test.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: sp-midi-web

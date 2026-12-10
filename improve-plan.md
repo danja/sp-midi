@@ -221,6 +221,12 @@ suit periodic data. The candle core makes each a contained change in
 - [ ] Density conditioning tokens at training time (Phase 4), then compare
       with the cap.
 - [ ] Drum mode UI: class → note mapping, busyness and fill knobs.
+- [x] CI builds for Linux, Windows and macOS (`.github/workflows/plugin.yml`,
+      `scripts/bundle-plugin.sh`), with nice-plug from crates.io. Windows and
+      macOS not yet tried in a DAW.
+- [x] Browser version (`wasm/`, `web/`): both plugin models in WebAssembly,
+      synthesized kit, Web MIDI out, MIDI download, Pages from main.
+- [ ] Plugin worker to use `session::Voice` instead of its own loop.
 
 ## Order of work
 
@@ -264,3 +270,6 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-10 (afternoon): plugin Model menu (Transformer or LSTM), both
   through `nn::embedded::EmbeddedModel`. Library tests pass; the plugin is
   uncompiled here.
+- 2026-12-10 (evening): nice-plug from crates.io, so the plugin builds and
+  its tests run in the cloud. CI bundles for three platforms; a browser
+  version on wasm with a shared `session::Voice`.

@@ -4,6 +4,14 @@ Run from the repo root on branch `drums-vocab-v3`; each block pastes as-is.
 Step times are from the 2-core cloud session; your PC is probably faster.
 Background for every step is in `improve-plan.md` and `docs/`.
 
+## 0. Turn on GitHub Pages and merge (once, in the browser)
+
+On GitHub, go to Settings > Pages and set Source to GitHub Actions. Then
+merge `drums-vocab-v3` into `main`. The Web workflow publishes the browser
+version to https://danja.github.io/sp-midi/ on each push to `main`. Builds
+of the plugin for Linux, Windows and macOS are on every Plugin workflow run
+under Actions; if you have a Windows or Mac machine to hand, try one.
+
 ## 1. Update and build (~5 min first time)
 
 ```sh
@@ -15,9 +23,10 @@ cargo build --release                      # includes the new candle core
 
 ## 2. Build the plugin and try it in Reaper
 
-The plugin hasn't been compiled since the infill, grammar and asset changes,
-or the new Model menu (the cloud session has no nice-plug). It adds `anyhow`
-as a dependency, so the first build fetches it if it isn't cached.
+The plugin now gets nice-plug 0.4.2 from crates.io instead of
+`~/github/nice-plug`, the same version as your checkout. It compiles and
+its tests pass in the cloud session, but nobody has run it in a DAW since
+the Model menu went in.
 
 ```sh
 INSTALL=1 scripts/build-plugin.sh

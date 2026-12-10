@@ -8,30 +8,38 @@ toward busier or sparser playing. The name is short for Stochastic Parrot for
 MIDI: it plays the kind of thing it heard in training, with variation, and
 nothing more clever than that.
 
-It's a research project, mostly about drums at the moment. There are no
-prebuilt binaries yet. It's developed on Linux and tested in Reaper.
+It's a research project, mostly about drums at the moment. It's developed on
+Linux and tested in Reaper. The Windows and macOS builds come from CI and haven't
+been tried in a DAW yet. There's also a browser version, the same
+models compiled to WebAssembly, at https://danja.github.io/sp-midi/.
 
 ![sp-midi architecture: training with the CLI, the live plugin, and the two plugin models](docs/architecture.svg)
 
-## Building and installing
+## Getting the plugin
 
-The plugin is built with [nice-plug](https://codeberg.org/RustAudio/nice-plug),
-which has to be checked out at `~/github/nice-plug` (change the paths in
-`plugin/sp-midi-vst3/Cargo.toml` if yours is elsewhere). Rust 1.100.1 is
-recent enough. The standalone app needs the JACK and ALSA development
-libraries.
+Every push builds Linux, Windows and macOS versions on GitHub Actions. Open
+the latest run of the Plugin workflow under the repository's Actions tab and
+download `sp-midi-linux-x86_64`, `sp-midi-windows-x86_64` or
+`sp-midi-macos-universal`. Tagged versions also go on the Releases page. Each
+zip holds `sp-midi.vst3`, `sp-midi.clap` and a standalone app. Copy the VST3
+to `~/.vst3` (Linux), `C:\Program Files\Common Files\VST3` (Windows) or
+`~/Library/Audio/Plug-Ins/VST3` (macOS), or the CLAP to the matching `CLAP`
+folder. The macOS build is signed ad hoc, not notarized, so macOS may block
+it until you run `xattr -dr com.apple.quarantine` on the bundle.
+
+To build it yourself you need Rust, and on Linux the ALSA, JACK and X11
+development packages (the list is in `.github/workflows/plugin.yml`).
+nice-plug comes from crates.io.
 
 ```sh
 git clone https://github.com/danja/sp-midi.git
 cd sp-midi
-INSTALL=1 scripts/build-plugin.sh       # builds and installs to ~/.vst3
+scripts/bundle-plugin.sh                # bundles in plugin/sp-midi-vst3/target/bundled
+INSTALL=1 scripts/build-plugin.sh       # Linux: build and install the VST3 to ~/.vst3
 ```
 
-Without `INSTALL=1` it only builds. The standalone app runs without a DAW:
-
-```sh
-plugin/sp-midi-vst3/target/release/sp-midi-vst3 --backend dummy
-```
+The standalone app runs without a DAW:
+`plugin/sp-midi-vst3/target/release/sp-midi-vst3 --backend dummy`.
 
 ## Using it
 
@@ -91,6 +99,25 @@ the last 64 tokens for each new one, about 10 ms a token. The LSTM carries a
 small state from token to token, about 0.09 ms. On the same data and at the
 same size the LSTM also came out ahead, with lower held-out loss and density
 closer to real drum parts (`docs/model-core.md`).
+
+## In the browser
+
+`web/` is a page that runs the same two models in WebAssembly, in a worker
+thread. It plays the parts on a small synthesized drum kit, can send them to
+a MIDI port through Web MIDI, draws the hits in lanes as they play, and saves
+what it played as a MIDI file. `wasm/` is the wasm-bindgen wrapper around the
+library (`Generator`, see `wasm/src/lib.rs`), so the models can be used from
+other JavaScript too. The Web workflow builds it on every push and publishes
+`main` to GitHub Pages. To run it locally:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+cargo build --release --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml
+wasm-bindgen --target web --no-typescript --out-dir web/pkg \
+  wasm/target/wasm32-unknown-unknown/release/sp_midi_wasm.wasm
+python3 -m http.server -d web 8000      # then open http://localhost:8000
+```
 
 ## Training your own models
 
