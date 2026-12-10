@@ -1,6 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use sp_midi::codec::{CodecSpec, MetricSpec, PositionStyle};
+use sp_midi::density::{DensityMode, DensityShaping};
 use sp_midi::extract::{extract_manifest_with, validate_streams, ExtractOptions};
 use sp_midi::generate::{generate, GenerateOptions};
 use sp_midi::manifest::{
@@ -197,6 +198,13 @@ enum Command {
         seed: u64,
         #[arg(long, default_value = "data/dev/sample.tok")]
         output: PathBuf,
+        /// Make the model play more often (0 = off, 1 = most). Event format.
+        #[arg(long, default_value_t = 0.0)]
+        density: f32,
+        /// How density works: cap (note/rest length limit, recommended), tilt
+        /// (soft bias towards short lengths), or both.
+        #[arg(long, value_enum, default_value_t = DensityMode::Cap)]
+        density_mode: DensityMode,
         /// MIDI channel 1..=16 for the rendered .mid (use 10 for drums).
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=16))]
         channel: u8,
@@ -445,6 +453,8 @@ fn main() -> Result<()> {
             seed,
             output,
             channel,
+            density,
+            density_mode,
         } => {
             let options = GenerateOptions {
                 checkpoint,
@@ -459,6 +469,7 @@ fn main() -> Result<()> {
                 seed,
                 output,
                 channel: channel - 1,
+                shaping: DensityShaping::new(density, density_mode),
             };
             generate(&options)?;
         }

@@ -25,10 +25,9 @@ INSTALL=1 scripts/build-plugin.sh
 In Reaper, check:
 
 - it loads and plays (it still uses its embedded femtoGPT model);
-- **Density** on a melodic voice: fills should stay in the line's key and on
-  the grid, with no upward drift;
-- **Output Channel 10** with Density up: soft ghost hits on the hats/snare,
-  never extra kicks.
+- **Density** (now default 0): raising it should make the model itself play
+  more often (it caps note and rest lengths: half bar at 0.25, beat at 0.5,
+  8th at 0.75, 16th at 1); no notes are invented after the fact.
 
 If the build fails, paste the first error.
 

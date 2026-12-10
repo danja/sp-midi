@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::midi::write_notes_midi_on_channel;
-use crate::nn::{generate_with, load_incremental};
+use crate::nn::{generate_shaped, load_incremental};
 use crate::runtime::SamplingOptions;
 
 #[derive(Clone, Debug)]
@@ -20,6 +20,8 @@ pub struct GenerateOptions {
     pub output: PathBuf,
     /// Zero-based MIDI channel for the rendered file (9 = GM drums).
     pub channel: u8,
+    /// Density shaping while sampling (event format).
+    pub shaping: crate::density::DensityShaping,
 }
 
 /// Generate a token stream, write it to disk, and render it as a MIDI file.
@@ -53,14 +55,16 @@ pub fn generate(options: &GenerateOptions) -> Result<()> {
         bail!("prompt is longer than the model context");
     }
 
-    let tokens = generate_with(
+    let tokens = generate_shaped(
         model.as_mut(),
         codec.as_ref(),
         &mut rng,
         &prompt,
         options.count,
         sampling,
-    )?;
+        options.shaping,
+    )?
+    .tokens;
     let stream = codec.render(&tokens);
 
     if let Some(parent) = options.output.parent() {

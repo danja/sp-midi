@@ -175,12 +175,12 @@ generated and thru notes. `Voice Stack` (default 2, up to 4) runs independent
 lines on consecutive channels from `Output Channel`, wrapping at 16; only the
 first line is seeded by a host NoteOn. Engine controls include softmax
 `Temperature` (default 0.9 T), `Top K` (40), `Top P` (0.92),
-`Repetition Penalty` (1.08), generated-note velocity, `Density` (default 0.5),
+`Repetition Penalty` (1.08), generated-note velocity, `Density` (default 0),
 chunk size, lookahead, incoming velocity gate, and seed. Sampling masks out tokens that would break the `N V D` / `R D` grammar.
-`Density = 0` passes tokens through unchanged; higher values split long notes on
-the grid and fill gaps with Euclidean rhythms on the line's own 16th grid, using
-passing tones from the line's own recent pitch set, or ghost notes on the most
-used kit piece for a voice on channel 10 (`docs/infill.md`).
+`Density = 0` plays the model's own density; higher values cap note and rest
+lengths while sampling (half bar at 0.25 down to a 16th at 1), so the model
+itself plays more often and still picks every pitch and drum
+(`docs/density.md`).
 The status strip shows clock/play state, queued-versus-sent/refused notes,
 triggers, voice count, stream, and last note. Counters are cumulative for the
 plugin instance, so render figures survive activation cycles. Raising `Voice Stack`

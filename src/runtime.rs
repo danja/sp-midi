@@ -103,6 +103,34 @@ pub fn sample_next_token<R: Rng>(
     })
 }
 
+/// [`sample_next_token`] with density shaping (tilt bias and length cap).
+pub fn sample_next_token_shaped<R: Rng>(
+    rng: &mut R,
+    logits: &[f32],
+    last_token: usize,
+    counts: &[u32; VOCAB_SIZE],
+    options: SamplingOptions,
+    shaping: crate::density::DensityShaping,
+) -> usize {
+    if shaping.is_off() {
+        return sample_next_token(rng, logits, last_token, counts, options);
+    }
+    let mut shaped = logits.to_vec();
+    shaping.shape(last_token, &mut shaped);
+    sample_masked(
+        rng,
+        &shaped,
+        |id| token_allowed(last_token, id) && shaping.allows(last_token, id),
+        counts,
+        options,
+    )
+    .unwrap_or(if token_allowed(last_token, EOS_ID) {
+        EOS_ID
+    } else {
+        DURATION_ID_START
+    })
+}
+
 /// Top-k/top-p sampling over the tokens `allowed` accepts, with a repetition
 /// penalty from `counts` (one entry per vocabulary ID). `None` if nothing is
 /// allowed.

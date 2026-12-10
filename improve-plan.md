@@ -203,6 +203,12 @@ suit periodic data. The candle core makes each a contained change in
       line's own grid, passing tones in its own pitch set, drum ghosts on
       channel 10, one infill per voice. The plugin code is updated but not
       compiled here (needs nice-plug).
+- [x] Density moved into sampling (`docs/density.md`): a length cap
+      (recommended, now the plugin's Density) and a logit tilt, measured
+      against the rule-based infill. The cap gives a smooth knob that keeps
+      the model's style; infill stays in the library.
+- [ ] Density conditioning tokens at training time (Phase 4), then compare
+      with the cap.
 - [ ] Drum mode UI: class → note mapping, busyness and fill knobs.
 
 ## Order of work

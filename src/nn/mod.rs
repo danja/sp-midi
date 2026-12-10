@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use crate::codec::{Codec, EOS_ID};
+use crate::density::DensityShaping;
 use crate::model::ModelConfig;
 use crate::runtime::{sample_masked, SamplingOptions};
 
@@ -112,7 +113,43 @@ pub fn generate_with<R: Rng>(
     count: usize,
     options: SamplingOptions,
 ) -> Result<Vec<usize>> {
+    Ok(generate_shaped(
+        model,
+        codec,
+        rng,
+        prompt,
+        count,
+        options,
+        DensityShaping::OFF,
+    )?
+    .tokens)
+}
+
+/// Tokens from [`generate_shaped`] and how likely the *unshaped* model finds
+/// the generated part: mean log-probability per generated token. Shaping that
+/// pushes the model far from its own distribution shows up as a drop.
+pub struct Generated {
+    pub tokens: Vec<usize>,
+    pub mean_log_prob: f64,
+}
+
+/// [`generate_with`] plus density shaping (event format only; other codecs
+/// ignore it).
+pub fn generate_shaped<R: Rng>(
+    model: &mut dyn IncrementalModel,
+    codec: &dyn Codec,
+    rng: &mut R,
+    prompt: &[usize],
+    count: usize,
+    options: SamplingOptions,
+    shaping: DensityShaping,
+) -> Result<Generated> {
     anyhow::ensure!(!prompt.is_empty(), "prompt must not be empty");
+    let shaping = if matches!(codec.spec(), crate::codec::CodecSpec::Event { .. }) {
+        shaping
+    } else {
+        DensityShaping::OFF
+    };
     let vocab_size = codec.vocab().len();
     let mut grammar = codec.grammar();
     let mut counts = vec![0u32; vocab_size];
@@ -127,15 +164,40 @@ pub fn generate_with<R: Rng>(
         tokens.push(token);
         logits = model.push(token)?;
     }
+    let mut log_prob_sum = 0.0f64;
     for _ in 0..count {
-        let token = sample_masked(rng, &logits, |id| grammar.allowed(id), &counts, options)
-            .unwrap_or(EOS_ID);
+        let last = *tokens.last().expect("prompt is not empty");
+        let mut shaped = logits.clone();
+        shaping.shape(last, &mut shaped);
+        let token = sample_masked(
+            rng,
+            &shaped,
+            |id| grammar.allowed(id) && shaping.allows(last, id),
+            &counts,
+            options,
+        )
+        .unwrap_or(EOS_ID);
+        log_prob_sum += log_softmax_at(&logits, token);
         grammar.push(token);
         counts[token] = counts[token].saturating_add(1);
         tokens.push(token);
         logits = model.push(token)?;
     }
-    Ok(tokens)
+    Ok(Generated {
+        tokens,
+        mean_log_prob: if count == 0 {
+            0.0
+        } else {
+            log_prob_sum / count as f64
+        },
+    })
+}
+
+/// `log softmax(logits)[index]`.
+fn log_softmax_at(logits: &[f32], index: usize) -> f64 {
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let sum: f64 = logits.iter().map(|&x| f64::from(x - max).exp()).sum();
+    f64::from(logits.get(index).copied().unwrap_or(f32::NEG_INFINITY) - max) - sum.ln()
 }
 
 /// Config sidecar of a checkpoint: `model.bin` / `model.safetensors` →

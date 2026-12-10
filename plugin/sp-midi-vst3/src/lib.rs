@@ -17,9 +17,9 @@ use nice_plug_egui::{
 };
 use rand::rngs::StdRng;
 use rand::SeedableRng;
-use sp_midi::infill::Infill;
+use sp_midi::density::{DensityMode, DensityShaping};
 use sp_midi::runtime::{
-    model_from_bytes, sample_next_token, MusicEvent, MusicEventKind, SamplingOptions,
+    model_from_bytes, sample_next_token_shaped, MusicEvent, MusicEventKind, SamplingOptions,
     StreamingDecoder,
 };
 use sp_midi::tokens::{
@@ -430,7 +430,7 @@ impl Default for PluginParams {
             self_feedback: BoolParam::new("Self Feedback", true),
             velocity: FloatParam::new("Velocity", 0.8, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_value_to_string(formatters::v2s_f32_rounded(2)),
-            density: FloatParam::new("Density", 0.5, FloatRange::Linear { min: 0.0, max: 1.0 })
+            density: FloatParam::new("Density", 0.0, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_value_to_string(formatters::v2s_f32_rounded(2)),
             velocity_gate: IntParam::new("Velocity Gate", 1, IntRange::Linear { min: 0, max: 127 }),
             chunk_size: IntParam::new(
@@ -474,8 +474,9 @@ fn voice_channel_number(base: u8, voice: u8) -> u8 {
     (base + voice % MAX_VOICES as u8) % 16
 }
 
-// Density infill (Euclidean fills on the line's grid, passing tones in its
-// own pitch set, drum ghosts) lives in `sp_midi::infill` with its tests.
+// Density is applied while sampling (`sp_midi::density`): the model plays
+// more often itself. The rule-based `sp_midi::infill` remains in the library
+// for experiments.
 
 // Sampling is shared with the CLI in `sp_midi::runtime`.
 
@@ -626,13 +627,6 @@ fn generation_worker(
     let mut streams: Vec<StreamState> = (0..voice_count).map(|_| StreamState::new()).collect();
     let mut stream_id = 0u32;
     let mut next_voice = 0i32;
-    // One infill per voice: each learns its own line's pitch set and grid phase.
-    let new_infills = || -> Vec<Infill> {
-        (0..MAX_VOICES)
-            .map(|_| Infill::new(params.density.value()))
-            .collect()
-    };
-    let mut infills = new_infills();
     let mut last_control = shared.control.load(Ordering::SeqCst);
     let mut last_transport_revision = shared.transport_revision.load(Ordering::SeqCst);
 
@@ -658,7 +652,6 @@ fn generation_worker(
         let voices_changed = requested_voices != streams.len();
         if voices_changed {
             streams = (0..requested_voices).map(|_| StreamState::new()).collect();
-            infills = new_infills();
         }
 
         let control = shared.control.load(Ordering::SeqCst);
@@ -694,12 +687,6 @@ fn generation_worker(
             // already queued for the current one.
             seed_streams(&mut streams, seed_note);
         }
-        let output_base = channel_number(params.output_channel.value());
-        for (voice, infill) in infills.iter_mut().enumerate() {
-            infill.set_strength(params.density.value());
-            // A voice on MIDI channel 10 plays GM drums: ghost-note infill.
-            infill.set_drums(voice_channel_number(output_base, voice as u8) == 9);
-        }
 
         // A stopped DAW transport pauses generation. Standalone and hosts
         // without BBT info stay free-running, so the plugin remains usable.
@@ -728,6 +715,10 @@ fn generation_worker(
             top_p: params.top_p.value().clamp(0.0, 1.0),
             repetition_penalty: params.repetition_penalty.value().clamp(1.0, 1.5),
         };
+        // Density makes the model itself play more often: note and rest
+        // lengths are capped (half bar at 0.25 down to a 16th at 1), and the
+        // model still picks every pitch and drum. See sp_midi::density.
+        let shaping = DensityShaping::new(params.density.value(), DensityMode::Cap);
         let chunk_size = params.chunk_size.value().clamp(16, 128) as usize;
         let velocity = params.velocity.value().clamp(0.0, 1.0);
         let self_feedback = params.self_feedback.value();
@@ -741,7 +732,6 @@ fn generation_worker(
         for (voice_index, stream) in streams.iter().enumerate() {
             let skip = Cell::new(stream.prompt.len());
             let start_offset = stream.tick_offset.get();
-            let start_tick = stream.global_tick();
             let raw: RefCell<Vec<MusicEvent>> = RefCell::new(Vec::new());
             let saw_eos = Cell::new(false);
             let mut counts = [0u32; VOCAB_SIZE];
@@ -789,7 +779,9 @@ fn generation_worker(
                         aborted.set(true);
                         return Ok(EOS_ID);
                     }
-                    let token = sample_next_token(rng, logits, last_token, &counts, sampling);
+                    let token = sample_next_token_shaped(
+                        rng, logits, last_token, &counts, sampling, shaping,
+                    );
                     last_token = token;
                     if token < VOCAB_SIZE {
                         counts[token] = counts[token].saturating_add(1);
@@ -825,11 +817,10 @@ fn generation_worker(
             }
             stream.tick_offset.set(offset);
 
-            let mut dense = Vec::new();
-            infills[voice_index].process(&converted, start_tick, &mut dense);
+            let dense = converted;
 
-            // Density splitting/filling keeps note/off pairs adjacent, so a
-            // single rolling voice ID is enough for this voice's note-offs.
+            // Decoded notes keep note/off pairs adjacent, so a single rolling
+            // voice ID is enough for this voice's note-offs.
             let mut active_id: Option<i32> = None;
             for event in dense {
                 let kind = match event.kind {
@@ -1293,7 +1284,7 @@ impl NiceEguiApp for SpMidiEditor {
                         &setter,
                         &self.params.density,
                         "Density",
-                        "0 = pass-through; higher splits long notes and fills gaps",
+                        "0 = the model's own density; higher caps note and rest lengths so it plays more often",
                     );
                     param_row(
                         right,
@@ -2079,52 +2070,6 @@ mod tests {
             sample_next_token(&mut rng, &logits, BOS_ID, &counts, options),
             NOTE_ID_START + 1
         );
-    }
-
-    #[test]
-    fn density_passes_through_at_zero_and_fills_gaps_at_half() {
-        let events = vec![
-            MusicEvent {
-                tick: 0,
-                kind: MusicEventKind::NoteOn {
-                    pitch: 60,
-                    velocity: 0.8,
-                },
-            },
-            MusicEvent {
-                tick: 192,
-                kind: MusicEventKind::NoteOff { pitch: 60 },
-            },
-            MusicEvent {
-                tick: 240,
-                kind: MusicEventKind::NoteOn {
-                    pitch: 62,
-                    velocity: 0.8,
-                },
-            },
-            MusicEvent {
-                tick: 241,
-                kind: MusicEventKind::NoteOff { pitch: 62 },
-            },
-        ];
-
-        let mut pass = Vec::new();
-        Infill::new(0.0).process(&events, 0, &mut pass);
-        assert_eq!(pass, events);
-
-        let mut dense = Vec::new();
-        Infill::new(0.5).process(&events, 0, &mut dense);
-        let onsets: Vec<u64> = dense
-            .iter()
-            .filter_map(|event| match event.kind {
-                MusicEventKind::NoteOn { .. } => Some(event.tick),
-                _ => None,
-            })
-            .collect();
-        // The long note repeats on 8ths; the 192..240 gap gets one Euclidean
-        // fill on the half-bar (its strongest slot), passing from C towards D
-        // but snapped to the line's pitch set (only C so far).
-        assert_eq!(onsets, vec![0, 48, 96, 144, 192, 240]);
     }
 
     #[test]
