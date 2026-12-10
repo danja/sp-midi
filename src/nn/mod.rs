@@ -11,7 +11,12 @@
 
 #[cfg(feature = "candle")]
 pub mod candle;
+#[cfg(feature = "candle")]
+pub mod candle_train;
 pub mod femto;
+#[cfg(feature = "candle")]
+pub mod lstm;
+pub mod lstm_cpu;
 
 use anyhow::{Context, Result};
 use rand::Rng;
@@ -33,6 +38,9 @@ pub enum Core {
     /// candle transformer (`.safetensors` checkpoints). Needs the `candle`
     /// cargo feature.
     Candle,
+    /// LSTM on candle (`.safetensors` checkpoints): constant cost per token,
+    /// fixed-size state. Needs the `candle` cargo feature.
+    Lstm,
 }
 
 /// Feed-forward activation ("transfer function") of the candle core.
@@ -222,6 +230,9 @@ pub fn load_incremental(checkpoint: &Path) -> Result<(Box<dyn IncrementalModel>,
         Core::Femto => Box::new(Windowed::new(femto::FemtoModel::load(checkpoint)?)),
         #[cfg(feature = "candle")]
         Core::Candle => Box::new(candle::CandleGpt::load(checkpoint)?),
+        // Inference uses the plain-Rust LSTM (same results, tested, faster,
+        // and available without candle).
+        Core::Lstm => Box::new(lstm_cpu::LstmCpu::load(checkpoint)?),
         #[cfg(not(feature = "candle"))]
         Core::Candle => anyhow::bail!(
             "{} is a candle checkpoint; rebuild with default features (`cargo build --release`)",

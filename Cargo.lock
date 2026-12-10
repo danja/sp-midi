@@ -1436,6 +1436,7 @@ dependencies = [
  "midly",
  "rand 0.8.8",
  "rayon",
+ "safetensors",
  "serde",
  "serde_json",
  "sha2",

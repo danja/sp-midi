@@ -14,7 +14,7 @@ pub trait IncrementalModel: LanguageModel {   // token-by-token, for streaming
 ```
 
 `generate` and `evaluate` load either core from the checkpoint's config
-(`"core": "femto" | "candle"`). `Windowed<M>` turns any `LanguageModel` into an
+(`"core": "femto" | "candle" | "lstm"`). `Windowed<M>` turns any `LanguageModel` into an
 `IncrementalModel` by recomputing the last window. That's how femtoGPT runs.
 
 ## femto (default)
@@ -167,3 +167,97 @@ about 1.1-1.2 while held-out loss ended worse than the small model's. Its
 samples have the data's density and polyphony but no repeating groove. Bigger
 models need more data (full Lakh) or regularisation; the candle core ignores
 `dropout` so far.
+
+## lstm (`--core lstm`)
+
+A plain LSTM language model, added to see whether a recurrent core suits the
+plugin better than a transformer. Training is in `src/nn/lstm.rs` on candle,
+sharing the loop in `src/nn/candle_train.rs` with the transformer (the
+`CandleTrainable` trait: same random windows, AdamW, LR schedule, checkpoint
+files and `Step:` output). Inference is in `src/nn/lstm_cpu.rs`, plain Rust
+with no candle, so it runs in the `--no-default-features` build the plugin
+uses. `LstmCpu::step` allocates nothing and costs the same for every token;
+the whole state is `2 × layers × hidden` floats.
+
+The model is a token embedding, `--layers` LSTM layers of `--hidden` units
+(0 means twice the embedding) and a linear head. The forget-gate bias starts
+at +1, embeddings at N(0, 1) and the head at 1/sqrt(hidden). With the small
+init values first tried (0.1 and 0.02) it didn't learn a toy bigram at all;
+the gradients were checked by finite differences and were right, the signal
+was just too small. Training uses windows of `--context` tokens from a zero
+state, so the state is only trained over that span, but at generation time it
+runs on without a limit. `--phase` and `--activation` aren't supported.
+
+```sh
+target/release/sp-midi train --core lstm --hidden 112 --layers 2 \
+  --tokens-dir data/drums/train-tokens --checkpoint data/drums/lstm/model.safetensors \
+  --steps 10000 --batch-size 8 --warmup 200 --decay 10000
+```
+
+### Against the transformer (Lakh sample, event format, 10000 steps)
+
+Both at about 210k parameters: the transformer is the usual 64 dim, 4 layers,
+4 heads; the LSTM is 64-dim embedding, 2 layers of 112 units (209,488
+parameters). Batch 8, context 64, warmup 200, decay 10000, two seeds each.
+16 samples of 896 tokens per model at temperature 0.8 and repetition penalty
+1.0.
+
+| model | seed | loss/token | loss/note | notes/abar | empty | poly | rep1 | rep4 |
+|---|---|---|---|---|---|---|---|---|
+| transformer | 42 | 1.2807 | 4.559 | 9.0 | 0.10 | 1.23 | 0.66 | 0.63 |
+| transformer | 7 | 1.2985 | 4.622 | 5.7 | 0.06 | 1.25 | 0.56 | 0.42 |
+| LSTM | 42 | 1.2693 | 4.518 | 14.7 | 0.00 | 1.61 | 0.63 | 0.60 |
+| LSTM | 7 | 1.2594 | 4.483 | 19.0 | 0.06 | 1.52 | 0.60 | 0.54 |
+| data | | | | 18.8 | 0.11 | 1.96 | 0.68 | 0.70 |
+
+The LSTM has lower held-out loss in both seeds (mean 1.264 against 1.290; the
+gap between transformer seeds is 0.018, so this is past the noise floor). The
+bigger difference is musical: LSTM samples are close to the data's density
+(14.7 and 19.0 notes per active bar against 18.8) and have more simultaneous
+hits, where the transformer at this size plays about half as many notes.
+Repetition is about the same. Training is slower per step on 2 cores, about
+75-105 ms against 70 ms, because the recurrence runs token by token.
+
+This is one small corpus and one size. The transformer may pull ahead with
+more data, longer context or a bigger model, where attention has more to work
+with; the full-Lakh run should include an LSTM to check.
+
+### Cost per token
+
+`examples/core_latency.rs` times `IncrementalModel::push` over 1000 tokens
+after a reset, and `LstmCpu::step` for LSTM checkpoints. 2-core cloud
+machine, release build, all models 64 dim:
+
+| core | tokens/s | mean µs | p99 µs |
+|---|---|---|---|
+| femtoGPT, windowed (4 layers) | 96 | 10368 | 14605 |
+| candle transformer, KV cache (4 layers) | 1619 | 618 | 1061 |
+| candle transformer, 1 thread | 5283 | 189 | 379 |
+| LSTM via `push` (2 × 112) | 12522 | 80 | 101 |
+| LSTM `LstmCpu::step` | 10398-11830 | 85-96 | 155-210 |
+
+```sh
+cargo run --release --example core_latency -- \
+  data/lmd-sample/event/femto-2000/model.bin \
+  data/lmd-sample/event/candle-10000/model.safetensors \
+  data/lmd-sample/event/lstm-s42/model.safetensors --tokens 1000
+```
+
+`push` and `step` are the same code (push wraps step); the spread between
+their rows is timing noise. The LSTM is about 8 times faster than the cached
+candle transformer and 100 times faster than the windowed femtoGPT the plugin
+runs now. Its cost doesn't grow with position, and candle's multithreading
+makes the transformer slower at this size, which matters in a plugin. The
+stripped femtoGPT asset in `plugin/sp-midi-vst3/assets/` can't be timed this
+way because `FemtoModel::load` expects a full training checkpoint; a 2000-step
+femto checkpoint of the same shape stands in for it.
+
+### For the plugin
+
+An LSTM looks like the easiest route off femtoGPT. `LstmCpu::from_bytes`
+takes the safetensors bytes and the config, so the plugin can embed a
+checkpoint with `include_bytes!` as it does now, without pulling candle in.
+At about 85 µs a token, a bar at the data's density (about 3.6 tokens per
+note, so about 65 tokens) costs about 6 ms of one core, and the cost per token is fixed, so it could run on demand
+rather than ahead in a buffer. The state is a few KB, so saving it to branch
+or rewind is cheap. None of the plugin code has changed yet.

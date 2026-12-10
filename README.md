@@ -19,14 +19,16 @@ training, held-out evaluation, and generation of token streams and MIDI.
 
 Everything is built as swappable parts so ideas can be compared. There are two
 token formats (`event`, the default, and `metric` with bar and beat tokens),
-two model cores (the vendored femtoGPT and a candle transformer with rotary
-positions and a key-value cache), and a `metrics` command that measures
+three model cores (the vendored femtoGPT, a candle transformer with rotary
+positions and a key-value cache, and an LSTM whose inference is plain Rust), and a `metrics` command that measures
 generated music against the training data. The choices are recorded in
 `codec.json` and in each checkpoint, so later commands follow them.
 
 On the 405-file Lakh sample in `data-preserve/` the candle core reaches 23%
 lower held-out loss than femtoGPT at the same step count, trains about 8 times
-faster per step and generates about 14 times faster. Experiment results are
+faster per step and generates about 14 times faster. An LSTM of the same size
+beats the transformer on held-out loss there, plays closer to the data's
+density and runs at about 85 µs per token. Experiment results are
 written up in `docs/codecs.md`, `docs/model-core.md`, `docs/density.md` and
 `docs/infill.md`.
 
@@ -92,6 +94,8 @@ adds sin/cos features of song time at beat and bar periods, and `--activation
 snake` swaps GELU for Snake; neither beat plain GELU on the Lakh sample (see
 `docs/model-core.md`). Training resumes when the checkpoint exists and the
 config matches. Without `--core candle` it trains femtoGPT as before.
+`--core lstm --hidden 112 --layers 2` trains the LSTM at the same parameter
+count.
 
 ```sh
 target/release/sp-midi generate --checkpoint data/drums20k/small/model.safetensors \
@@ -135,8 +139,8 @@ the optimizer state from a femtoGPT checkpoint so it can go in the plugin.
 `plugin/sp-midi-vst3` embeds a femtoGPT checkpoint and generates notes on a
 background thread, sending them to the host's MIDI output with sample-accurate
 timing. The checkpoint in `assets/` is a 64-dim, 4-layer, vocab v3 model
-committed on 2026-12-08. It can't load candle checkpoints yet; that's the next
-big step in the plan.
+committed on 2026-12-08. It can't load candle or LSTM checkpoints yet. The LSTM
+is the likely next core for it, since its inference needs no candle.
 
 `Transport Sync` is on by default. In VST3/CLAP hosts it follows the DAW's
 tempo, play state and bar/beat position. Standalone, or in a host without

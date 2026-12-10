@@ -45,6 +45,9 @@ pub struct ModelConfig {
     /// periods) to every token's input. Candle core only.
     #[serde(default)]
     pub phase_features: bool,
+    /// LSTM units per layer (LSTM core only); 0 means 2 × `embedding_degree`.
+    #[serde(default)]
+    pub hidden_size: usize,
 }
 
 impl Default for ModelConfig {
@@ -72,6 +75,7 @@ impl ModelConfig {
             core: crate::nn::Core::Femto,
             activation: crate::nn::Activation::Gelu,
             phase_features: false,
+            hidden_size: 0,
         })
     }
 

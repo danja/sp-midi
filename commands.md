@@ -72,7 +72,18 @@ target/release/sp-midi train --core candle --embedding 128 --layers 6 --heads 8 
 
 Interrupted? Rerun the same command; it resumes from the last checkpoint.
 
-Optional third run, the big model with phase features (add `--phase`, use
+Then an LSTM of the same size as `small` (about 45 min). On the Lakh sample
+it beat the transformer, so this checks whether that holds with more data:
+
+```sh
+D=data/drums20k
+target/release/sp-midi train --core lstm --hidden 112 --layers 2 \
+  --tokens-dir $D/train-tokens --checkpoint $D/lstm/model.safetensors \
+  --steps 30000 --batch-size 8 --warmup 300 --decay 30000 --checkpoint-every 2000 \
+  2>&1 | tee $D/lstm.log
+```
+
+Optional extra run, the big model with phase features (add `--phase`, use
 `$D/big-phase/model.safetensors` and `$D/big-phase.log`).
 
 ## 5. Compare (~5 min)
@@ -85,29 +96,30 @@ D=data/drums20k
 SAMPLES=16 COUNT=896 TEMPERATURE=0.8 REPETITION_PENALTY=1.0 EVAL_STEPS=200 \
 bash scripts/compare-codecs.sh \
   $D/val-tokens,$D/small/model.safetensors \
-  $D/val-tokens,$D/big/model.safetensors
+  $D/val-tokens,$D/big/model.safetensors \
+  $D/val-tokens,$D/lstm/model.safetensors
 ```
 
 ## 6. Listen
 
 ```sh
 D=data/drums20k
-for m in small big; do
+for m in small big lstm; do
   target/release/sp-midi generate --checkpoint $D/$m/model.safetensors \
     --count 1500 --temperature 0.8 --repetition-penalty 1.0 --channel 10 \
     --seed 1 --output $D/$m/listen.tok
 done
 ```
 
-Open `data/drums20k/small/listen.mid` and `data/drums20k/big/listen.mid` in
-Reaper.
+Open `data/drums20k/small/listen.mid` and `data/drums20k/big/listen.mid` and
+`data/drums20k/lstm/listen.mid` in Reaper.
 
 ## 7. Send back
 
 Paste into the chat:
 
 - `summary.json` from step 3;
-- the last few `Step:` lines of `small.log` and `big.log`;
+- the last few `Step:` lines of `small.log`, `big.log` and `lstm.log`;
 - the table from step 5;
 - whether the plugin built and how Density sounds;
-- your impression of the two `listen.mid` files (attach them if you can).
+- your impression of the three `listen.mid` files (attach them if you can).

@@ -31,7 +31,8 @@ In practice:
   `src/codec/` (token formats behind the `Codec`, `Grammar` and
   `StreamDecoder` traits), `src/nn/` (model cores behind `LanguageModel` and
   `IncrementalModel`), `src/density.rs` (sampling-time shaping) and
-  `src/infill.rs` (post-hoc infill).
+  `src/infill.rs` (post-hoc infill). A new candle model implements
+  `CandleTrainable` and gets the training loop for free.
 - Choices that change what a model or token file means get recorded with the
   artifact: `codec.json` next to token directories, `codec`, `core`,
   `activation` and `phase_features` in a checkpoint's `.json`. Loading code
@@ -88,7 +89,9 @@ src/
   tokens.rs        event-format (vocab v3) encoder/decoder and constants
   codec/           token formats: event (v3) and metric (bar/beat/slot), Vocab, Grammar
   runtime.rs       shared with the plugin: grammar mask, sampler, streaming decoder
-  nn/              model cores: femto.rs (vendored femtoGPT) and candle.rs (RoPE, KV cache)
+  nn/              model cores: femto.rs (vendored femtoGPT), candle.rs (RoPE, KV cache),
+                   lstm.rs (training) and lstm_cpu.rs (plain-Rust inference, no candle),
+                   candle_train.rs (training loop shared by the candle cores)
   model.rs         ModelConfig (+ codec/core/activation/phase), femtoGPT checkpoints
   train.rs         femtoGPT training, dataset loading, LR schedule, evaluation
   generate.rs      CLI generation (any core, density shaping)

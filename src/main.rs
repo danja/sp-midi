@@ -118,8 +118,8 @@ enum Command {
     },
     /// Train or resume a femtoGPT model on the extracted token streams.
     Train {
-        /// Model implementation: femto (default) or candle (needs
-        /// built in by default; checkpoint should end in .safetensors).
+        /// Model implementation: femto (default), candle (transformer) or lstm.
+        /// candle and lstm checkpoints should end in .safetensors.
         #[arg(long, value_enum, default_value_t = Core::Femto)]
         core: Core,
         /// Feed-forward activation (snake needs --core candle).
@@ -129,6 +129,9 @@ enum Command {
         /// token (needs --core candle).
         #[arg(long)]
         phase: bool,
+        /// LSTM units per layer (--core lstm); 0 means 2 × --embedding.
+        #[arg(long, default_value_t = 0)]
+        hidden: usize,
         #[arg(long, default_value = "data/dev/tokens")]
         tokens_dir: PathBuf,
         #[arg(long, default_value = "data/dev/model.bin")]
@@ -324,8 +327,10 @@ fn main() -> Result<()> {
                 Core::Femto => evaluate_loss(&options)?,
                 #[cfg(feature = "candle")]
                 Core::Candle => sp_midi::nn::candle::evaluate_loss(&options)?,
+                #[cfg(feature = "candle")]
+                Core::Lstm => sp_midi::nn::lstm::evaluate_loss(&options)?,
                 #[cfg(not(feature = "candle"))]
-                Core::Candle => {
+                Core::Candle | Core::Lstm => {
                     anyhow::bail!("this build has no candle core; rebuild with default features (`cargo build --release`)")
                 }
             }
@@ -334,6 +339,7 @@ fn main() -> Result<()> {
             core,
             activation,
             phase,
+            hidden,
             tokens_dir,
             checkpoint,
             steps,
@@ -373,6 +379,7 @@ fn main() -> Result<()> {
                 core,
                 activation,
                 phase_features: phase,
+                hidden_size: hidden,
                 ..config
             };
             let schedule = LrSchedule {
@@ -406,8 +413,10 @@ fn main() -> Result<()> {
                 Core::Femto => train(&config, &options)?,
                 #[cfg(feature = "candle")]
                 Core::Candle => sp_midi::nn::candle::train(&config, &options)?,
+                #[cfg(feature = "candle")]
+                Core::Lstm => sp_midi::nn::lstm::train(&config, &options)?,
                 #[cfg(not(feature = "candle"))]
-                Core::Candle => {
+                Core::Candle | Core::Lstm => {
                     anyhow::bail!("this build has no candle core; rebuild with default features (`cargo build --release`)")
                 }
             }

@@ -10,23 +10,19 @@
 //! entries as the stream moves on: each new token costs one position, not a
 //! recompute of the whole window.
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use candle_core::{DType, Device, Module, Tensor, D};
 use candle_nn::{
-    loss::cross_entropy, ops::softmax, rotary_emb::rope, AdamW, Init, Linear, Optimizer,
-    ParamsAdamW, VarBuilder, VarMap,
+    loss::cross_entropy, ops::softmax, rotary_emb::rope, Init, Linear, VarBuilder, VarMap,
 };
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
-use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
-use std::time::Instant;
 
+use super::candle_train::{self, CandleTrainable};
 use super::{config_path, Core, IncrementalModel, LanguageModel};
 use crate::codec::{Codec, StreamDecoder};
-use crate::model::{MidiTokenizer, ModelConfig};
-use crate::train::{check_tokens_codec, load_dataset, EvaluateOptions, ShardOptions, TrainOptions};
+use crate::model::ModelConfig;
+use crate::train::{EvaluateOptions, TrainOptions};
 
 /// Rotary tables cover this many positions; past it the cache is rebuilt
 /// from the last window (rare: 16k tokens is several minutes of music).
@@ -157,11 +153,6 @@ pub struct CandleGpt {
     /// positions run out.
     history: Vec<usize>,
     tick_history: Vec<u64>,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct TrainState {
-    step: usize,
 }
 
 impl CandleGpt {
@@ -466,164 +457,56 @@ fn causal_mask(time: usize, device: &Device) -> Result<Tensor> {
     Ok(Tensor::from_vec(mask, (time, time), device)?)
 }
 
-/// Random windows of `context + 1` tokens (wrapping at the end), as femtoGPT
-/// samples them, with the song time of each input token.
-fn sample_windows<R: Rng>(
-    dataset: &[usize],
-    ticks: &[u64],
-    batch: usize,
-    context: usize,
-    rng: &mut R,
-) -> (Vec<usize>, Vec<u64>, Vec<usize>) {
-    let mut inputs = Vec::with_capacity(batch * context);
-    let mut input_ticks = Vec::with_capacity(batch * context);
-    let mut targets = Vec::with_capacity(batch * context);
-    for _ in 0..batch {
-        let start = rng.gen_range(0..dataset.len());
-        for offset in 0..context {
-            let index = (start + offset) % dataset.len();
-            inputs.push(dataset[index]);
-            input_ticks.push(ticks.get(index).copied().unwrap_or(0));
-            targets.push(dataset[(index + 1) % dataset.len()]);
-        }
+impl CandleTrainable for CandleGpt {
+    fn create(config: &ModelConfig) -> Result<Self> {
+        Self::new(config)
     }
-    (inputs, input_ticks, targets)
+
+    fn load(checkpoint: &Path) -> Result<Self> {
+        CandleGpt::load(checkpoint)
+    }
+
+    fn save(&self, checkpoint: &Path) -> Result<()> {
+        CandleGpt::save(self, checkpoint)
+    }
+
+    fn model_config(&self) -> &ModelConfig {
+        &self.config
+    }
+
+    fn vars(&self) -> Vec<candle_core::Var> {
+        self.varmap.all_vars()
+    }
+
+    fn loss(
+        &mut self,
+        inputs: &[usize],
+        ticks: &[u64],
+        targets: &[usize],
+        batch: usize,
+    ) -> Result<Tensor> {
+        CandleGpt::loss(self, inputs, ticks, targets, batch)
+    }
 }
 
-fn state_path(checkpoint: &Path) -> std::path::PathBuf {
-    checkpoint.with_extension("train.json")
-}
-
-/// Train (or resume) a candle model. Prints `Step: N Loss: X` lines like the
-/// femtoGPT trainer, so the scripts read both.
-///
-/// Resuming restores weights and the step count; AdamW moments start fresh.
+/// Train (or resume) the transformer; see [`candle_train::train`].
 pub fn train(config: &ModelConfig, options: &TrainOptions) -> Result<()> {
-    if options.steps == 0 || options.batch_size == 0 {
-        bail!("steps and batch_size must be positive");
-    }
-    check_tokens_codec(&options.tokens_dir, &config.codec)?;
-    let tokenizer = MidiTokenizer::for_config(config)?;
-    let (dataset, streams) = load_dataset(
-        &options.tokens_dir,
-        &tokenizer,
-        options.max_streams,
-        &options.shard,
-    )?;
-    ensure!(
-        dataset.len() > config.num_tokens,
-        "not enough tokens to train on"
-    );
-    let dataset_ticks = token_ticks(config.codec()?.as_ref(), &dataset);
-
-    let mut model = CandleGpt::new(config)?;
-    let mut state = TrainState::default();
-    if options.checkpoint.is_file() {
-        let saved = super::read_config(&options.checkpoint)?;
-        let mut wanted = model.config.clone();
-        wanted.seed = saved.seed;
-        if saved != wanted {
-            bail!(
-                "checkpoint {} has a different config; use a new path",
-                options.checkpoint.display()
-            );
-        }
-        model = CandleGpt::load(&options.checkpoint)?;
-        if let Ok(text) = fs::read_to_string(state_path(&options.checkpoint)) {
-            state = serde_json::from_str(&text)?;
-        }
-        println!(
-            "Resuming {} at step {}",
-            options.checkpoint.display(),
-            state.step
-        );
-    }
-    println!(
-        "candle core: {} parameters, {} tokens from {} streams",
-        model.parameter_count(),
-        dataset.len(),
-        streams
-    );
-
-    let mut optimizer = AdamW::new(
-        model.varmap.all_vars(),
-        ParamsAdamW {
-            lr: f64::from(options.schedule.rate(state.step)),
-            weight_decay: 0.01,
-            ..ParamsAdamW::default()
-        },
-    )?;
-    let mut rng = StdRng::seed_from_u64(config.seed ^ state.step as u64);
-    let save = |model: &CandleGpt, state: &TrainState| -> Result<()> {
-        model.save(&options.checkpoint)?;
-        fs::write(
-            state_path(&options.checkpoint),
-            serde_json::to_string(state)?,
-        )?;
-        Ok(())
-    };
-
-    for _ in 0..options.steps {
-        let started = Instant::now();
-        optimizer.set_learning_rate(f64::from(options.schedule.rate(state.step)));
-        let (inputs, ticks, targets) = sample_windows(
-            &dataset,
-            &dataset_ticks,
-            options.batch_size,
-            config.num_tokens,
-            &mut rng,
-        );
-        let loss = model.loss(&inputs, &ticks, &targets, options.batch_size)?;
-        optimizer.backward_step(&loss)?;
-        state.step += 1;
-        println!(
-            "Step: {} Loss: {} (Elapsed: {}ms)",
-            state.step,
-            loss.to_scalar::<f32>()?,
-            started.elapsed().as_millis()
-        );
-        if state.step.is_multiple_of(options.checkpoint_every.max(1)) {
-            save(&model, &state)?;
-            println!("Saved checkpoint at optimizer step {}", state.step);
-        }
-    }
-    save(&model, &state)?;
-    println!("Saved final checkpoint to {}", options.checkpoint.display());
-    Ok(())
+    candle_train::train::<CandleGpt>(config, options)
 }
 
-/// Held-out loss over random windows, printed as `Step: N Loss: X` lines.
+/// Held-out loss of a transformer checkpoint.
 pub fn evaluate_loss(options: &EvaluateOptions) -> Result<()> {
-    let mut model = CandleGpt::load(&options.checkpoint)?;
-    let config = model.config.clone();
-    check_tokens_codec(&options.tokens_dir, &config.codec)?;
-    let tokenizer = MidiTokenizer::for_config(&config)?;
-    let (dataset, _) = load_dataset(
-        &options.tokens_dir,
-        &tokenizer,
-        None,
-        &ShardOptions::default(),
-    )?;
-    let dataset_ticks = token_ticks(config.codec()?.as_ref(), &dataset);
-    let mut rng = StdRng::seed_from_u64(0xe7a1);
-    for step in 1..=options.steps {
-        let (inputs, ticks, targets) = sample_windows(
-            &dataset,
-            &dataset_ticks,
-            options.batch_size,
-            config.num_tokens,
-            &mut rng,
-        );
-        let loss = model.loss(&inputs, &ticks, &targets, options.batch_size)?;
-        println!("Step: {step} Loss: {}", loss.to_scalar::<f32>()?);
-    }
-    Ok(())
+    candle_train::evaluate_loss::<CandleGpt>(options)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::candle_train::sample_windows;
     use super::*;
     use crate::codec::CodecSpec;
+    use candle_nn::{AdamW, Optimizer, ParamsAdamW};
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
 
     fn tiny() -> ModelConfig {
         ModelConfig {

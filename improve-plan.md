@@ -115,6 +115,14 @@ candle and write a small inference-only forward pass with a KV cache by hand.
 - [ ] More samples per comparison (8 × 896 tokens gives about ±0.05 noise on
       repetition), or several seeds per model.
 - [ ] Plugin: embed a candle checkpoint and stream with the cache.
+- [x] LSTM core (`--core lstm`, `docs/model-core.md`): candle training through
+      a shared `CandleTrainable` loop, plain-Rust inference (`LstmCpu`) with
+      no candle. At 210k parameters it beats the transformer on held-out loss
+      (1.264 against 1.290, two seeds each) and gets close to the data's
+      density, at about 85 µs per token.
+- [ ] LSTM on full Lakh alongside the transformer runs.
+- [ ] Plugin: embed an `LstmCpu` checkpoint (`from_bytes`, no candle) in
+      place of femtoGPT.
 - [ ] Switch the default core once it matches or beats femtoGPT; keep femtoGPT
       behind a feature flag for one release.
 
@@ -246,3 +254,7 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-09 (late): new density infill (Euclidean, grid phase, empirical
   pitch set, drum ghosts by role) replaces the pentatonic filler. 1.2M-param
   model overfits the Lakh sample.
+- 2026-12-10: LSTM core. Same size as the transformer, lower held-out loss in
+  both seeds, near-data density, 8 times faster per token than the cached
+  transformer and 100 times faster than femtoGPT. Inference is plain Rust, so
+  it fits the plugin without candle.

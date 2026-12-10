@@ -24,5 +24,7 @@ rayon = "1.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# Reads candle checkpoints without candle (plain-Rust LSTM inference).
+safetensors = "0.8"
 candle-core = { version = "0.11", optional = true }
 candle-nn = { version = "0.11", optional = true }
