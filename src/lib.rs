@@ -11,5 +11,6 @@ pub mod midi;
 pub mod model;
 pub mod nn;
 pub mod runtime;
+pub mod session;
 pub mod tokens;
 pub mod train;

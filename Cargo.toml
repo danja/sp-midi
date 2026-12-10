@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Stochastic Parrot for MIDI: data preparation and tiny transformer harness"
 license = "MIT"
-exclude = ["plugin"]
+exclude = ["plugin", "wasm", "web"]
 
 [features]
 # The candle transformer core (src/nn/candle.rs) is on by default, so every

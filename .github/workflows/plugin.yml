@@ -1,0 +1,87 @@
+# Tests the library, then builds the plugin as VST3 and CLAP bundles (plus the
+# standalone app) for Linux, Windows and macOS. Each build is kept as a
+# workflow artifact. Pushing a tag like v0.1.0 also makes a GitHub release
+# with the three zips attached.
+name: Plugin
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Library tests
+        run: cargo test --release
+      - name: Build without candle (as the plugin does)
+        run: cargo build --release --no-default-features
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: linux-x86_64
+          - os: windows-latest
+            name: windows-x86_64
+          - os: macos-latest
+            name: macos-universal
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'x86_64-apple-darwin,aarch64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: plugin/sp-midi-vst3
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libx11-dev \
+            libx11-xcb-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
+            libxcb1-dev libxcb-icccm4-dev libxcb-dri2-0-dev
+      - name: Plugin tests
+        if: runner.os == 'Linux'
+        run: cargo test --release --manifest-path plugin/sp-midi-vst3/Cargo.toml
+      - name: Build and bundle
+        shell: bash
+        run: DIST=dist/sp-midi-${{ matrix.name }} bash scripts/bundle-plugin.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sp-midi-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Zip each platform
+        run: |
+          cd dist
+          for dir in sp-midi-*; do zip -qr "$dir.zip" "$dir"; done
+          ls -la
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true

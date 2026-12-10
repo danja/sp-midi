@@ -1,0 +1,24 @@
+[package]
+name = "sp-midi-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "sp-midi models and sampler for the browser, via wasm-bindgen"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+rand = "0.8.5"
+# rand pulls in getrandom; in the browser it has to use the JS crypto API.
+getrandom = { version = "0.2", features = ["js"] }
+# Without candle, as in the plugin: the browser runs the femtoGPT and LSTM
+# checkpoints embedded from plugin/sp-midi-vst3/assets/.
+sp-midi = { path = "..", default-features = false }
+wasm-bindgen = "0.2"
+
+[profile.release]
+lto = true
+opt-level = 3

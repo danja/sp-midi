@@ -18,12 +18,15 @@ rand = "0.8.5"
 # Without the candle core (on by default for the CLI): the plugin embeds a
 # femtoGPT checkpoint and stays light to build.
 sp-midi = { path = "../..", default-features = false }
-# Local nice-plug checkout from https://codeberg.org/RustAudio/nice-plug.
-# Change these paths if your checkout lives elsewhere.
-nice-plug = { path = "/home/danny/github/nice-plug/crates/nice-plug", default-features = false, features = [
+# nice-plug from crates.io. To build against a local checkout instead, add
+# to this file:
+#   [patch.crates-io]
+#   nice-plug = { path = "/path/to/nice-plug/crates/nice-plug" }
+#   nice-plug-egui = { path = "/path/to/nice-plug/crates/nice-plug-egui" }
+nice-plug = { version = "0.4.2", default-features = false, features = [
   "editor",
   "vst3",
   "standalone",
   "tracing-subscriber",
 ] }
-nice-plug-egui = { path = "/home/danny/github/nice-plug/crates/nice-plug-egui" }
+nice-plug-egui = "0.6.0"

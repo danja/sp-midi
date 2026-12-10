@@ -1,0 +1,62 @@
+# Builds the model runtime to WebAssembly and the page in web/. Every push
+# keeps the built site as a workflow artifact; pushes to main also publish it
+# to GitHub Pages (Settings > Pages > Source: GitHub Actions).
+name: Web
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wasm
+      - name: Native tests of the wasm crate
+        run: cargo test --release --manifest-path wasm/Cargo.toml
+      - name: wasm-bindgen version from the lock file
+        id: bindgen
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' wasm/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - name: Build the wasm module
+        run: |
+          cargo build --release --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml
+          wasm-bindgen --target web --no-typescript --out-dir web/pkg \
+            wasm/target/wasm32-unknown-unknown/release/sp_midi_wasm.wasm
+          ls -la web web/pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sp-midi-web
+          path: web/
+      - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: web/
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
