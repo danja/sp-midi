@@ -16,10 +16,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
-# candle checkpoints (.safetensors) need the candle feature.
-features=()
-if [[ "$*" == *.safetensors* ]]; then features=(--features candle); fi
-cargo build --release --quiet "${features[@]}"
+cargo build --release --quiet
 B=target/release/sp-midi
 EVAL_STEPS="${EVAL_STEPS:-100}"
 COUNT="${COUNT:-448}"

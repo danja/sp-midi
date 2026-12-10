@@ -7,8 +7,10 @@ license = "MIT"
 exclude = ["plugin"]
 
 [features]
-default = []
-# The candle transformer core (src/nn/candle.rs): `cargo build --features candle`.
+# The candle transformer core (src/nn/candle.rs) is on by default, so every
+# script's plain `cargo build` can train and load candle checkpoints. The
+# plugin turns default features off (it embeds a femtoGPT model).
+default = ["candle"]
 candle = ["dep:candle-core", "dep:candle-nn"]
 
 [dependencies]

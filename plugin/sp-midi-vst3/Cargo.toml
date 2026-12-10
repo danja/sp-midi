@@ -14,7 +14,9 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 egui = { version = "0.37.0", features = ["default_fonts"] }
 rand = "0.8.5"
-sp-midi = { path = "../.." }
+# Without the candle core (on by default for the CLI): the plugin embeds a
+# femtoGPT checkpoint and stays light to build.
+sp-midi = { path = "../..", default-features = false }
 # Local nice-plug checkout from https://codeberg.org/RustAudio/nice-plug.
 # Change these paths if your checkout lives elsewhere.
 nice-plug = { path = "/home/danny/github/nice-plug/crates/nice-plug", default-features = false, features = [

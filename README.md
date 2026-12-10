@@ -88,7 +88,7 @@ polyphony, bar repetition) for data or generated samples, and
 
 ### Model cores
 
-`train --core candle` (build with `--features candle`) trains a new
+`train --core candle` (built in by default) trains a new
 transformer core (rotary positions, KV cache) in place of femtoGPT. On the
 synthetic drums it trained 8× faster per step, reached 23% lower held-out loss
 and generated 14× faster. `generate`, `evaluate` and the scripts pick the core

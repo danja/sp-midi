@@ -162,7 +162,7 @@ pub fn load_incremental(checkpoint: &Path) -> Result<(Box<dyn IncrementalModel>,
         Core::Candle => Box::new(candle::CandleGpt::load(checkpoint)?),
         #[cfg(not(feature = "candle"))]
         Core::Candle => anyhow::bail!(
-            "{} is a candle checkpoint; rebuild with `--features candle`",
+            "{} is a candle checkpoint; rebuild with default features (`cargo build --release`)",
             checkpoint.display()
         ),
     };

@@ -22,7 +22,7 @@ pub trait IncrementalModel: LanguageModel {   // token-by-token, for streaming
 The vendored femtoGPT: fixed sinusoidal positions, `.bin` checkpoints. No
 cache, so every token recomputes the whole window.
 
-## candle (`--features candle`)
+## candle (default cargo feature `candle`)
 
 `src/nn/candle.rs`, on Hugging Face's candle crate:
 
@@ -39,7 +39,7 @@ cache, so every token recomputes the whole window.
   restart.
 
 ```sh
-cargo build --release --features candle
+cargo build --release            # candle is a default feature
 target/release/sp-midi train --core candle --tokens-dir data/drums/train-tokens \
   --checkpoint data/drums/candle/model.safetensors --steps 15000
 ```

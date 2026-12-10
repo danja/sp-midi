@@ -118,7 +118,7 @@ enum Command {
     /// Train or resume a femtoGPT model on the extracted token streams.
     Train {
         /// Model implementation: femto (default) or candle (needs
-        /// `--features candle`; checkpoint should end in .safetensors).
+        /// built in by default; checkpoint should end in .safetensors).
         #[arg(long, value_enum, default_value_t = Core::Femto)]
         core: Core,
         /// Feed-forward activation (snake needs --core candle).
@@ -318,7 +318,7 @@ fn main() -> Result<()> {
                 Core::Candle => sp_midi::nn::candle::evaluate_loss(&options)?,
                 #[cfg(not(feature = "candle"))]
                 Core::Candle => {
-                    anyhow::bail!("rebuild with `--features candle` for the candle core")
+                    anyhow::bail!("this build has no candle core; rebuild with default features (`cargo build --release`)")
                 }
             }
         }
@@ -400,7 +400,7 @@ fn main() -> Result<()> {
                 Core::Candle => sp_midi::nn::candle::train(&config, &options)?,
                 #[cfg(not(feature = "candle"))]
                 Core::Candle => {
-                    anyhow::bail!("rebuild with `--features candle` for the candle core")
+                    anyhow::bail!("this build has no candle core; rebuild with default features (`cargo build --release`)")
                 }
             }
         }

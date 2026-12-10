@@ -10,7 +10,7 @@ Background for every step is in `improve-plan.md` and `docs/`.
 git checkout drums-vocab-v3 && git pull
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo test --release
-cargo build --release --features candle    # the new model core
+cargo build --release                      # includes the new candle core
 ```
 
 ## 2. Build the plugin and try it in Reaper
@@ -50,6 +50,10 @@ cat data/drums20k/summary.json
 ```
 
 ## 4. Train two candle models (small ~30 min, big ~1.5 h)
+
+If you pulled before 10 December, run `git pull && cargo build --release`
+first: the earlier scripts rebuilt the CLI without the candle core, which
+made `--core candle` fail.
 
 Same data and schedule; only the size differs. The question is whether more
 data lets the bigger model win instead of overfitting.
