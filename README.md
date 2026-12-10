@@ -2,50 +2,57 @@
 
 **MIDI GPT VST**
 
-Data preparation and harnesses for a tiny
-transformer trained on the [Lakh MIDI Dataset](https://colinraffel.com/projects/lmd/#get).
+Small transformers trained on the
+[Lakh MIDI Dataset](https://colinraffel.com/projects/lmd/#get), played live in
+a VST3/CLAP plugin. The current focus is drums.
 
-See [docs/index.md](docs/index.md) for the living design documents.
+The design docs are indexed in [docs/index.md](docs/index.md), the plan with
+its progress log is [improve-plan.md](improve-plan.md), and the next things to
+run are in [commands.md](commands.md). AI assistants should start with
+[AGENTS.md](AGENTS.md). Docs follow [docs/danify.md](docs/danify.md).
 
 ## Status
 
-The full dev path is wired end to end: inventory → seeded manifest → strict MIDI
-extraction → token validation → deterministic train/validation split → femtoGPT
-training/checkpoints → token stream and MIDI generation → held-out evaluation.
+The whole path works end to end: inventory, seeded manifest, strict MIDI
+extraction, token validation, a deterministic train/validation split,
+training, held-out evaluation, and generation of token streams and MIDI.
 
-The token format is **vocab v3**: 167 symbols with note triples `N V D`
-(pitch, velocity bin, duration), rest pairs `R D`, and an `S` prefix for a note
-that starts together with the next one (chords, simultaneous drum hits).
-Velocity is quantized to 8 bins and durations use 26 buckets up to 8192 ticks.
-V3 fixes a v2 encoder bug where simultaneous notes were serialized one after
-another and timing drifted for the rest of the track, so **v2 token streams and
-checkpoints must be re-extracted and retrained**; the v1/v2 loss figures below
-were measured on drifted data.
+Everything is built as swappable parts so ideas can be compared. There are two
+token formats (`event`, the default, and `metric` with bar and beat tokens),
+two model cores (the vendored femtoGPT and a candle transformer with rotary
+positions and a key-value cache), and a `metrics` command that measures
+generated music against the training data. The choices are recorded in
+`codec.json` and in each checkpoint, so later commands follow them.
 
-Prior v1 dev runs reached held-out loss `2.93` (1.5k), `2.76` (5k/7.5k), `2.44`
-(10k/15k), `1.80` (25k/37k), and `1.63` (50k/75k). Those results are useful as
-baselines, but a full v2 training run is needed before comparing quality.
+On the 405-file Lakh sample in `data-preserve/` the candle core reaches 23%
+lower held-out loss than femtoGPT at the same step count, trains about 8 times
+faster per step and generates about 14 times faster. Experiment results are
+written up in `docs/codecs.md`, `docs/model-core.md`, `docs/density.md` and
+`docs/infill.md`.
 
-The live plugin samples from raw logits with a grammar mask, softmax
-temperature, top-k/top-p and repetition penalty; the CLI keeps the legacy
-CDF-cutoff sampler. The embedded plugin checkpoint is currently a tiny v2 smoke
-checkpoint for build/test compatibility; replace it with a trained v2 checkpoint
-before musical evaluation.
+The `event` format is vocab v3: 167 symbols, with notes as `N V D` (pitch,
+velocity bin, duration), rests as `R D`, and an `S` prefix for a note that
+starts together with the next one. Velocity has 8 bins and durations 26 buckets
+up to 8192 ticks. V3 fixed a v2 bug where simultaneous notes were written one
+after another and timing drifted for the rest of the track, so v2 token files
+and checkpoints need re-extracting and retraining. Loss figures from v1 and v2
+runs aren't comparable with v3.
 
 ## Setup
 
-Rust is installed at `~/.cargo/bin`. If `cargo` is not on your PATH:
+Rust is at `~/.cargo/bin`. If `cargo` isn't on your PATH:
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
+cargo build --release      # the CLI, including the candle core
+cargo test --release
 ```
 
-The LMD-full files are expected in `data/lmd_full` (gitignored). A minimal
-femtoGPT v0.2.0 fork is vendored at `vendor/femto-gpt`, so no sibling checkout
-is needed. It adds only `GPT::infer_with_sampler`; the CLI still uses upstream's
-legacy `GPT::infer` CDF-cutoff sampler.
+LMD-full goes in `data/lmd_full` (gitignored). A minimal femtoGPT v0.2.0 fork
+is vendored at `vendor/femto-gpt`. It adds `GPT::infer_with_sampler`, which the
+plugin and the femtoGPT adapter use.
 
-## Data pipeline
+## Data
 
 ```sh
 cargo run --release -- inventory         # write data/inventory.txt
@@ -55,146 +62,122 @@ cargo run --release -- validate          # check every token stream decodes
 cargo run --release -- split-validation  # 90/10 hashed split into train-/val-tokens
 ```
 
-### Drums only
-
-`extract --channels drums` keeps only GM percussion (MIDI channel 10);
-`--channels no-drums` is the complement for melodic models. In drum mode each
-hit's `D` is the time to the next hit (drum note-offs are arbitrary), so the
-stream carries pure rhythm. `--grid 4` snaps onsets to 32nds/16th triplets and
-`--min-notes` drops short fragments. `scripts/prepare-drums.sh` wraps this:
+`extract --channels drums` keeps only GM percussion (MIDI channel 10), and
+`--channels no-drums` keeps the rest. In drum mode each hit's `D` is the time
+to the next hit, since drum note-offs are arbitrary. `--grid 4` snaps onsets to
+32nds and 16th triplets, and `--min-notes` drops short fragments.
+`scripts/prepare-drums.sh` does all of this for a slice of Lakh:
 
 ```sh
-COUNT=10000 bash scripts/prepare-drums.sh       # data/drums/{tokens,train-tokens,val-tokens}
-TOKENS_DIR=data/drums/train-tokens VALIDATION_DIR=data/drums/val-tokens \
-  RUNS_DIR=data/drums/runs RUN_NAME=drums-15000 STEPS=15000 MIDI_CHANNEL=10 \
-  bash scripts/train-dev.sh
+DATA_DIR=data/drums20k COUNT=20000 bash scripts/prepare-drums.sh
 ```
 
-`generate --channel 10` (or `MIDI_CHANNEL=10` in the script) renders samples on
-the drum channel so any GM player uses a kit.
-
-### Token formats
-
-`extract --codec event|metric` picks the token layout; the choice is recorded
-in `codec.json` and in checkpoints, so training and generation follow it
-automatically. `metric` writes bar, beat and slot tokens instead of durations
-(and 9 kit classes for drums). On synthetic drums it learned faster early but
-`event` was ahead by 2000 steps, so `event` stays the default. See
+`extract --codec metric` writes bar, beat and slot tokens instead of durations,
+with the kit folded into 9 classes for drums. On real drums the `event` format
+generated much more convincing grooves, so `event` stays the default. See
 `docs/codecs.md`.
-`sp-midi metrics DIR...` reports musical statistics (notes per bar, grid share,
-polyphony, bar repetition) for data or generated samples, and
-`scripts/compare-codecs.sh` puts runs side by side. The plugin still plays the
-`event` format only.
-
-### Model cores
-
-`train --core candle` (built in by default) trains a new
-transformer core (rotary positions, KV cache) in place of femtoGPT. On the
-synthetic drums it trained 8× faster per step, reached 23% lower held-out loss
-and generated 14× faster. `generate`, `evaluate` and the scripts pick the core
-from the checkpoint. See `docs/model-core.md`.
 
 ## Training and generation
 
-For a full dev run with logs, checkpoints and samples:
+The candle core is the one to use for new work:
 
 ```sh
-scripts/train-dev.sh                 # 1500 steps, batch 8, full dev corpus
-STEPS=200 BATCH_SIZE=4 RUN_NAME=quick scripts/train-dev.sh
+target/release/sp-midi train --core candle \
+  --tokens-dir data/drums20k/train-tokens --checkpoint data/drums20k/small/model.safetensors \
+  --steps 30000 --batch-size 8 --warmup 300 --decay 30000 --checkpoint-every 2000
 ```
 
-Everything is overridable by environment variable (`STEPS`, `BATCH_SIZE`,
-`SEED`, `CONTEXT`, `TEMPERATURES`, `MAX_STREAMS`, `VALIDATION_DIR`,
-`SELECT_BEST`, `EVAL_STEPS`, `SHARD_INDEX`, `SHARD_COUNT`, ...).
-`SHARD_COUNT`/`SHARD_INDEX` split the sorted token files across processes so
-larger-than-memory corpora can be trained in segments. `TEMPERATURES` defaults
-to `0.8 0.95 1.0`; femtoGPT treats temperature as a CDF cutoff, so values above
-1 are rejected.
-Outputs go to
-`data/dev/runs/<RUN_NAME>/`. For a held-out evaluation with best-checkpoint
-selection:
+`--embedding`, `--layers`, `--heads` and `--context` set the shape. `--phase`
+adds sin/cos features of song time at beat and bar periods, and `--activation
+snake` swaps GELU for Snake; neither beat plain GELU on the Lakh sample (see
+`docs/model-core.md`). Training resumes when the checkpoint exists and the
+config matches. Without `--core candle` it trains femtoGPT as before.
 
 ```sh
-TOKENS_DIR=data/dev/train-tokens \
-  VALIDATION_DIR=data/dev/val-tokens \
-  RUN_NAME=dev-1500-holdout-best \
-  scripts/train-dev.sh
+target/release/sp-midi generate --checkpoint data/drums20k/small/model.safetensors \
+  --count 1500 --temperature 0.8 --repetition-penalty 1.0 --channel 10 \
+  --output data/drums20k/small/listen.tok
 ```
 
-This retains numbered checkpoints, evaluates each on the holdout, and writes
-`best.bin` plus `best-checkpoint.txt`; samples are generated from that best
-checkpoint. `SELECT_BEST=0` skips selection and `SKIP_TRAIN=1` skips training,
-which is useful for evaluating a run that was completed in segments.
-`sp-midi evaluate --checkpoint ... --tokens-dir ...` can measure held-out loss
-for any checkpoint without changing it.
+Generation writes the `.tok` and a `.mid` next to it. Sampling masks out
+tokens that would break the grammar, then applies softmax temperature, top-k,
+top-p and a repetition penalty. For drums use `--repetition-penalty 1.0`: the
+default of 1.08 suppresses the repetition that grooves need. `--density`
+(0 to 1) makes the model play more often by capping note and rest lengths
+while it samples (`docs/density.md`).
 
-The underlying commands are also usable directly:
+To compare runs, `scripts/compare-codecs.sh` reports held-out loss (per token
+and per note) and the musical metrics of generated samples for each checkpoint:
 
 ```sh
-cargo run --release -- train --steps 100 --batch-size 4 --max-streams 16 \
-  --warmup 1 --decay 1000 --checkpoint data/dev/probe.bin
-
-cargo run --release -- generate --checkpoint data/dev/probe.bin \
-  --count 100 --temperature 0.95 --top-k 40 --top-p 0.92 \
-  --repetition-penalty 1.08 --output data/dev/sample.tok
+SAMPLES=16 COUNT=896 TEMPERATURE=0.8 REPETITION_PENALTY=1.0 \
+bash scripts/compare-codecs.sh \
+  data/drums20k/val-tokens,data/drums20k/small/model.safetensors \
+  data/drums20k/val-tokens,data/drums20k/big/model.safetensors
 ```
 
-Training resumes when `--checkpoint` already exists and the config matches.
-Generation writes `sample.tok` and `sample.mid`. `sp-midi strip-checkpoint
---input <run>/best.bin --output inference.bin` exports a weight-only checkpoint
-(optimizer state removed) for embedding in the plugin.
+`sp-midi metrics DIR...` on its own gives notes per active bar, empty bars,
+16th-grid share, polyphony and bar repetition for any token files.
+`sp-midi evaluate --checkpoint ... --tokens-dir ...` measures held-out loss
+without touching the checkpoint.
 
-Run `cargo test` for unit tests.
+`scripts/train-dev.sh` is the older femtoGPT harness, configured by environment
+variables (`STEPS`, `BATCH_SIZE`, `SEED`, `CONTEXT`, `TEMPERATURES`,
+`VALIDATION_DIR`, `SELECT_BEST`, `EVAL_STEPS`, `SHARD_INDEX`, `SHARD_COUNT`,
+`MIDI_CHANNEL`, ...). With a validation directory it keeps numbered
+checkpoints, evaluates each one, and writes `best.bin` and
+`best-checkpoint.txt`. Outputs go to `data/dev/runs/<RUN_NAME>/`.
+`sp-midi strip-checkpoint --input <run>/best.bin --output inference.bin` drops
+the optimizer state from a femtoGPT checkpoint so it can go in the plugin.
 
-## Live VST3 plugin
+## Live VST3/CLAP plugin
 
-`plugin/sp-midi-vst3` is a self-contained VST3/CLAP instrument with an embedded
-checkpoint. It generates notes on a background thread and emits them to the
-host's MIDI output with sample-accurate timing. The checked-in asset is
-currently a tiny v2 smoke checkpoint; replace it with a trained v2 checkpoint
-for real musical output.
+`plugin/sp-midi-vst3` embeds a femtoGPT checkpoint and generates notes on a
+background thread, sending them to the host's MIDI output with sample-accurate
+timing. The checkpoint in `assets/` is a 64-dim, 4-layer, vocab v3 model
+committed on 2026-12-08. It can't load candle checkpoints yet; that's the next
+big step in the plan.
 
-`Transport Sync` is on by default: in VST3/CLAP hosts it follows DAW tempo, play
-state, and BBT position; standalone mode or a host without usable BBT falls back
-to the free-running `Tempo` parameter. No offline switch is needed: a synced
-host that processes much faster than real time, submits an unusually large
-buffer, or advances the sample position while stopped is treated as rendering
-for that block; a playing transport with frozen/stepping host clocks is detected
-too. The plugin asks the generator for the ticks it needs, restarts the sample
-timeline at frame 0 while remembering the stream tick where it began, and drains
-the event ring while waiting. Normal playback never takes the waiting path.
-Incoming NoteOns seed the next generated chunk without discarding notes already
-queued.
+`Transport Sync` is on by default. In VST3/CLAP hosts it follows the DAW's
+tempo, play state and bar/beat position. Standalone, or in a host without
+usable bar/beat info, it falls back to the free-running `Tempo` parameter.
+Offline rendering needs no switch: a host that processes much faster than real
+time, sends an unusually large buffer, or moves the sample position while
+stopped is treated as rendering for that block, and so is a playing transport
+whose clock is frozen or stepping. The plugin then asks the generator for the
+ticks it needs, restarts the sample timeline at frame 0 while remembering the
+stream tick where it began, and drains the event queue while waiting. Normal
+playback never takes this path. Incoming NoteOns seed the next generated chunk
+without throwing away notes already queued.
 
-The dark egui editor uses two columns: CLOCK/ROUTING on the left and ENGINE on
-the right, with the live status strip pinned above them.
-Routing switches include `MIDI Trigger` (NoteOn seeds the next prompt, on by
-default), `MIDI Thru` (off), and `Self Feedback` (on). `Input Channel` (default
-1) filters trigger/thru notes, and `Output Channel` (default 1) routes both
-generated and thru notes. `Voice Stack` (default 2, up to 4) runs independent
-lines on consecutive channels from `Output Channel`, wrapping at 16; only the
-first line is seeded by a host NoteOn. Engine controls include softmax
-`Temperature` (default 0.9 T), `Top K` (40), `Top P` (0.92),
-`Repetition Penalty` (1.08), generated-note velocity, `Density` (default 0),
-chunk size, lookahead, incoming velocity gate, and seed. Sampling masks out tokens that would break the `N V D` / `R D` grammar.
-`Density = 0` plays the model's own density; higher values cap note and rest
-lengths while sampling (half bar at 0.25 down to a 16th at 1), so the model
-itself plays more often and still picks every pitch and drum
-(`docs/density.md`).
-The status strip shows clock/play state, queued-versus-sent/refused notes,
-triggers, voice count, stream, and last note. Counters are cumulative for the
-plugin instance, so render figures survive activation cycles. Raising `Voice Stack`
-multiplies inference work by the voice count.
+The editor has the CLOCK/ROUTING controls on the left, ENGINE on the right and
+a status strip above. `MIDI Trigger` (on by default) lets a NoteOn seed the next
+prompt, `MIDI Thru` (off) passes input through, and `Self Feedback` is on.
+`Input Channel` (default 1) filters trigger and thru notes, and `Output
+Channel` (default 1) routes both generated and thru notes. `Voice Stack`
+(default 2, up to 4) runs independent lines on consecutive channels from
+`Output Channel`, wrapping at 16. Only the first line is seeded by a host
+NoteOn, and each extra voice adds a model's worth of work.
+
+The engine controls are `Temperature` (default 0.9), `Top K` (40), `Top P`
+(0.92), `Repetition Penalty` (1.08), note velocity, `Density` (default 0),
+chunk size, lookahead, an incoming velocity gate, and the seed. `Density` at 0
+plays the model's own density. Higher values cap note and rest lengths while
+sampling (half a bar at 0.25 down to a 16th at 1), so the model plays more
+often and still picks every pitch and drum. The status strip shows the clock
+and play state, queued versus sent or refused notes, triggers, voice count,
+stream and the last note. Its counters run for the life of the plugin
+instance, so render figures survive activation cycles.
 
 ```sh
-scripts/build-plugin.sh                 # build .so + standalone
+scripts/build-plugin.sh                 # build the .so and the standalone
 INSTALL=1 scripts/build-plugin.sh       # also install to ~/.vst3
 plugin/sp-midi-vst3/target/release/sp-midi-vst3 --backend dummy
 ```
 
-No extra installation was needed here: Rust 1.100.1 satisfies nice-plug's MSRV,
-JACK/ALSA libraries are present, and the local `nice-plug` and `nice-plug-egui`
-checkouts at `~/github/nice-plug` build. A DAW is optional; JACK plus
-`jack_midi_dump` was used to verify note_on/note_off output in standalone
-free-running mode. See [docs/runtime.md](docs/runtime.md) for the design and the
-RTP-MIDI server plan.
+The plugin needs the local `nice-plug` and `nice-plug-egui` checkouts at
+`~/github/nice-plug`; Rust 1.100.1 satisfies nice-plug's MSRV and the
+JACK/ALSA libraries are needed for the standalone. JACK with `jack_midi_dump`
+was enough to check note_on/note_off output in free-running mode, no DAW
+needed. See [docs/runtime.md](docs/runtime.md) for the design and the RTP-MIDI
+server plan.

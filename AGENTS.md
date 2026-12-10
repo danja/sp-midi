@@ -1,0 +1,153 @@
+# AGENTS.md
+
+Notes for AI assistants working on sp-midi. Read this first, then
+`improve-plan.md` for what's in progress and `docs/index.md` for the design
+docs.
+
+## What this is
+
+sp-midi ("Stochastic Parrot for MIDI") trains small transformers on MIDI from
+the [Lakh MIDI Dataset](https://colinraffel.com/projects/lmd/#get) and plays
+them live in a VST3/CLAP plugin. Right now the work is mostly on drums: a
+drum-only corpus, token formats that suit rhythm, a faster model core, and
+controls that make the model play denser or sparser. It's a research
+playground as much as a product, so most changes are experiments that get
+measured and written up.
+
+The owner is Danny Ayers. He often works from his phone, with a cloud session
+doing the building and short training runs, and his PC doing full-data
+training and plugin testing in Reaper.
+
+## Build everything as swappable modules
+
+This is the main rule. Everything should be built in a very modular form, so
+that an idea can be tried, measured against what's there, and kept or dropped
+without untangling it from the rest.
+
+In practice:
+
+- A new approach goes in its own module behind an existing interface, or a
+  new small interface. Look at how these are done before adding another:
+  `src/codec/` (token formats behind the `Codec`, `Grammar` and
+  `StreamDecoder` traits), `src/nn/` (model cores behind `LanguageModel` and
+  `IncrementalModel`), `src/density.rs` (sampling-time shaping) and
+  `src/infill.rs` (post-hoc infill).
+- Choices that change what a model or token file means get recorded with the
+  artifact: `codec.json` next to token directories, `codec`, `core`,
+  `activation` and `phase_features` in a checkpoint's `.json`. Loading code
+  reads them and refuses mismatches. Old files without a field must still load
+  with the previous behaviour, via a `serde(default)`.
+- New options are opt-in flags with the old behaviour as default, until
+  results say otherwise. Don't delete the previous approach when adding a new
+  one: keep it selectable so it can be compared.
+- Heavy dependencies go behind a cargo feature. `candle` is a default feature
+  for the CLI; the plugin depends on sp-midi with `default-features = false`.
+- The plugin and the CLI share code in the library. Put logic in `src/` where
+  it can be tested, and keep the plugin side to thin calls.
+
+## Measure, then write it up
+
+An experiment isn't finished until it's measured and recorded.
+
+- Training loss alone isn't enough. Use held-out loss (`sp-midi evaluate`),
+  and for anything about musical output, `sp-midi metrics` (notes per active
+  bar, empty bars, 16th-grid share, polyphony, bar repetition at lags 1 and 4)
+  on generated samples next to the reference data.
+- `scripts/compare-codecs.sh VAL_DIR,CHECKPOINT ...` runs both for several
+  models. Use `SAMPLES=16 TEMPERATURE=0.8 REPETITION_PENALTY=1.0` for drums.
+  Loss per token isn't comparable across token formats; use loss per note.
+- Single generated samples vary a lot. Use 16 or more, and two seeds per
+  variant when the difference is small. The gap between seeds is the noise
+  floor; say so when a result is inside it.
+- Write results into the relevant `docs/*.md` with the table and the honest
+  reading, including what didn't work. Tick the box in `improve-plan.md` and
+  add a line to its progress log.
+- Experiment harnesses live in `examples/` (`infill_eval.rs`,
+  `density_eval.rs`) so they can be rerun.
+
+## Writing docs
+
+All prose (docs, README, commit messages, plan notes) follows
+[docs/danify.md](docs/danify.md), at least level 1. The short version: no em
+dashes, plain technical English, prose instead of bullet lists with bold
+lead-ins, few headings, real commands, paths and numbers, no hype words, and
+nothing invented. Keep lists for things that really are lists, like steps
+to run. Use level 2 (Danny's own voice) only when asked.
+
+Older design docs (`docs/model.md`, `docs/generative.md` and others) predate
+this and still have some em dashes; fix them when you touch them.
+
+## Layout
+
+```
+src/
+  main.rs          CLI (clap): inventory, extract, validate, train, evaluate, generate, metrics, ...
+  midi.rs          MIDI parsing (midly), channel filter, time signatures, MIDI writing
+  tokens.rs        event-format (vocab v3) encoder/decoder and constants
+  codec/           token formats: event (v3) and metric (bar/beat/slot), Vocab, Grammar
+  runtime.rs       shared with the plugin: grammar mask, sampler, streaming decoder
+  nn/              model cores: femto.rs (vendored femtoGPT) and candle.rs (RoPE, KV cache)
+  model.rs         ModelConfig (+ codec/core/activation/phase), femtoGPT checkpoints
+  train.rs         femtoGPT training, dataset loading, LR schedule, evaluation
+  generate.rs      CLI generation (any core, density shaping)
+  density.rs       sampling-time density: length cap and logit tilt
+  infill.rs        rule-based infill (Euclidean fills), library only
+  metrics.rs       musical metrics
+  extract.rs, manifest.rs   corpus preparation and splits
+plugin/sp-midi-vst3/   the VST3/CLAP plugin (nice-plug), embeds assets/model.bin
+vendor/femto-gpt/      minimal femtoGPT fork
+scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, build-plugin.sh
+examples/              experiment harnesses
+docs/                  design notes and experiment write-ups
+improve-plan.md        the phased plan with checkboxes and a progress log
+commands.md            what Danny should run next on his PC
+```
+
+`data/` is gitignored and holds corpora, tokens and runs. Never commit it.
+`data-preserve/sample-midi.zip` is a 405-file Lakh sample that is committed on
+purpose, for sessions that can't download Lakh.
+
+## Building and testing
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo build --release            # CLI, including the candle core
+cargo test --release             # all unit tests; run before every commit
+cargo build --release --no-default-features   # the build the plugin uses
+cargo fmt -p sp-midi             # format the crate, not vendor/
+```
+
+The plugin builds only where nice-plug is checked out at `~/github/nice-plug`
+(Danny's PC): `scripts/build-plugin.sh`, or `INSTALL=1 scripts/build-plugin.sh`
+to install. A cloud session can't compile it. When you change plugin code
+there, keep the change small, put the logic in the library with tests, check
+the file still parses (`rustfmt --edition 2021 --check
+plugin/sp-midi-vst3/src/lib.rs`), and tell Danny it's uncompiled.
+
+Data for quick experiments: unzip `data-preserve/sample-midi.zip` into
+`data/lmd-sample/`, then `sp-midi extract --channels drums` and
+`split-validation`. On 2 cores a 10,000-step candle run of the default shape
+(64 dim, 4 layers, 4 heads) takes about 12 minutes; femtoGPT is about 8 times
+slower.
+
+## Things that have bitten before
+
+- candle_nn's `LayerNorm` and `softmax_last_dim` use fused kernels with no
+  backward pass. They silently stop gradients. `src/nn/candle.rs` uses its own
+  versions, and a test checks every parameter trains.
+- Scripts run a plain `cargo build --release`. Anything a run needs must be in
+  the default build, or the script's build replaces your binary.
+- Grammar gaps show up as degenerate samples (`<BOS> <BOS> ...`, endless
+  one-bar rests). When samples look odd, check what the grammar allows and
+  whether the encoder can ever write that sequence.
+- The default repetition penalty (1.08) suppresses the repetition grooves
+  need. Use 1.0 for drums.
+- The femtoGPT plugin checkpoint in `plugin/sp-midi-vst3/assets/` must match
+  the vocabulary; a test in `src/runtime.rs` loads it.
+
+## Git
+
+Work on a branch (currently `drums-vocab-v3`, PR #1 on `danja/sp-midi`).
+Commit messages follow danify level 1 too: a short subject, then what changed
+and why, with the numbers if it was an experiment. Push when a piece of work is
+tested and documented.

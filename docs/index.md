@@ -5,4 +5,8 @@
 * [Training Harness](training.md)
 * [Generative Harness](generative.md)
 * [Generative Runtime: VST3/CLAP Plugin + RTP-MIDI Investigation](runtime.md)
-
+* [Token Formats (codecs)](codecs.md)
+* [Model Cores](model-core.md)
+* [Density Control](density.md)
+* [Rule-based Infill](infill.md)
+* [Writing Style (danify)](danify.md)
