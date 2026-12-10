@@ -1068,7 +1068,7 @@ fn status_strip(ui: &mut egui::Ui, shared: &Shared) {
     let triggers = shared.triggers.load(Ordering::Relaxed);
     let pitch = shared.trigger_pitch.load(Ordering::Relaxed);
     let last = if pitch == NO_TRIGGER {
-        "—".to_string()
+        "-".to_string()
     } else {
         format!("N{pitch}")
     };
@@ -1224,21 +1224,21 @@ impl NiceEguiApp for SpMidiEditor {
                         &setter,
                         &self.params.input_channel,
                         "Input Channel",
-                        "trigger/thru listen on MIDI channel 1–16",
+                        "trigger/thru listen on MIDI channel 1-16",
                     );
                     param_row(
                         left,
                         &setter,
                         &self.params.output_channel,
                         "Output Channel",
-                        "generated and thru notes use MIDI channel 1–16",
+                        "generated and thru notes use MIDI channel 1-16",
                     );
                     param_row(
                         left,
                         &setter,
                         &self.params.voice_stack,
                         "Voice Stack",
-                        "1–4 lines on consecutive channels from Output Channel",
+                        "1-4 lines on consecutive channels from Output Channel",
                     );
 
                     let right = &mut columns[1];

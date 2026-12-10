@@ -103,8 +103,8 @@ embedding 64, 4 layers/4 heads, seed 42) completed on CPU.
 
 * Loss: first `4.9904137`, last `3.105895`, minimum `2.7710626`,
   mean `3.4545`.
-* Window averages: `3.4880` (1–250), `3.0040` (251–500), `2.9920` (501–750),
-  `2.8560` (751–1000), `2.7760` (1001–1250), `2.7840` (1251–1500).
+* Window averages: `3.4880` (1-250), `3.0040` (251-500), `2.9920` (501-750),
+  `2.8560` (751-1000), `2.7760` (1001-1250), `2.7840` (1251-1500).
 * The sharp early drop ended in a plateau after roughly 1,000 steps; more steps
   at this configuration are unlikely to help much without a larger model,
   longer context, or different data.
@@ -217,10 +217,10 @@ are roughly `1.5 × file_count`:
 | 100k | 835M | 147,000 | ~11 h | ~66 h |
 | 178k | 1.5B | 262,000 | ~20 h | ~5 days |
 
-One-time extraction of the full corpus would add ~2–3 h. Loading 1.5B tokens
+One-time extraction of the full corpus would add ~2-3 h. Loading 1.5B tokens
 as a single `Vec<usize>` needs ~12 GB, so sharding/iterable training is required
 beyond roughly 25k files. Checkpoint evaluation also adds up: each retained
-checkpoint costs ~25–100 s depending on model size.
+checkpoint costs ~25-100 s depending on model size.
 
 A larger-model probe (`dev5-big-3000`, 5k data, context 128, embedding 128,
 8 heads, 6 layers, batch 4) was started but stopped after step 1,130 because
@@ -369,7 +369,7 @@ The older holdouts remain valid comparisons: the hashed split uses
 `SHA256(seed:filename)`, so the same streams are assigned to validation in every
 nested subset, and none of them appear in the 50k training shards. The 50k model
 improves on the 25k model on every shared holdout. The gains are smaller on the
-10k/25k holdouts (~0.04–0.08 nats) and larger on 5k (~0.43) and on the 50k
+10k/25k holdouts (~0.04-0.08 nats) and larger on 5k (~0.43) and on the 50k
 holdout itself (~0.27). These are sampled estimates: femtoGPT's `train_cpu`
 picks windows with `rand::thread_rng`, so repeating a 100-window evaluation
 varies by a few hundredths. Raw logs are in `cross-eval.txt` in the run folder.

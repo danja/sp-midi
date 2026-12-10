@@ -7,7 +7,7 @@ investigation.
 ## Motivation
 
 The generation benchmarks in [generative.md](generative.md) show the small
-model producing ~66 tokens/s at ~15 ms/token with ~19 MB RSS, i.e. 2–7× faster
+model producing ~66 tokens/s at ~15 ms/token with ~19 MB RSS, i.e. 2-7× faster
 than playback. Throughput is no longer the blocker; the remaining gap between
 a checkpoint and a playable instrument is a real-time transport and a host
 integration. The first implementation takes the simpler path: a self-contained
@@ -69,7 +69,7 @@ plugin/sp-midi-vst3/assets/model.bin` (and matching `.json`).
   `Input Channel` (default 1) filters trigger/thru notes; `Output Channel`
   (default 1) routes generated and thru notes. Host notes with a wildcard channel
   are accepted.
-* `Voice Stack` (default 2, range 1–4) runs that many independent model streams
+* `Voice Stack` (default 2, range 1-4) runs that many independent model streams
   inside one plugin instance. They share one tick timeline but have separate
   decoders, prompts, polyphony tables and voice IDs, so they layer instead of
   duplicating each other. Stacked voices are sent on consecutive MIDI channels
@@ -77,20 +77,20 @@ plugin/sp-midi-vst3/assets/model.bin` (and matching `.json`).
   incoming NoteOn. Changing the stack size releases notes from the previous
   layout and restarts all voices. Inference work scales linearly with the stack
   size (1× to 4×).
-* Engine controls: tempo (40–240 BPM, free-running only), softmax `Temperature`
-  (0.1–1.5 T, default 0.9), `Top K` (0–`VOCAB_SIZE`, default 40; 0 = off), `Top P`
-  (0–1, default 0.92; 1 = off), `Repetition Penalty` (1–1.5, default 1.08),
-  generated-note velocity (0–1), `Density` (0–1, default 0.5), chunk size
-  (16–128 tokens), lookahead (0.05–1 s), incoming velocity gate (0–127)
-  and RNG seed (0–9999). The plugin calls a local femtoGPT
+* Engine controls: tempo (40-240 BPM, free-running only), softmax `Temperature`
+  (0.1-1.5 T, default 0.9), `Top K` (0-`VOCAB_SIZE`, default 40; 0 = off), `Top P`
+  (0-1, default 0.92; 1 = off), `Repetition Penalty` (1-1.5, default 1.08),
+  generated-note velocity (0-1), `Density` (0-1, default 0), chunk size
+  (16-128 tokens), lookahead (0.05-1 s), incoming velocity gate (0-127)
+  and RNG seed (0-9999). The plugin calls a local femtoGPT
   `infer_with_sampler` fork, so sampling sees raw logits: PAD and grammar-invalid
   tokens are masked, repetition penalty is applied before temperature, then
-  the sorted candidates are filtered by top-k and nucleus mass. The CLI still
-  uses femtoGPT's legacy 0–1 CDF cutoff. `Density = 0` is pass-through;
-  higher values cap note durations to `round(96 - 72 × density)` ticks, fill
-  gaps longer than `round(48 - 24 × density)` ticks, and choose filler pitches
-  from minor pentatonic offsets `[0, 3, 5, 7, 10, 12]` clamped to MIDI 36–84.
-  Filling and splitting add no model calls, only event processing.
+  the sorted candidates are filtered by top-k and nucleus mass. The CLI uses
+  the same sampler. `Density = 0` plays the model's own density. Higher values
+  cap note and rest lengths while sampling, from half a bar at 0.25 down to a
+  16th at 1, so the model itself plays more often (see
+  [density.md](density.md)). It adds no model calls. The earlier pentatonic
+  gap filler is gone.
 * Chunks are decoded, converted to the shared tick timeline, sorted by
   `(tick, voice)` and pushed to the ring only as needed to satisfy the audio
   block's target tick. Note-on and note-off events carry distinct voice IDs and
@@ -113,7 +113,7 @@ plugin/sp-midi-vst3/target/release/sp-midi-vst3 --backend dummy
 ```
 
 With the egui editor and `nice-plug-egui` dependencies, the release `.so` and
-standalone binary are roughly 11–13 MB including the embedded checkpoint. A
+standalone binary are roughly 11-13 MB including the embedded checkpoint. A
 stripped inference-only checkpoint is much smaller than a training checkpoint
 because it omits AdamW moments/velocity.
 
@@ -209,7 +209,7 @@ RFC 6295 defines a MIDI payload format, not a general RPC channel.
 
 * Token latency depends on model size/hardware; v2 note events are `N V D`
   triples (3 tokens) and rests are `R D` pairs (2 tokens). A scheduling lookahead
-  should absorb jitter and network reordering; RFC 6295 recommends 0–200 ms of
+  should absorb jitter and network reordering; RFC 6295 recommends 0-200 ms of
   media time per RTP packet.
 * Our events are normalized at 96 ticks/quarter. The sender must emit a note-on
   and a scheduled note-off, handle overlapping notes/polyphony, and preserve
@@ -230,10 +230,10 @@ client is needed:
 
 | Technique | Expected gain | Cost / risk |
 | --- | --- | --- |
-| Build with `-C target-cpu=native`, `lto`, `codegen-units=1` | Maybe 10–30%, no code change | Must be benchmarked on an idle machine; see caveat below |
-| Parallelise matmul (rayon over rows, or BLAS) | Potentially 2–4× lower token latency | Requires patching/forking femtoGPT: `Tensor` matmul is a serial loop today, while training parallelises by cloning graphs |
+| Build with `-C target-cpu=native`, `lto`, `codegen-units=1` | Maybe 10-30%, no code change | Must be benchmarked on an idle machine; see caveat below |
+| Parallelise matmul (rayon over rows, or BLAS) | Potentially 2-4× lower token latency | Requires patching/forking femtoGPT: `Tensor` matmul is a serial loop today, while training parallelises by cloning graphs |
 | KV cache / incremental attention | Removes per-token recompute of the full 64-token forward | Needs graph-level changes; modest at context 64, more valuable if context grows |
-| Smaller retrained model (e.g. embedding 32, 2 layers, context 32) | ~2–4× faster inference | Quality regression; requires another training run |
+| Smaller retrained model (e.g. embedding 32, 2 layers, context 32) | ~2-4× faster inference | Quality regression; requires another training run |
 | Quantization **at rest** (int8 or f16 weights, dequantize on load) | Inference-only checkpoint from 2.6 MB to well under 1 MB; faster load/network transfer | Easy in our own crate; **no compute speedup** because the engine stays f32 |
 | True int8/f16 compute | Large on newer hardware | Upstream fork required: `TensorElement` is only `f32`/`usize`, `GeneralTensor` only `Float`/`Usize`, and functions return `Tensor<f32>`. This CPU has no AVX2/FMA, so dequantisation overhead may erase the gain |
 | femtoGPT's OpenCL `gpu` feature | Large if a GPU is available | No OpenCL device was detected here |
@@ -241,13 +241,13 @@ client is needed:
 
 A `-C target-cpu=native` build compiles cleanly. Timing comparisons were
 inconclusive because the 50k training run was saturating all cores: the idle
-baseline was ~15 s per 1,000 tokens, while loaded runs ranged 31–45 s
-(baseline) and 26–48 s (native). Re-run A/B on a quiet machine before adopting
+baseline was ~15 s per 1,000 tokens, while loaded runs ranged 31-45 s
+(baseline) and 26-48 s (native). Re-run A/B on a quiet machine before adopting
 any build flag.
 
 ## Is a self-contained VST3 viable?
 
-**Size-wise, yes — comfortably.** Measured data points:
+Size-wise, yes, comfortably. Measured data points:
 
 * The minimal `nice-plug` VST3 example (`midi_inverter`) builds to a **1.3 MB**
   release `cdylib` on this machine.
@@ -258,7 +258,7 @@ any build flag.
   (strip `OptimizerState`) would be ~0.85 MB and could be embedded with
   `include_bytes!`.
 
-That pre-GUI estimate suggested **2–4 MB**; the current egui editor brings the
+That pre-GUI estimate suggested **2-4 MB**; the current egui editor brings the
 release bundle to ~11 MB (and the standalone binary to ~13 MB), still far below
 typical commercial VST3 bundles (tens to hundreds of MB). Size is not the reason
 to prefer a server.

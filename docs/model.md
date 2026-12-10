@@ -13,11 +13,11 @@ femtoGPT v0.2.0 is a pure-Rust minimal GPT with CPU and OpenCL GPU backends
 (selected at compile time with the `gpu` feature). Relevant API surface:
 
 * `GPT::new(rng, graph, batch_size, vocab_size, embedding_degree, num_tokens,
-  num_layers, num_heads, head_size, dropout)` — `batch_size` is `None` for CPU
+  num_layers, num_heads, head_size, dropout)`: `batch_size` is `None` for CPU
   training (batches are parallelised across graph clones) and `Some(n)` for GPU.
-* `train_cpu(...)` / `train(...)` — take a `&[usize]` dataset, batch count,
+* `train_cpu(...)` / `train(...)`: take a `&[usize]` dataset, batch count,
   optimizer, learning-rate closure, and a callback.
-* `infer(rng, prompt: &[usize], count, temperature, callback)` — emits token
+* `infer(rng, prompt: &[usize], count, temperature, callback)`: emits token
   IDs through a callback and returns the full sequence.
 * `TrainingState` is `serde`/`bincode` serializable;
   `get_training_state` / `set_training_state` handle checkpoints, including
@@ -59,11 +59,11 @@ must equal `embedding_degree`), batch 32, dropout 0, AdamW optimizer.
 
 The wrapper should expose two narrow interfaces:
 
-1. **Training input** — consume an iterator of canonical token strings from
+1. Training input: consume an iterator of canonical token strings from
    [data-prep.md](data-prep.md), encode them with the fixed vocabulary from
    [tokenizer.md](tokenizer.md), and produce one flat `Vec<usize>` per shard,
    which is what femtoGPT expects.
-2. **Generation output** — load a checkpoint, seed a prompt, call `infer`, and
+2. Generation output: load a checkpoint, seed a prompt, call `infer`, and
    forward each emitted token to a decoder/stream consumer as it arrives.
 
 Both interfaces must be usable from a small CLI first, so that a later VST

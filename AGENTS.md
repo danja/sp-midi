@@ -74,8 +74,10 @@ lead-ins, few headings, real commands, paths and numbers, no hype words, and
 nothing invented. Keep lists for things that really are lists, like steps
 to run. Use level 2 (Danny's own voice) only when asked.
 
-Older design docs (`docs/model.md`, `docs/generative.md` and others) predate
-this and still have some em dashes; fix them when you touch them.
+This covers code comments and user-facing strings too (plugin UI text, CLI
+help). Number ranges use a plain hyphen (`1-16`), not an en dash. Danny
+doesn't use em dashes, so text with them in is someone else's and should be
+fixed when you touch it.
 
 ## Layout
 

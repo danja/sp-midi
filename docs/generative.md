@@ -11,13 +11,14 @@ term goal is real-time generation inside a plugin, as stated in
 
 `sp-midi generate` takes:
 
-* `--checkpoint` — trained `TrainingState`; the matching `model.json` sidecar
-  supplies hyperparameters and vocabulary version.
-* `--prompt` — canonical token string from [tokenizer.md](tokenizer.md)
+* `--checkpoint`: a trained checkpoint of either core. The matching `.json`
+  sidecar supplies the hyperparameters, token format and core.
+* `--prompt`: a canonical token string from [tokenizer.md](tokenizer.md)
   (default `<BOS>`).
 * `--count`, `--temperature`, `--top-k`, `--top-p`, `--repetition-penalty`,
-  `--seed` — grammar-aware sampling controls passed to femtoGPT's
-  `infer_with_sampler`.
+  `--seed`: controls for the grammar-aware sampler in `sp_midi::runtime`,
+  the same one the plugin uses. `--density` caps note and rest lengths while
+  sampling (see [density.md](density.md)).
 
 Output: a MIDI file written with `midly`'s `Smf` writer (the same crate used
 for parsing in [data-prep.md](data-prep.md)) plus a plain token stream for
@@ -197,7 +198,7 @@ fixed-seed samples are not uniformly better musically:
 
 At `0.8` the model collapses into 33 identical `N85 D10` pairs. `0.95` avoids
 exact repeats and is comparable to the 25k sample, but its pitches stay in a
-narrower range (37–70 versus 30–82). `1.0` has 20 pitches but several repeated
+narrower range (37-70 versus 30-82). `1.0` has 20 pitches but several repeated
 pairs. A three-seed probe at the plugin's default `0.95` was similarly mixed:
 distinct-pitch counts were 5/11/2 for the 50k model versus 16/22/5 for the 25k
 model, with the 50k model producing one 40-pitch run. In short, cross-entropy
@@ -234,7 +235,7 @@ larger checkpoint (context 128, embedding 128, 6 layers) managed only ~7.6
 tokens/s and 102 MB RSS, so the small model is the only viable CPU option here.
 
 Conclusion: **generation is fast enough for real-time use** on this hardware,
-with roughly 2–7× headroom depending on note density. `GPT::infer` has a
+with roughly 2-7× headroom depending on note density. `GPT::infer` has a
 per-token callback, which the live plugin uses to stream tokens into the decoder
 on a background thread; the CLI still collects the whole sequence before
 writing `.tok`/`.mid`. Throughput is no longer the obstacle to a live
@@ -249,5 +250,5 @@ effect; engine optimisation options are catalogued in [runtime.md](runtime.md).
   checkpoint, or exposed as presets.
 * Whether the repetition penalty and nucleus settings improve musicality enough
   to justify replacing the 25k checkpoint.
-* Real-time delivery via an RTP-MIDI server and VST3 client — see the
+* Real-time delivery via an RTP-MIDI server and VST3 client. See the
   investigation note in [runtime.md](runtime.md).

@@ -29,9 +29,9 @@ construction in [init.md](init.md):
   notes); values outside the table round to the nearest bucket, with overflow
   logged.
 * Keep the full MIDI pitch range 0..127 and quantize MIDI velocity 1..127 into
-  **8 bins** (`V0..V7`). With 128 notes, 8 velocities, 26 duration buckets, rest,
-  and three specials, the vocabulary is exactly 166 symbols — small enough for
-  femtoGPT's embedding table.
+  8 bins (`V0..V7`). With 128 notes, 8 velocities, 26 duration buckets, rest,
+  the same-onset prefix `S` and three specials, the vocabulary is 167 symbols,
+  small enough for femtoGPT's embedding table.
 * Emit **one stream per non-empty track**, not one merged stream per song.
   Tracks with no notes are dropped. This keeps polyphony within a track
   well-defined; merging across instruments remains an open question.
@@ -109,7 +109,7 @@ incompatible with v2 `N V D` streams.
 
 `cargo run --release -- validate` decodes every emitted stream. Decoded timing
 and velocity are approximate because durations and velocities were quantized, so
-exact note-for-note round trips are not expected — grammatical validity is.
+exact note-for-note round trips are not expected. Grammatical validity is.
 
 ## Open questions
 

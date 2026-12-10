@@ -33,7 +33,7 @@ corrupt files.
 
 ## Pipeline
 
-1. **Inventory** — download `lmd_full.tar.gz` (1,768,163,879 bytes; SHA-256
+1. Inventory: download `lmd_full.tar.gz` (1,768,163,879 bytes; SHA-256
    `6fcfe2ac49ca08f3f214cec86ab138d4fc4dabcd7f27f491a838dae6db45a12b`) and
    extract it to `data/lmd_full`, where files are named `<md5>.mid` under a
    directory keyed by the first hex digit. Enumerate source files, record path,
@@ -42,16 +42,16 @@ corrupt files.
    on-disk copy has **178,561** uniquely named files, not the 176,581 quoted in
    [init.md](init.md); the generated inventory is the source of truth and the
    discrepancy should be investigated before scaling up.
-2. **Extraction** — read each file into a byte buffer first, then call
+2. Extraction: read each file into a byte buffer first, then call
    `Smf::parse(&bytes)` (parsed types borrow the buffer). Normalize into track
    arrays of note events (pitch, onset, duration, velocity) on a fixed tick
    grid. Resolve PPQ/tempo differences at this stage so downstream stages see
    one time base. Isolate failures per file.
-3. **Serialization** — convert the arrays to the canonical token-string form
+3. Serialization: convert the arrays to the canonical token-string form
    `((note, duration)(silence, duration))+` described in
    [init.md](init.md) and write one token stream per non-empty track, named
    `<md5>.<track>.tok`.
-4. **Validation** — check that every emitted stream decodes back to a valid
+4. Validation: check that every emitted stream decodes back to a valid
    event sequence; record note/duration histograms, token counts per file,
    empty tracks, and skipped-file reasons.
 
