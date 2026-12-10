@@ -91,7 +91,8 @@ src/
   runtime.rs       shared with the plugin: grammar mask, sampler, streaming decoder
   nn/              model cores: femto.rs (vendored femtoGPT), candle.rs (RoPE, KV cache),
                    lstm.rs (training) and lstm_cpu.rs (plain-Rust inference, no candle),
-                   candle_train.rs (training loop shared by the candle cores)
+                   candle_train.rs (training loop shared by the candle cores),
+                   embedded.rs (the cores the plugin can embed, loaded from bytes)
   model.rs         ModelConfig (+ codec/core/activation/phase), femtoGPT checkpoints
   train.rs         femtoGPT training, dataset loading, LR schedule, evaluation
   generate.rs      CLI generation (any core, density shaping)
@@ -99,7 +100,8 @@ src/
   infill.rs        rule-based infill (Euclidean fills), library only
   metrics.rs       musical metrics
   extract.rs, manifest.rs   corpus preparation and splits
-plugin/sp-midi-vst3/   the VST3/CLAP plugin (nice-plug), embeds assets/model.bin
+plugin/sp-midi-vst3/   the VST3/CLAP plugin (nice-plug), embeds assets/model.bin (femtoGPT)
+                       and assets/lstm.safetensors, picked by the Model menu
 vendor/femto-gpt/      minimal femtoGPT fork
 scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, build-plugin.sh
 examples/              experiment harnesses
@@ -147,8 +149,8 @@ slower.
   whether the encoder can ever write that sequence.
 - The default repetition penalty (1.08) suppresses the repetition grooves
   need. Use 1.0 for drums.
-- The femtoGPT plugin checkpoint in `plugin/sp-midi-vst3/assets/` must match
-  the vocabulary; a test in `src/runtime.rs` loads it.
+- The plugin checkpoints in `plugin/sp-midi-vst3/assets/` must match the
+  vocabulary; tests in `src/runtime.rs` and `src/nn/embedded.rs` load them.
 
 ## Git
 

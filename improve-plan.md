@@ -121,8 +121,11 @@ candle and write a small inference-only forward pass with a KV cache by hand.
       (1.264 against 1.290, two seeds each) and gets close to the data's
       density, at about 85 µs per token.
 - [ ] LSTM on full Lakh alongside the transformer runs.
-- [ ] Plugin: embed an `LstmCpu` checkpoint (`from_bytes`, no candle) in
-      place of femtoGPT.
+- [x] Plugin: embed an `LstmCpu` checkpoint (`from_bytes`, no candle)
+      next to femtoGPT, with a Model menu to switch (`nn::embedded`). Not yet
+      compiled against nice-plug.
+- [ ] Plugin LSTM: keep the state across chunks instead of re-feeding the
+      prompt.
 - [ ] Switch the default core once it matches or beats femtoGPT; keep femtoGPT
       behind a feature flag for one release.
 
@@ -258,3 +261,6 @@ suit periodic data. The candle core makes each a contained change in
   both seeds, near-data density, 8 times faster per token than the cached
   transformer and 100 times faster than femtoGPT. Inference is plain Rust, so
   it fits the plugin without candle.
+- 2026-12-10 (afternoon): plugin Model menu (Transformer or LSTM), both
+  through `nn::embedded::EmbeddedModel`. Library tests pass; the plugin is
+  uncompiled here.

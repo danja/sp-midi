@@ -138,9 +138,12 @@ the optimizer state from a femtoGPT checkpoint so it can go in the plugin.
 
 `plugin/sp-midi-vst3` embeds a femtoGPT checkpoint and generates notes on a
 background thread, sending them to the host's MIDI output with sample-accurate
-timing. The checkpoint in `assets/` is a 64-dim, 4-layer, vocab v3 model
-committed on 2026-12-08. It can't load candle or LSTM checkpoints yet. The LSTM
-is the likely next core for it, since its inference needs no candle.
+timing. The Model menu picks between two embedded checkpoints:
+Transformer, a 64-dim, 4-layer femtoGPT model (`assets/model.bin`), and LSTM,
+2 layers of 112 units trained on the Lakh sample drums
+(`assets/lstm.safetensors`). Both use the event vocabulary. Switching restarts
+the voices. candle transformer checkpoints can't be embedded, since the plugin
+builds without candle.
 
 `Transport Sync` is on by default. In VST3/CLAP hosts it follows the DAW's
 tempo, play state and bar/beat position. Standalone, or in a host without

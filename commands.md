@@ -15,8 +15,9 @@ cargo build --release                      # includes the new candle core
 
 ## 2. Build the plugin and try it in Reaper
 
-The plugin hasn't been compiled since the infill, grammar and asset changes
-(the cloud session has no nice-plug).
+The plugin hasn't been compiled since the infill, grammar and asset changes,
+or the new Model menu (the cloud session has no nice-plug). It adds `anyhow`
+as a dependency, so the first build fetches it if it isn't cached.
 
 ```sh
 INSTALL=1 scripts/build-plugin.sh
@@ -24,7 +25,10 @@ INSTALL=1 scripts/build-plugin.sh
 
 In Reaper, check:
 
-- it loads and plays (it still uses its embedded femtoGPT model);
+- it loads and plays with Model on Transformer (the femtoGPT model as before);
+- Model on LSTM: the voices restart and it should play denser, closer to
+  real drum parts; switch back and forth while playing to check nothing
+  hangs or sticks;
 - **Density** (now default 0): raising it should make the model itself play
   more often (it caps note and rest lengths: half bar at 0.25, beat at 0.5,
   8th at 0.75, 16th at 1); no notes are invented after the fact.

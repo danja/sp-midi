@@ -1,5 +1,6 @@
 //! Self-contained sp-midi instrument: an embedded checkpoint generates notes on
 //! a background thread and the audio callback emits them sample-accurately.
+//! The Model menu picks the checkpoint: the femtoGPT transformer or the LSTM.
 //!
 //! The model is built *inside* the worker thread because femtoGPT's `CpuGraph`
 //! contains non-`Send` function objects. Only the lock-free event ring and a few
@@ -18,9 +19,9 @@ use nice_plug_egui::{
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use sp_midi::density::{DensityMode, DensityShaping};
+use sp_midi::nn::embedded::EmbeddedModel;
 use sp_midi::runtime::{
-    model_from_bytes, sample_next_token_shaped, MusicEvent, MusicEventKind, SamplingOptions,
-    StreamingDecoder,
+    sample_next_token_shaped, MusicEvent, MusicEventKind, SamplingOptions, StreamingDecoder,
 };
 use sp_midi::tokens::{
     BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, VELOCITY_ID_START, VOCAB_SIZE,
@@ -39,6 +40,41 @@ use std::time::{Duration, Instant};
 //     --output plugin/sp-midi-vst3/assets/model.bin
 const CHECKPOINT: &[u8] = include_bytes!("../assets/model.bin");
 const CONFIG: &str = include_str!("../assets/model.json");
+// The LSTM is a `sp-midi train --core lstm` checkpoint copied as it is:
+//   cp <run>/model.safetensors plugin/sp-midi-vst3/assets/lstm.safetensors
+//   cp <run>/model.json plugin/sp-midi-vst3/assets/lstm.json
+const LSTM_CHECKPOINT: &[u8] = include_bytes!("../assets/lstm.safetensors");
+const LSTM_CONFIG: &str = include_str!("../assets/lstm.json");
+
+/// Which embedded checkpoint generates. Both use the event vocabulary, so
+/// the decoder and sampler are the same for either.
+#[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
+enum ModelChoice {
+    #[id = "transformer"]
+    #[name = "Transformer"]
+    Transformer,
+    #[id = "lstm"]
+    #[name = "LSTM"]
+    Lstm,
+}
+
+impl ModelChoice {
+    const ALL: [ModelChoice; 2] = [ModelChoice::Transformer, ModelChoice::Lstm];
+
+    fn label(self) -> &'static str {
+        match self {
+            ModelChoice::Transformer => "Transformer",
+            ModelChoice::Lstm => "LSTM",
+        }
+    }
+
+    fn load(self) -> anyhow::Result<EmbeddedModel> {
+        match self {
+            ModelChoice::Transformer => EmbeddedModel::from_bytes(CHECKPOINT, CONFIG),
+            ModelChoice::Lstm => EmbeddedModel::from_bytes(LSTM_CHECKPOINT, LSTM_CONFIG),
+        }
+    }
+}
 
 const TICKS_PER_QUARTER: f64 = 96.0;
 const CHUNK_TOKENS_DEFAULT: usize = 64;
@@ -336,6 +372,8 @@ impl Shared {
 
 #[derive(Params)]
 struct PluginParams {
+    #[id = "model"]
+    model: EnumParam<ModelChoice>,
     #[id = "transport_sync"]
     transport_sync: BoolParam,
     #[id = "tempo"]
@@ -377,6 +415,7 @@ struct PluginParams {
 impl Default for PluginParams {
     fn default() -> Self {
         Self {
+            model: EnumParam::new("Model", ModelChoice::Transformer),
             transport_sync: BoolParam::new("Transport Sync", true),
             tempo: FloatParam::new(
                 "Tempo",
@@ -609,7 +648,8 @@ fn generation_worker(
     editor_state: Arc<EguiEditorState>,
     repaint: RepaintNotifier,
 ) {
-    let (mut model, config) = match model_from_bytes(CHECKPOINT, CONFIG) {
+    let mut choice = params.model.value();
+    let mut model = match choice.load() {
         Ok(model) => model,
         Err(error) => {
             eprintln!("sp-midi: could not load embedded checkpoint: {error:#}");
@@ -617,8 +657,10 @@ fn generation_worker(
         }
     };
     eprintln!(
-        "sp-midi: generator ready ({} tokens context, {} layers)",
-        config.num_tokens, config.num_layers
+        "sp-midi: generator ready ({}, {} tokens context, {} layers)",
+        model.label(),
+        model.config().num_tokens,
+        model.config().num_layers
     );
 
     let mut seed = params.seed.value() as u64;
@@ -654,6 +696,22 @@ fn generation_worker(
             streams = (0..requested_voices).map(|_| StreamState::new()).collect();
         }
 
+        // Switching models restarts the streams: the new model's state has
+        // nothing to do with the old prompt. If loading fails the old model
+        // keeps playing.
+        let requested_model = params.model.value();
+        let model_changed = requested_model != choice;
+        if model_changed {
+            choice = requested_model;
+            match choice.load() {
+                Ok(loaded) => {
+                    eprintln!("sp-midi: switched to {}", loaded.label());
+                    model = loaded;
+                }
+                Err(error) => eprintln!("sp-midi: could not load {}: {error:#}", choice.label()),
+            }
+        }
+
         let control = shared.control.load(Ordering::SeqCst);
         let control_changed = control != last_control;
         if control_changed {
@@ -672,7 +730,7 @@ fn generation_worker(
             let velocity = shared.trigger_velocity.load(Ordering::SeqCst);
             (pitch != NO_TRIGGER).then_some((pitch, velocity))
         };
-        if seed_changed || voices_changed || revision_changed {
+        if seed_changed || voices_changed || revision_changed || model_changed {
             restart_session(
                 &shared,
                 &mut streams,
@@ -777,7 +835,7 @@ fn generation_worker(
                         || shared.generation.load(Ordering::SeqCst) != base_generation
                     {
                         aborted.set(true);
-                        return Ok(EOS_ID);
+                        return EOS_ID;
                     }
                     let token = sample_next_token_shaped(
                         rng, logits, last_token, &counts, sampling, shaping,
@@ -786,7 +844,7 @@ fn generation_worker(
                     if token < VOCAB_SIZE {
                         counts[token] = counts[token].saturating_add(1);
                     }
-                    Ok(token)
+                    token
                 },
             ) {
                 Ok(tokens) => tokens,
@@ -856,7 +914,7 @@ fn generation_worker(
             next_prompts.push(if saw_eos.get() || !self_feedback {
                 vec![BOS_ID]
             } else {
-                let from = generated.len().saturating_sub(config.num_tokens);
+                let from = generated.len().saturating_sub(model.config().num_tokens);
                 generated[from..].to_vec()
             });
         }
@@ -1053,6 +1111,41 @@ fn param_row<P: Param>(
     ui.label(RichText::new(hint).size(10.0).color(MUTED));
 }
 
+/// A drop-down for the Model parameter. Host automation still sees an
+/// ordinary enum parameter.
+fn model_menu(ui: &mut egui::Ui, setter: &ParamSetter<'_>, param: &EnumParam<ModelChoice>) {
+    let current = param.value();
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.set_min_height(20.0);
+        ui.label(RichText::new("Model").size(12.0).color(TEXT));
+        egui::ComboBox::from_id_salt("sp-midi-model")
+            .selected_text(current.label())
+            .width(118.0)
+            .show_ui(ui, |ui| {
+                let mut selected = current;
+                for choice in ModelChoice::ALL {
+                    ui.selectable_value(&mut selected, choice, choice.label());
+                }
+                if selected != current {
+                    setter.begin_set_parameter(param);
+                    setter.set_parameter(param, selected);
+                    setter.end_set_parameter(param);
+                }
+            });
+    });
+    ui.label(
+        RichText::new(match current {
+            ModelChoice::Transformer => "femtoGPT, 64 dim, 4 layers; switching restarts the voices",
+            ModelChoice::Lstm => {
+                "2 layers of 112 units, about 8 times faster; switching restarts the voices"
+            }
+        })
+        .size(10.0)
+        .color(MUTED),
+    );
+}
+
 fn section_label(ui: &mut egui::Ui, title: &str) {
     ui.label(RichText::new(title).size(10.0).strong().color(ACCENT));
     ui.add_space(4.0);
@@ -1162,7 +1255,7 @@ impl NiceEguiApp for SpMidiEditor {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("SP / MIDI").size(20.0).strong().color(TEXT));
                         ui.label(
-                            RichText::new("embedded transformer · live generator")
+                            RichText::new("embedded model · live generator")
                                 .size(10.0)
                                 .color(MUTED),
                         );
@@ -1243,6 +1336,7 @@ impl NiceEguiApp for SpMidiEditor {
 
                     let right = &mut columns[1];
                     section_label(right, "ENGINE");
+                    model_menu(right, &setter, &self.params.model);
                     param_row(right, &setter, &self.params.tempo, "Tempo", tempo_hint);
                     param_row(
                         right,
@@ -2115,12 +2209,14 @@ mod tests {
     }
 
     #[test]
-    fn embedded_checkpoint_generates_tokens() {
-        let (mut model, config) = model_from_bytes(CHECKPOINT, CONFIG).expect("embedded model");
-        let mut rng = StdRng::seed_from_u64(config.seed);
-        let tokens = model
-            .infer(&mut rng, &[BOS_ID], 8, 0.95, |_| {})
-            .expect("generation");
-        assert_eq!(tokens.len(), 9);
+    fn every_model_choice_loads_and_generates() {
+        for choice in ModelChoice::ALL {
+            let mut model = choice.load().expect("embedded model");
+            let mut rng = StdRng::seed_from_u64(model.config().seed);
+            let tokens = model
+                .infer_with_sampler(&mut rng, &[BOS_ID], 8, |_| {}, |_, _| BOS_ID)
+                .expect("generation");
+            assert_eq!(tokens.len(), 9, "{}", choice.label());
+        }
     }
 }

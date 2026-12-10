@@ -12,6 +12,7 @@ publish = false
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
+anyhow = "1"
 egui = { version = "0.37.0", features = ["default_fonts"] }
 rand = "0.8.5"
 # Without the candle core (on by default for the CLI): the plugin embeds a

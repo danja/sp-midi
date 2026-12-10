@@ -260,4 +260,12 @@ checkpoint with `include_bytes!` as it does now, without pulling candle in.
 At about 85 µs a token, a bar at the data's density (about 3.6 tokens per
 note, so about 65 tokens) costs about 6 ms of one core, and the cost per token is fixed, so it could run on demand
 rather than ahead in a buffer. The state is a few KB, so saving it to branch
-or rewind is cheap. None of the plugin code has changed yet.
+or rewind is cheap.
+
+The plugin now has a Model menu with Transformer (the femtoGPT asset) and LSTM
+(`assets/lstm.safetensors`, the seed-42 run above, 840 KB). Both go through
+`nn::embedded::EmbeddedModel`, which loads either from bytes and gives them
+femtoGPT's `infer_with_sampler` conventions, so the worker loop, sampler and
+decoder are shared. Switching restarts the voices. The LSTM still gets its
+last 64 tokens as a prompt each chunk from a zero state, like femtoGPT;
+keeping its state across chunks would save that work but isn't done yet.

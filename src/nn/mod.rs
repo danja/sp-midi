@@ -13,6 +13,7 @@
 pub mod candle;
 #[cfg(feature = "candle")]
 pub mod candle_train;
+pub mod embedded;
 pub mod femto;
 #[cfg(feature = "candle")]
 pub mod lstm;
@@ -38,8 +39,9 @@ pub enum Core {
     /// candle transformer (`.safetensors` checkpoints). Needs the `candle`
     /// cargo feature.
     Candle,
-    /// LSTM on candle (`.safetensors` checkpoints): constant cost per token,
-    /// fixed-size state. Needs the `candle` cargo feature.
+    /// LSTM (`.safetensors` checkpoints): constant cost per token, fixed-size
+    /// state. Training needs the `candle` cargo feature; inference
+    /// (`lstm_cpu`) doesn't.
     Lstm,
 }
 
