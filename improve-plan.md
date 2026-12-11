@@ -116,7 +116,13 @@ candle and write a small inference-only forward pass with a KV cache by hand.
       rate, to separate the context effect from gradient noise.
 - [ ] More samples per comparison (8 × 896 tokens gives about ±0.05 noise on
       repetition), or several seeds per model.
-- [ ] Plugin: embed a candle checkpoint and stream with the cache.
+- [x] Plugin: embed candle checkpoints and stream with the cache
+      (`nn::transformer_cpu`, `nn::Refreshed`).
+- [ ] Redo the context, capacity and phase comparisons' generated samples: they
+      were made with the sliding-cache bug (`docs/model-core.md`).
+- [x] Melodic models, and a Part menu in the plugin and the browser version.
+- [ ] Running: bigger transformers (128 dim, 6 layers) on merged drums and
+      melodic parts, and melodic LSTMs with 192 units and with context 128.
 - [x] LSTM core (`--core lstm`, `docs/model-core.md`): candle training through
       a shared `CandleTrainable` loop, plain-Rust inference (`LstmCpu`) with
       no candle. At 210k parameters it beats the transformer on held-out loss
@@ -299,3 +305,7 @@ suit periodic data. The candle core makes each a contained change in
   danja) and embeds the LSTM trained on 20,000 merged files. Full Lakh gives
   111,705 merged drum streams with 185M notes. Training holds tokens as `u16`
   and skips song time when unused, so 642M tokens take 1.3 GB.
+- 2026-12-11 (later still): four models in the plugin and browser, drums and
+  melodic, transformer and LSTM. Found that the transformer's cache degraded
+  past 64 tokens; with that fixed the drum transformer's bar repetition went
+  from 0.06 to 0.41 at the plugin's defaults, level with the LSTM.

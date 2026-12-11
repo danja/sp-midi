@@ -80,6 +80,26 @@ pub struct Windowed<M> {
     window: Vec<usize>,
 }
 
+impl LanguageModel for Box<dyn IncrementalModel> {
+    fn config(&self) -> &ModelConfig {
+        (**self).config()
+    }
+
+    fn next_logits(&mut self, tokens: &[usize]) -> Result<Vec<f32>> {
+        (**self).next_logits(tokens)
+    }
+}
+
+impl IncrementalModel for Box<dyn IncrementalModel> {
+    fn reset(&mut self) {
+        (**self).reset();
+    }
+
+    fn push(&mut self, token: usize) -> Result<Vec<f32>> {
+        (**self).push(token)
+    }
+}
+
 impl<M: LanguageModel> Windowed<M> {
     pub fn new(model: M) -> Self {
         Self {
@@ -111,6 +131,72 @@ impl<M: LanguageModel> IncrementalModel for Windowed<M> {
             self.window.drain(..self.window.len() - context);
         }
         self.model.next_logits(&self.window)
+    }
+}
+
+/// Keeps a model within its training context while streaming: after
+/// `num_tokens` tokens the state is cleared and rebuilt from the last `keep`.
+///
+/// Models are trained on windows of `num_tokens` from an empty state. A
+/// transformer whose key-value cache just slides on past that point works with
+/// keys and values computed from tokens that have since left the window, which
+/// training never showed it, and its loss on real music climbs steeply
+/// (`examples/window_eval.rs`, `docs/model-core.md`).
+pub struct Refreshed<M> {
+    pub model: M,
+    keep: usize,
+    /// Tokens fed since the last rebuild, including the rebuilt ones.
+    fed: Vec<usize>,
+}
+
+impl<M: IncrementalModel> Refreshed<M> {
+    /// Rebuild from half the context: one extra token of work per token.
+    pub fn new(model: M) -> Self {
+        let keep = model.config().num_tokens / 2;
+        Self::keeping(model, keep)
+    }
+
+    /// `keep` must be below the model's context; it is clamped to it.
+    pub fn keeping(model: M, keep: usize) -> Self {
+        let keep = keep.min(model.config().num_tokens.saturating_sub(1));
+        Self {
+            model,
+            keep,
+            fed: Vec::new(),
+        }
+    }
+}
+
+impl<M: IncrementalModel> LanguageModel for Refreshed<M> {
+    fn config(&self) -> &ModelConfig {
+        self.model.config()
+    }
+
+    /// Computed on the model directly, so the stream starts afresh after it.
+    fn next_logits(&mut self, tokens: &[usize]) -> Result<Vec<f32>> {
+        self.fed.clear();
+        let logits = self.model.next_logits(tokens);
+        self.model.reset();
+        logits
+    }
+}
+
+impl<M: IncrementalModel> IncrementalModel for Refreshed<M> {
+    fn reset(&mut self) {
+        self.fed.clear();
+        self.model.reset();
+    }
+
+    fn push(&mut self, token: usize) -> Result<Vec<f32>> {
+        if self.fed.len() >= self.model.config().num_tokens {
+            self.fed.drain(..self.fed.len() - self.keep);
+            self.model.reset();
+            for &past in &self.fed {
+                self.model.push(past)?;
+            }
+        }
+        self.fed.push(token);
+        self.model.push(token)
     }
 }
 
@@ -231,13 +317,17 @@ pub fn load_incremental(checkpoint: &Path) -> Result<(Box<dyn IncrementalModel>,
     let config = read_config(checkpoint)?;
     let model: Box<dyn IncrementalModel> = match config.core {
         Core::Femto => Box::new(Windowed::new(femto::FemtoModel::load(checkpoint)?)),
+        // Phase features need song time, which only the candle core tracks. Its
+        // cache still slides past the context, with the cost described at
+        // `Refreshed`.
         #[cfg(feature = "candle")]
-        Core::Candle => Box::new(candle::CandleGpt::load(checkpoint)?),
+        Core::Candle if config.phase_features => Box::new(candle::CandleGpt::load(checkpoint)?),
         // Inference uses the plain-Rust LSTM (same results, tested, faster,
         // and available without candle).
         Core::Lstm => Box::new(lstm_cpu::LstmCpu::load(checkpoint)?),
-        #[cfg(not(feature = "candle"))]
-        Core::Candle => Box::new(transformer_cpu::TransformerCpu::load(checkpoint)?),
+        Core::Candle => Box::new(Refreshed::new(transformer_cpu::TransformerCpu::load(
+            checkpoint,
+        )?)),
     };
     Ok((model, config))
 }

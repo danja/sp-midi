@@ -13,13 +13,13 @@ use rand::Rng;
 
 use super::lstm_cpu::LstmCpu;
 use super::transformer_cpu::TransformerCpu;
-use super::{Core, IncrementalModel, LanguageModel};
+use super::{Core, IncrementalModel, LanguageModel, Refreshed};
 use crate::model::ModelConfig;
 
 pub enum EmbeddedModel {
     Femto(Box<GPT<CpuGraph>>, ModelConfig),
     Lstm(LstmCpu),
-    Transformer(Box<TransformerCpu>),
+    Transformer(Box<Refreshed<TransformerCpu>>),
 }
 
 impl EmbeddedModel {
@@ -39,9 +39,9 @@ impl EmbeddedModel {
             }
             Core::Candle => {
                 config.validate()?;
-                Ok(Self::Transformer(Box::new(TransformerCpu::from_bytes(
-                    weights, config,
-                )?)))
+                Ok(Self::Transformer(Box::new(Refreshed::new(
+                    TransformerCpu::from_bytes(weights, config)?,
+                ))))
             }
         }
     }

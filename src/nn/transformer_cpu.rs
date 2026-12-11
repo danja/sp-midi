@@ -4,7 +4,9 @@
 //! the plugin, which builds without candle, can run those models.
 //!
 //! The cache is a ring of the last `num_tokens` keys and values per layer, so
-//! it slides like the candle core's and never grows. Phase features aren't
+//! it slides like the candle core's and never grows. For generation, wrap it in
+//! [`super::Refreshed`]: predictions get much worse once the cache slides past
+//! the training context. Phase features aren't
 //! supported.
 
 use anyhow::{ensure, Context, Result};
@@ -307,6 +309,40 @@ mod tests {
                     .map(|(x, y)| (x - y).abs())
                     .fold(0.0f32, f32::max);
                 assert!(worst < 1e-4, "token {i}: max difference {worst}");
+            }
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Streaming past the context gives what a fresh pass over the tokens kept
+    /// at the last rebuild gives.
+    #[test]
+    fn refreshed_streams_stay_within_the_context() {
+        let config = ModelConfig {
+            embedding_degree: 16,
+            num_tokens: 12,
+            num_layers: 2,
+            num_heads: 2,
+            head_size: 8,
+            core: Core::Candle,
+            ..ModelConfig::for_codec(CodecSpec::default()).unwrap()
+        };
+        let dir = std::env::temp_dir().join(format!("sp-midi-refresh-{}", std::process::id()));
+        let path = dir.join("model.safetensors");
+        CandleGpt::new(&config).unwrap().save(&path).unwrap();
+        let mut fresh = TransformerCpu::load(&path).unwrap();
+        let mut stream = crate::nn::Refreshed::new(TransformerCpu::load(&path).unwrap());
+        let tokens: Vec<usize> = (0..50).map(|i| (i * 37) % config.vocab_size).collect();
+        let mut start = 0;
+        for at in 0..tokens.len() {
+            // A full window of 12 is rebuilt from its last 6 tokens.
+            if at - start == 12 {
+                start = at - 6;
+            }
+            let streamed = stream.push(tokens[at]).unwrap();
+            let expected = fresh.next_logits(&tokens[start..=at]).unwrap();
+            for (a, b) in streamed.iter().zip(&expected) {
+                assert!((a - b).abs() < 1e-5, "differs at token {at}");
             }
         }
         std::fs::remove_dir_all(dir).ok();

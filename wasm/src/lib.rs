@@ -13,12 +13,28 @@ use sp_midi::runtime::{MusicEvent, MusicEventKind, SamplingOptions};
 use sp_midi::session::Voice;
 use wasm_bindgen::prelude::*;
 
-const FEMTO: &[u8] = include_bytes!("../../plugin/sp-midi-vst3/assets/model.bin");
-const FEMTO_CONFIG: &str = include_str!("../../plugin/sp-midi-vst3/assets/model.json");
-const LSTM: &[u8] = include_bytes!("../../plugin/sp-midi-vst3/assets/lstm.safetensors");
-const LSTM_CONFIG: &str = include_str!("../../plugin/sp-midi-vst3/assets/lstm.json");
-const MELODY: &[u8] = include_bytes!("../../plugin/sp-midi-vst3/assets/melodic-lstm.safetensors");
-const MELODY_CONFIG: &str = include_str!("../../plugin/sp-midi-vst3/assets/melodic-lstm.json");
+/// A checkpoint and its config from the plugin's assets.
+macro_rules! asset {
+    ($name:literal) => {
+        (
+            $name,
+            include_bytes!(concat!(
+                "../../plugin/sp-midi-vst3/assets/",
+                $name,
+                ".safetensors"
+            )) as &[u8],
+            include_str!(concat!("../../plugin/sp-midi-vst3/assets/", $name, ".json")),
+        )
+    };
+}
+
+/// Name, weights and config. The first two play drums.
+const MODELS: [(&str, &[u8], &str); 4] = [
+    asset!("lstm"),
+    asset!("transformer"),
+    asset!("melodic-lstm"),
+    asset!("melodic-transformer"),
+];
 
 fn js_error(error: anyhow::Error) -> JsError {
     JsError::new(&format!("{error:#}"))
@@ -33,7 +49,7 @@ pub fn ticks_per_quarter() -> u32 {
 /// The names `Generator::new` accepts.
 #[wasm_bindgen(js_name = modelNames)]
 pub fn model_names() -> Vec<String> {
-    vec!["lstm".into(), "transformer".into(), "melody".into()]
+    MODELS.iter().map(|(name, ..)| (*name).into()).collect()
 }
 
 #[wasm_bindgen]
@@ -45,20 +61,17 @@ pub struct Generator {
 
 #[wasm_bindgen]
 impl Generator {
-    /// One of the embedded models: "lstm" or "transformer" for drums, or
-    /// "melody" (an LSTM trained on everything but drums).
+    /// One of the embedded models, by a name from `modelNames`.
     #[wasm_bindgen(constructor)]
     pub fn new(model: &str, seed: u32) -> Result<Generator, JsError> {
-        let (weights, config) = match model {
-            "lstm" => (LSTM, LSTM_CONFIG),
-            "transformer" => (FEMTO, FEMTO_CONFIG),
-            "melody" => (MELODY, MELODY_CONFIG),
-            other => return Err(JsError::new(&format!("unknown model {other:?}"))),
-        };
+        let (_, weights, config) = MODELS
+            .iter()
+            .find(|(name, ..)| *name == model)
+            .ok_or_else(|| JsError::new(&format!("unknown model {model:?}")))?;
         Self::from_bytes(weights, config, seed)
     }
 
-    /// Any femtoGPT or LSTM checkpoint: its weights file and `model.json`.
+    /// Any femtoGPT, LSTM or candle transformer checkpoint: its weights file and `model.json`.
     #[wasm_bindgen(js_name = fromBytes)]
     pub fn from_bytes(weights: &[u8], config_json: &str, seed: u32) -> Result<Generator, JsError> {
         let model = EmbeddedModel::from_bytes(weights, config_json).map_err(js_error)?;

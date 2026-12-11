@@ -65,7 +65,7 @@
 
   <!-- checkpoint to plugin assets -->
   <path d="M714,192 V236 H130 V326" class="line" marker-end="url(#arrow)"/>
-  <text x="150" y="229" class="note">femtoGPT and LSTM checkpoints are copied into plugin/sp-midi-vst3/assets/</text>
+  <text x="150" y="229" class="note">transformer and LSTM checkpoints are copied into plugin/sp-midi-vst3/assets/</text>
 
   <!-- Plugin -->
   <text x="25" y="276" class="head">2. Plugin</text>
@@ -74,8 +74,8 @@
   <g text-anchor="middle">
     <rect x="40" y="328" width="180" height="88" rx="8" class="box plug"/>
     <text x="130" y="354" class="title">embedded models</text>
-    <text x="130" y="375" class="detail">model.bin (femtoGPT)</text>
-    <text x="130" y="391" class="detail">lstm.safetensors</text>
+    <text x="130" y="375" class="detail">drums and melodic</text>
+    <text x="130" y="391" class="detail">transformer and LSTM</text>
 
     <rect x="260" y="328" width="180" height="88" rx="8" class="box core"/>
     <text x="350" y="354" class="title">Model menu</text>
@@ -126,7 +126,7 @@
   <text x="432" y="450" class="note" text-anchor="end">ticks needed, triggers</text>
 
   <!-- Model cores -->
-  <text x="25" y="728" class="head">3. The two plugin models</text>
+  <text x="25" y="728" class="head">3. The two kinds of plugin model</text>
   <g text-anchor="middle">
     <rect x="25" y="748" width="86" height="64" rx="8" class="box data"/>
     <text x="68" y="774" class="title">tokens</text>
@@ -143,7 +143,7 @@
   <path d="M111,780 H133" class="line" marker-end="url(#arrow)"/>
   <path d="M303,780 H325" class="line" marker-end="url(#arrow)"/>
   <text x="25" y="840" class="detail">Transformer: each token looks back over the whole window.</text>
-  <text x="25" y="857" class="detail">femtoGPT recomputes it per token, about 10 ms.</text>
+  <text x="25" y="857" class="detail">It keeps a cache, rebuilt when the window is full.</text>
 
   <g text-anchor="middle">
     <rect x="497" y="748" width="86" height="64" rx="8" class="box data"/>

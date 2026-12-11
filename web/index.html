@@ -46,7 +46,7 @@
         <option value="drums melody">Drums and melody</option>
       </select>
     </label>
-    <label>Drum model
+    <label>Model
       <select id="model">
         <option value="lstm" selected>LSTM</option>
         <option value="transformer">Transformer</option>
@@ -85,12 +85,12 @@
     <label>Melody channel <input id="melody-channel" type="number" min="1" max="16" value="1"></label>
   </div>
 
-  <p class="note">The drum LSTM is the faster drum model and plays closer to real drum parts.
-  The Transformer is the femtoGPT model the plugin started with. It is much slower, and on a
-  slow machine it may not keep up. The melody comes from a separate LSTM trained on single
-  instrument parts, which can be anything from a bass line to chords. It doesn't hear the
-  drums: the two only share the tempo and the bar line. Density 0 is the model's own density; higher values make
-  it play more often. Changing the part, model or seed takes effect at the next bar. MIDI output
+  <p class="note">There are four models: a transformer and an LSTM for drums, and one of each
+  for melody. They are about the same size and learned from the same 20,000 songs, so they are
+  worth comparing. The melody models were trained on single instrument parts, which can be
+  anything from a bass line to chords. A melody doesn't hear the drums: the two only share
+  the tempo and the bar line. Density 0 is the model's own density; higher values make it
+  play more often. Changing the part, model or seed takes effect at the next bar. MIDI output
   needs a browser with Web MIDI (Chrome, Edge or Firefox). Download MIDI saves everything
   played since Play.</p>
 </main>

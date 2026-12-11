@@ -159,7 +159,7 @@ const parts = {
     silence: () => {},
   }),
   melody: new Part("melody", {
-    model: () => "melody",
+    model: () => `melodic-${ui.model.value}`,
     channel: $("melody-channel"),
     play: (event, t) =>
       event.on ? synth.noteOn(event.pitch, event.velocity, t) : synth.noteOff(event.pitch, t),
@@ -278,7 +278,6 @@ function stop() {
 // from the next bar, and parts switched off stop now.
 function changeAtNextBar(changed) {
   const on = active();
-  ui.model.disabled = !on.includes(parts.drums);
   ui.sound.disabled = !on.includes(parts.melody);
   if (!playing) return;
   for (const part of Object.values(parts)) {
@@ -312,7 +311,7 @@ ui.parts.addEventListener("change", () => {
   wasActive = active();
   changeAtNextBar(added);
 });
-ui.model.addEventListener("change", () => changeAtNextBar([parts.drums]));
+ui.model.addEventListener("change", () => changeAtNextBar(active()));
 ui.seed.addEventListener("change", () => changeAtNextBar(active()));
 ui.sound.addEventListener("change", () => {
   if (synth) synth.sound = ui.sound.value;

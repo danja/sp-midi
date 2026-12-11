@@ -1,12 +1,12 @@
 // Runs the built wasm module (web/pkg) in Node: all models must load and
 // play notes. Used by .github/workflows/web.yml after wasm-bindgen.
 import { readFile } from "node:fs/promises";
-import init, { Generator, ticksPerQuarter } from "../web/pkg/sp_midi_wasm.js";
+import init, { Generator, modelNames, ticksPerQuarter } from "../web/pkg/sp_midi_wasm.js";
 
 const wasm = await readFile(new URL("../web/pkg/sp_midi_wasm_bg.wasm", import.meta.url));
 await init({ module_or_path: wasm });
 
-for (const name of ["lstm", "transformer", "melody"]) {
+for (const name of modelNames()) {
   const generator = new Generator(name, 1);
   const started = performance.now();
   let notes = 0;

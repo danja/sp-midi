@@ -1,5 +1,9 @@
 # Model cores
 
+Generated samples from the candle transformer in the sections before "A
+streaming bug in the transformer" were made with that bug, so their density,
+polyphony and repetition figures undersell it. Losses weren't affected.
+
 `src/nn/` puts model implementations behind one interface:
 
 ```rust
@@ -385,3 +389,82 @@ for stuck samples at the drum settings, where 12% and 9% are too close to
 separate. The old one played about twice as many notes as the data. For a
 steadier groove in the plugin, turn Repetition Penalty down to 1.0 and
 Temperature to 0.8, at the cost of getting stuck a little more often.
+
+## A streaming bug in the transformer (11 December 2026)
+
+The candle transformer's key-value cache slid: past 64 tokens it dropped the
+oldest entry and carried on. The entries that stayed had been computed from
+tokens no longer in the window, which training on 64-token windows never
+showed the model. `examples/window_eval.rs` measures the loss on 60 held-out
+streams by position in the stream, with no sampling involved:
+
+| model | state | tokens 1-64 | 65-128 | 129-512 |
+|---|---|---|---|---|
+| drum transformer | cache slides | 1.297 | 1.394 | 1.644 |
+| | rebuilt from the last 32 | 1.297 | 0.902 | **0.845** |
+| | recomputed for every token | 1.297 | 0.938 | 0.858 |
+| melodic transformer | cache slides | 1.437 | 2.027 | 2.951 |
+| | rebuilt from the last 32 | 1.437 | 1.337 | **1.281** |
+| | recomputed for every token | 1.437 | 1.360 | 1.327 |
+| drum LSTM (seed 42) | state runs on | 1.183 | 0.839 | 0.778 |
+| | rebuilt from the last 32 | 1.183 | 0.838 | 0.779 |
+| melodic LSTM | state runs on | 1.263 | 1.136 | 1.098 |
+| | rebuilt from the last 32 | 1.263 | 1.155 | 1.114 |
+
+`nn::Refreshed` wraps any incremental model and, when the context is full,
+clears it and feeds the last half again. That costs about one extra token of
+work per token. Transformers now use it everywhere. The LSTMs don't need it.
+Held-out loss from `sp-midi evaluate` uses windows of 64, so it never showed
+the problem. Checkpoints with phase features still slide, because only the
+candle core tracks song time.
+
+## Four models for the plugin: drums and melodic, transformer and LSTM
+
+The plugin has a Part menu (Drums or Melodic) next to Model, and the browser
+version has the same four models. `src/nn/transformer_cpu.rs` runs candle
+transformer checkpoints in plain Rust, as `lstm_cpu.rs` does for the LSTM, and
+a test checks it against candle. It takes about 80 µs a token, or 150 µs with
+the rebuilds, against 5,300 µs for femtoGPT, which the plugin no longer embeds.
+
+The melodic corpus is every track but drums from the same 20,000 files, one
+instrument per stream (`scripts/train-melodic.sh` has the command): 79,278
+streams with 51.9M notes. All four have about 0.21M parameters and context 64.
+The drum LSTM had 30,000 steps and the others 100,000, so the drum comparison
+isn't at equal training.
+
+| model | held-out loss/token |
+|---|---|
+| drums, transformer | 1.051 |
+| drums, LSTM | 1.011 |
+| melodic, transformer | 1.398 |
+| melodic, LSTM | 1.283 |
+
+Output measured with `examples/plugin_eval.rs`, medians over 128 samples of 896
+tokens. "Default" is the plugin's sampling (temperature 0.9, repetition penalty
+1.08) and "steady" is 0.8 and 1.0. "Key" is the share of notes in the
+best-fitting major scale.
+
+| model | sampling | notes/abar | poly | rep1 | stuck | pitches | key |
+|---|---|---|---|---|---|---|---|
+| drums, transformer, cache sliding | default | 11.9 | 1.59 | 0.06 | 0% | 29 | |
+| drums, transformer | default | 13.6 | 1.66 | 0.41 | 2% | 11 | |
+| | steady | 13.2 | 1.72 | 0.60 | 7% | 6 | |
+| drums, LSTM | default | 13.9 | 1.74 | 0.46 | 3% | 11 | |
+| | steady | 12.6 | 1.75 | 0.67 | 16% | 7 | |
+| drums, data | | 13.5 | 1.62 | 0.67 | 1% | 7 | |
+| melodic, transformer | default | 11.8 | 2.40 | 0.07 | 1% | 30 | 0.86 |
+| | steady | 19.4 | 3.09 | 0.47 | 27% | 15 | 1.00 |
+| melodic, LSTM | default | 8.9 | 2.34 | 0.17 | 0% | 20 | 0.89 |
+| | steady | 11.6 | 2.98 | 0.44 | 6% | 14 | 0.97 |
+| melodic, data | | 7.3 | 1.34 | 0.08 | 1% | 15 | 0.97 |
+
+The two drum models are now about equal, and both are close to the data. The
+melodic ones are less finished: both play more chords than real parts, and at
+the default sampling they wander out of key more. The LSTM is the closer of
+the two. At the steady setting 27% of the melodic transformer's samples lock
+onto one note, so it needs the default setting. One seed each, so small
+differences here mean little.
+
+New phrases also no longer open with a rest
+(`DensityShaping::opening_with_note`). Melodic tracks in Lakh often have bars
+of silence before they come in, and the models had learned to do the same.

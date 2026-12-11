@@ -91,7 +91,8 @@ src/
   runtime.rs       shared with the plugin: grammar mask, sampler, streaming decoder
   session.rs       one generated part chunk by chunk on a tick timeline (used by wasm/)
   nn/              model cores: femto.rs (vendored femtoGPT), candle.rs (RoPE, KV cache),
-                   lstm.rs (training) and lstm_cpu.rs (plain-Rust inference, no candle),
+                   lstm.rs (training), lstm_cpu.rs and transformer_cpu.rs (plain-Rust
+                   inference of the LSTM and the candle transformer, no candle),
                    candle_train.rs (training loop shared by the candle cores),
                    embedded.rs (the cores the plugin can embed, loaded from bytes)
   model.rs         ModelConfig (+ codec/core/activation/phase), femtoGPT checkpoints
@@ -101,15 +102,17 @@ src/
   infill.rs        rule-based infill (Euclidean fills), library only
   metrics.rs       musical metrics
   extract.rs, manifest.rs   corpus preparation and splits
-plugin/sp-midi-vst3/   the VST3/CLAP plugin (nice-plug), embeds assets/model.bin (femtoGPT)
-                       and assets/lstm.safetensors, picked by the Model menu
+plugin/sp-midi-vst3/   the VST3/CLAP plugin (nice-plug), embeds four checkpoints from assets/
+                       (drums and melodic, transformer and LSTM), picked by Part and Model
 wasm/                  wasm-bindgen wrapper (Generator) for the browser, own Cargo.lock
-web/                   the browser page: worker.js runs the model, app.js schedules, drums.js synthesizes
+web/                   the browser page: worker.js runs the model, app.js schedules, drums.js and
+                       synth.js make the sounds
 .github/workflows/     plugin.yml (tests, Linux/Windows/macOS bundles, releases on v* tags),
                        web.yml (wasm build, Pages from main)
 vendor/femto-gpt/      minimal femtoGPT fork
 scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, sample-stats.py,
-                       build-plugin.sh, bundle-plugin.sh
+                       build-plugin.sh, bundle-plugin.sh, install-models.sh, train-drums-full.sh,
+                       train-melodic.sh, train-transformers.sh
 examples/              experiment harnesses
 docs/                  design notes and experiment write-ups
 improve-plan.md        the phased plan with checkboxes and a progress log
@@ -161,6 +164,13 @@ slower.
   need. Use 1.0 for drums.
 - The plugin checkpoints in `plugin/sp-midi-vst3/assets/` must match the
   vocabulary; tests in `src/runtime.rs` and `src/nn/embedded.rs` load them.
+- A transformer whose key-value cache slides past the training context gets much
+  worse, and windowed held-out loss doesn't show it. Wrap it in
+  `nn::Refreshed`, and check long streams with `examples/window_eval.rs`.
+- `sp-midi train --steps` counts steps from the checkpoint on. To resume a run,
+  use the `train-*.sh` scripts, which work out what is left.
+- awk and printf follow the locale. Danny's PC uses a decimal comma, so scripts
+  that do sums need `export LC_ALL=C`.
 
 ## Git
 

@@ -4,14 +4,6 @@ Run from the repo root on branch `drums-vocab-v3`; each block pastes as-is.
 Step times are from the 2-core cloud session; your PC is probably faster.
 Background for every step is in `improve-plan.md` and `docs/`.
 
-## 0. Turn on GitHub Pages and merge (once, in the browser)
-
-On GitHub, go to Settings > Pages and set Source to GitHub Actions. Then
-merge `drums-vocab-v3` into `main`. The Web workflow publishes the browser
-version to https://danja.github.io/sp-midi/ on each push to `main`. Builds
-of the plugin for Linux, Windows and macOS are on every Plugin workflow run
-under Actions; if you have a Windows or Mac machine to hand, try one.
-
 ## 1. Update and build (~5 min first time)
 
 ```sh
@@ -21,47 +13,34 @@ cargo test --release
 cargo build --release                      # includes the new candle core
 ```
 
-## 2. Build the plugin and try it in Reaper
-
-The plugin now gets nice-plug 0.4.2 from crates.io instead of
-`~/github/nice-plug`, the same version as your checkout. It compiles and
-its tests pass in the cloud session, but nobody has run it in a DAW since
-the Model menu went in.
+## 2. Try the four models in Reaper
 
 ```sh
 INSTALL=1 scripts/build-plugin.sh
 ```
 
-In Reaper, check:
+Put the plugin on a track with a drum kit (Part on Drums) and on another with a
+synth (Part on Melodic, Voice Stack 1). On each, compare Transformer with LSTM.
+Things worth reporting: which sounds better, whether switching Part or Model
+while playing ever hangs or leaves a note on, and whether closing and reopening
+the editor is safe.
 
-- it loads and plays with Model on Transformer (the femtoGPT model as before);
-- Model on LSTM: the voices restart and it should play denser, closer to
-  real drum parts; switch back and forth while playing to check nothing
-  hangs or sticks;
-- **Density** (now default 0): raising it should make the model itself play
-  more often (it caps note and rest lengths: half bar at 0.25, beat at 0.5,
-  8th at 0.75, 16th at 1); no notes are invented after the fact.
+## 3. Resume training after a restart
 
-If the build fails, paste the first error.
-
-## 3. Full Lakh training
-
-Four LSTMs on merged drums from all 178,561 files. If the PC restarts, run
-this again and it carries on from the last checkpoint:
+Each of these carries on from its last checkpoint, and does nothing if it has
+finished:
 
 ```sh
+bash scripts/train-transformers.sh
+bash scripts/train-melodic.sh
 bash scripts/train-drums-full.sh
 ```
 
-The data is already in `data/drums-full`. To prepare it from scratch:
+## 4. Put a trained model in the plugin and browser version
 
 ```sh
-MERGE_TRACKS=1 SPLIT_BY=song VAL_FRACTION=0.02 DATA_DIR=data/drums-full \
-  bash scripts/prepare-drums.sh
+bash scripts/install-models.sh lstm=data/drums-full/lstm112-c64
 ```
 
-## 4. Try the new LSTM in the plugin
-
-Model on LSTM now uses the one trained on 20,000 files. It should play fewer
-notes than before and repeat its bars more. Try Temperature 0.8 and Repetition
-Penalty 1.0 against the defaults (0.9 and 1.08), and say which sounds better.
+The names are `lstm`, `transformer`, `melodic-lstm` and `melodic-transformer`.
+Then build again as in step 2.

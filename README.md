@@ -44,21 +44,30 @@ The standalone app runs without a DAW:
 ## Using it
 
 In Reaper, add Stochastic Parrot (vendor danja) to a track's FX chain and put
-a drum instrument after it. The plugin sends MIDI on Output Channel 1 by default; set it to 10 if your
-kit expects General MIDI drums there. With Transport Sync on (the default) it
+a drum instrument after it, or a synth if you set Part to Melodic. The plugin
+sends MIDI on Output Channel 1 by default; set it to 10 if your kit expects
+General MIDI drums there. With Transport Sync on (the default) it
 plays when the DAW plays and follows its tempo and bar position. It also works
 when rendering offline.
 
-The Model menu picks the network. LSTM was trained on drum parts from the
-Lakh MIDI Dataset and plays at about the density of real drum parts. It's
-also cheap to run. Transformer is the femtoGPT model the plugin started with
-and is sparser. Switching restarts the parts.
+Part chooses between drums and melodic parts, and Model between a transformer
+and an LSTM, so there are four networks. All were trained on parts from 20,000
+songs in the Lakh MIDI Dataset. The two drum models play about as densely as
+real drum parts. The melodic ones were trained on single instruments and can
+come up with anything from a bass line to chords. Switching restarts the
+parts.
+
+For melodic parts, set Voice Stack to 1. Each voice is made up separately, so
+two of them can be in different keys. For drums and a melody together, put the
+plugin on two tracks. They share the DAW's tempo and bars but don't listen to
+each other.
 
 For drums, Temperature around 0.8 and Repetition Penalty 1.0 work best. The
 penalty's default of 1.08 discourages the repetition a groove needs.
 
 | Control | Default | What it does |
 |---|---|---|
+| Part | Drums | Drums or Melodic |
 | Model | Transformer | Transformer or LSTM |
 | Transport Sync | on | follow the DAW's tempo, play state and bar position |
 | Tempo | 120 BPM | used when not synced |
@@ -94,18 +103,18 @@ thread takes them out and sends them at the exact sample they're due. It
 never waits on the model. The worker generates only as far ahead as the
 audio thread asks for, which is what keeps offline renders in step.
 
-The two models differ in how they remember. The transformer looks back over
-the last 64 tokens for each new one, about 10 ms a token. The LSTM carries a
-small state from token to token, about 0.09 ms. On the same data and at the
-same size the LSTM also came out ahead, with lower held-out loss and density
-closer to real drum parts (`docs/model-core.md`).
+The two kinds of model differ in how they remember. The transformer looks
+back over up to 64 tokens for each new one, and the LSTM carries a small state
+from token to token. Both take well under a millisecond a token. At the same
+size the LSTMs have lower held-out loss, but the drum parts come out about
+equally close to real ones (`docs/model-core.md`).
 
 ## In the browser
 
-`web/` is a page that runs the same two models in WebAssembly, in a worker
-thread. It plays the parts on a small synthesized drum kit, can send them to
-a MIDI port through Web MIDI, draws the hits in lanes as they play, and saves
-what it played as a MIDI file. `wasm/` is the wasm-bindgen wrapper around the
+`web/` is a page that runs the same four models in WebAssembly, in a worker
+thread. It plays drums, a melody or both on a small built-in kit and synth, can
+send them to a MIDI port through Web MIDI, draws the notes as they play, and
+saves what it played as a MIDI file. `wasm/` is the wasm-bindgen wrapper around the
 library (`Generator`, see `wasm/src/lib.rs`), so the models can be used from
 other JavaScript too. The Web workflow builds it on every push and publishes
 `main` to GitHub Pages. To run it locally:
@@ -128,7 +137,7 @@ evaluation and generation. It needs the
 
 ```sh
 cargo build --release
-DATA_DIR=data/drums20k COUNT=20000 bash scripts/prepare-drums.sh
+MERGE_TRACKS=1 SPLIT_BY=song DATA_DIR=data/drums20k COUNT=20000 bash scripts/prepare-drums.sh
 
 target/release/sp-midi train --core lstm --hidden 112 --layers 2 \
   --tokens-dir data/drums20k/train-tokens --checkpoint data/drums20k/lstm/model.safetensors \
@@ -140,11 +149,12 @@ target/release/sp-midi generate --checkpoint data/drums20k/lstm/model.safetensor
 ```
 
 `generate` writes a `.mid` next to the `.tok`. `--core` is `femto`, `candle`
-(a faster transformer, CLI only) or `lstm`. `sp-midi evaluate` gives held-out
+(a faster transformer) or `lstm`. `sp-midi evaluate` gives held-out
 loss and `sp-midi metrics` measures generated music against the training
 data. `scripts/compare-codecs.sh` runs both for several checkpoints. To use
-an LSTM in the plugin, copy its `model.safetensors` and `model.json` to
-`plugin/sp-midi-vst3/assets/lstm.safetensors` and `lstm.json`, and rebuild.
+a candle or LSTM model in the plugin and the browser version, copy it in with
+`scripts/install-models.sh lstm=data/drums20k/lstm` (or `transformer`,
+`melodic-lstm`, `melodic-transformer`) and rebuild.
 
 ## More
 
