@@ -72,8 +72,10 @@ reached through small, separately testable modules rather than one rewrite.
 - [x] The same comparison on the Lakh sample (`docs/codecs.md`): event
       generates far more repetitive, groove-like output (lag-1 repetition 0.56
       vs 0.18). Metric stays experimental; event is the drum format.
-- [ ] Next: merge drum tracks of one song before encoding: Lakh often splits the
-      kit (snare-only tracks), which the metric model latched onto.
+- [x] Merge drum tracks of one song before encoding (`--merge-tracks`,
+      `docs/model-core.md`): one-drum samples from the LSTM fell from 64% to
+      20%, and density and repetition now match the data. Not yet tried with
+      the metric codec.
 - [x] Beat tracking: beat/sub models still skip beats at 2000 steps. Fixed
       with `beat_sub_dense` (now the default): `B` at every beat, consecutive,
       bars close after the last beat. Generated notes per bar went from 10.6 to
@@ -123,8 +125,11 @@ candle and write a small inference-only forward pass with a KV cache by hand.
 - [x] LSTM and transformers on 20,000 Lakh files (`docs/model-core.md`): LSTM
       1.000 held-out loss, 1.2M transformer 1.050, small transformer 1.129.
       The LSTM holds a groove but 39% of its samples are sparse loops.
-- [ ] `compare-codecs.sh`: cut the reference data to the sample length and
-      report medians per sample, so density compares fairly.
+- [x] `scripts/sample-stats.py`: medians per sample against reference data cut
+      to the sample length, so density compares fairly.
+- [ ] Next: LSTM on merged drums with context 128 and 256, to see whether the
+      remaining 20% of stuck samples come from training on 64-token windows.
+- [ ] Put an LSTM trained on merged drums in the plugin, after listening.
 - [x] Plugin: embed an `LstmCpu` checkpoint (`from_bytes`, no candle)
       next to femtoGPT, with a Model menu to switch (`nn::embedded`). Not yet
       compiled against nice-plug.
@@ -282,3 +287,6 @@ suit periodic data. The candle core makes each a contained change in
   All models play sparser than the data. Validation can now be split by song;
   37% of the old split's validation streams had a sibling track in training.
   `compare-codecs.sh` no longer breaks in locales with a decimal comma.
+- 2026-12-11 (later): drum tracks merged per song. The LSTM retrained on them
+  has the data's bar repetition (0.67) and close to its density (12.0 against
+  13.5 notes per active bar), with the same held-out loss as before.

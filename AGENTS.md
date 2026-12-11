@@ -108,7 +108,7 @@ web/                   the browser page: worker.js runs the model, app.js schedu
 .github/workflows/     plugin.yml (tests, Linux/Windows/macOS bundles, releases on v* tags),
                        web.yml (wasm build, Pages from main)
 vendor/femto-gpt/      minimal femtoGPT fork
-scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh,
+scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, sample-stats.py,
                        build-plugin.sh, bundle-plugin.sh
 examples/              experiment harnesses
 docs/                  design notes and experiment write-ups

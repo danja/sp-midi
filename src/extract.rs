@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::codec::{Codec, CodecSpec};
 use crate::manifest::read_paths;
-use crate::midi::{extract_notes_filtered, ChannelFilter};
+use crate::midi::{extract_notes_filtered, ChannelFilter, Note};
 
 /// What to keep from each MIDI file and how to encode it.
 #[derive(Clone, Debug)]
@@ -21,6 +21,9 @@ pub struct ExtractOptions {
     pub grid: u32,
     /// Skip tracks with fewer notes than this after filtering.
     pub min_notes: usize,
+    /// Write one stream per file with all its kept tracks merged, instead of
+    /// one per track. Lakh often splits a drum kit over several tracks.
+    pub merge_tracks: bool,
     /// Token layout to write; recorded in `codec.json` in the output dir.
     pub codec: CodecSpec,
 }
@@ -31,6 +34,7 @@ impl Default for ExtractOptions {
             channels: ChannelFilter::All,
             grid: 0,
             min_notes: 1,
+            merge_tracks: false,
             codec: CodecSpec::default(),
         }
     }
@@ -44,6 +48,29 @@ fn snap(tick: u32, grid: u32) -> u32 {
     }
 }
 
+/// Track part of a merged stream's file name (`SONG.all.tok`), where a single
+/// track has its index.
+pub const MERGED_TRACK: &str = "all";
+
+fn snap_notes(notes: &mut [Note], grid: u32) {
+    if grid > 1 {
+        for note in notes {
+            let end = snap(note.onset + note.duration, grid);
+            note.onset = snap(note.onset, grid);
+            note.duration = end.saturating_sub(note.onset).max(1);
+        }
+    }
+}
+
+/// Put several tracks on one timeline. Where tracks double the same note at
+/// the same onset, the loudest one is kept.
+fn merge_notes(tracks: impl IntoIterator<Item = Vec<Note>>) -> Vec<Note> {
+    let mut notes: Vec<Note> = tracks.into_iter().flatten().collect();
+    notes.sort_by_key(|note| (note.onset, note.pitch, std::cmp::Reverse(note.velocity)));
+    notes.dedup_by_key(|note| (note.onset, note.pitch));
+    notes
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Summary {
     pub inputs: usize,
@@ -54,6 +81,8 @@ pub struct Summary {
     pub failures: usize,
     /// Tracks that had notes but fewer than `min_notes` after filtering.
     pub tracks_too_short: usize,
+    /// Files whose stream combines two or more tracks (`merge_tracks`).
+    pub files_merged: usize,
     /// Files skipped because their meter doesn't fit the codec's bars.
     pub files_wrong_meter: usize,
 }
@@ -62,6 +91,7 @@ pub struct Summary {
 struct FileResult {
     tracks_too_short: usize,
     wrong_meter: bool,
+    merged: bool,
     streams_written: usize,
     tracks_with_notes: usize,
     notes: usize,
@@ -106,30 +136,35 @@ fn extract_file(
         }
     }
 
-    for (track_index, track) in file_notes.tracks.iter().enumerate() {
-        if track.notes.is_empty() {
-            continue;
-        }
-        if track.notes.len() < options.min_notes {
+    let mut tracks: Vec<(String, Vec<Note>)> = file_notes
+        .tracks
+        .into_iter()
+        .enumerate()
+        .filter(|(_, track)| !track.notes.is_empty())
+        .map(|(index, mut track)| {
+            snap_notes(&mut track.notes, options.grid);
+            (index.to_string(), track.notes)
+        })
+        .collect();
+    if options.merge_tracks && !tracks.is_empty() {
+        result.merged = tracks.len() > 1;
+        let notes = merge_notes(tracks.into_iter().map(|(_, notes)| notes));
+        tracks = vec![(MERGED_TRACK.to_owned(), notes)];
+    }
+
+    for (track, notes) in tracks {
+        if notes.len() < options.min_notes {
             result.tracks_too_short += 1;
             continue;
         }
         result.tracks_with_notes += 1;
-        let mut notes = track.notes.clone();
-        if options.grid > 1 {
-            for note in &mut notes {
-                let end = snap(note.onset + note.duration, options.grid);
-                note.onset = snap(note.onset, options.grid);
-                note.duration = end.saturating_sub(note.onset).max(1);
-            }
-        }
         let tokens = codec.encode(&notes);
         codec
             .validate(&tokens)
             .map_err(|error| anyhow::anyhow!("encoder produced an invalid stream: {error}"))?;
         let stream = codec.render(&tokens);
 
-        let output = output_dir.join(format!("{stem}.{track_index}.tok"));
+        let output = output_dir.join(format!("{stem}.{track}.tok"));
         if !output.exists() {
             write_atomic(&output, &stream)?;
             result.streams_written += 1;
@@ -178,6 +213,21 @@ pub fn extract_manifest_with(
             options.codec
         );
     }
+    let merged_suffix = format!(".{MERGED_TRACK}.tok");
+    for entry in fs::read_dir(output_dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".tok") && name.ends_with(&merged_suffix) != options.merge_tracks {
+            anyhow::bail!(
+                "{} already holds streams extracted {} merging tracks; use a new directory",
+                output_dir.display(),
+                if options.merge_tracks {
+                    "without"
+                } else {
+                    "with"
+                }
+            );
+        }
+    }
     options.codec.write_to_dir(output_dir)?;
     let codec = options.codec.build()?;
     if let Some(parent) = errors_path.parent() {
@@ -206,6 +256,7 @@ pub fn extract_manifest_with(
                 summary.notes += result.notes;
                 summary.dangling_closed += result.dangling_closed;
                 summary.tracks_too_short += result.tracks_too_short;
+                summary.files_merged += usize::from(result.merged);
                 summary.files_wrong_meter += usize::from(result.wrong_meter);
             }
             Err(error) => {
@@ -253,4 +304,101 @@ pub fn validate_streams(dir: &Path) -> Result<(usize, usize)> {
         notes += decoded.len();
     }
     Ok((files, notes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::midi::DRUM_CHANNEL;
+    use crate::midi::{extract_notes, write_notes_midi_on_channel};
+
+    fn hit(onset: u32, pitch: u8, velocity: u8) -> Note {
+        Note {
+            onset,
+            pitch,
+            duration: 12,
+            velocity,
+        }
+    }
+
+    #[test]
+    fn merging_orders_hits_and_keeps_the_loudest_double() {
+        let merged = merge_notes([
+            vec![hit(0, 36, 60), hit(96, 38, 90)],
+            vec![hit(0, 42, 70), hit(0, 36, 100), hit(48, 42, 70)],
+        ]);
+        assert_eq!(
+            merged,
+            [
+                hit(0, 36, 100),
+                hit(0, 42, 70),
+                hit(48, 42, 70),
+                hit(96, 38, 90)
+            ]
+        );
+    }
+
+    /// Join single-track files into one two-track file.
+    fn two_track_file(base: &Path, parts: [&[Note]; 2]) -> PathBuf {
+        let mut chunks = Vec::new();
+        let mut header = Vec::new();
+        for (index, notes) in parts.iter().enumerate() {
+            let path = base.join(format!("part{index}.mid"));
+            write_notes_midi_on_channel(notes, &path, DRUM_CHANNEL).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            header = bytes[..14].to_vec();
+            chunks.extend_from_slice(&bytes[14..]);
+        }
+        header[9] = 1; // format 1: parallel tracks
+        header[11] = 2;
+        header.extend(chunks);
+        let path = base.join("song.mid");
+        fs::write(&path, header).unwrap();
+        path
+    }
+
+    #[test]
+    fn merged_extraction_writes_one_stream_and_refuses_to_mix() {
+        let base = std::env::temp_dir().join(format!("sp-midi-merge-{}", std::process::id()));
+        fs::remove_dir_all(&base).ok();
+        fs::create_dir_all(&base).unwrap();
+        let kicks = [hit(0, 36, 100), hit(192, 36, 100)];
+        let snares = [hit(96, 38, 100), hit(288, 38, 100)];
+        let song = two_track_file(&base, [&kicks, &snares]);
+        assert_eq!(
+            extract_notes(&fs::read(&song).unwrap())
+                .unwrap()
+                .note_count(),
+            4
+        );
+        let manifest = base.join("manifest.txt");
+        fs::write(&manifest, format!("{}\n", song.display())).unwrap();
+
+        let extract = |dir: &str, merge_tracks: bool| {
+            extract_manifest_with(
+                &manifest,
+                &base.join(dir),
+                &base.join("errors.tsv"),
+                &base.join("summary.json"),
+                &ExtractOptions {
+                    channels: ChannelFilter::Drums,
+                    grid: 4,
+                    // Each track alone is too short; together they pass.
+                    min_notes: if merge_tracks { 3 } else { 1 },
+                    merge_tracks,
+                    ..ExtractOptions::default()
+                },
+            )
+        };
+        let merged = extract("merged", true).unwrap();
+        assert_eq!((merged.streams_written, merged.files_merged), (1, 1));
+        assert!(base.join("merged/song.all.tok").is_file());
+        assert_eq!(validate_streams(&base.join("merged")).unwrap(), (1, 4));
+
+        let separate = extract("separate", false).unwrap();
+        assert_eq!((separate.streams_written, separate.files_merged), (2, 0));
+        assert!(extract("merged", false).is_err());
+        assert!(extract("separate", true).is_err());
+        fs::remove_dir_all(&base).ok();
+    }
 }

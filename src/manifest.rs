@@ -108,7 +108,7 @@ pub enum SplitBy {
     /// both sides.
     #[default]
     Stream,
-    /// All tracks of one song (`SONG.TRACK.tok`) go to the same side.
+    /// All tracks of one song (`SONG.TRACK.tok` or `SONG.all.tok`) go to the same side.
     Song,
 }
 
@@ -121,7 +121,8 @@ impl SplitBy {
                 let stem = name.strip_suffix(".tok").unwrap_or(name);
                 match stem.rsplit_once('.') {
                     Some((song, track))
-                        if !track.is_empty() && track.bytes().all(|b| b.is_ascii_digit()) =>
+                        if track == crate::extract::MERGED_TRACK
+                            || (!track.is_empty() && track.bytes().all(|b| b.is_ascii_digit())) =>
                     {
                         song
                     }
@@ -302,6 +303,8 @@ mod tests {
         for by in [SplitBy::Stream, SplitBy::Song] {
             split_validation(&tokens, &train_dir, &val_dir, 0.25, by, 42, &report).unwrap();
         }
+        // Merged streams land on the same side as the song's tracks would.
+        assert_eq!(SplitBy::Song.key("s01.all.tok"), "s01");
         let songs = |dir: &Path| -> std::collections::BTreeMap<String, usize> {
             let mut counts = std::collections::BTreeMap::new();
             for entry in fs::read_dir(dir).unwrap() {

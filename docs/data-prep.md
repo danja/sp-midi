@@ -101,6 +101,12 @@ copies of a drum part from a different file, since nothing deduplicates the
 corpus yet. Use the song split for any comparison where a model could win by
 memorising. Losses from the two kinds of split aren't comparable.
 
+`extract --merge-tracks` (`MERGE_TRACKS=1` with `prepare-drums.sh`) writes one
+stream per file, `SONG.all.tok`, instead of one per track. Use it for drums:
+it stops the LSTM locking into one-drum loops in most samples
+([model-core.md](model-core.md)). Merged and separate streams can't be mixed
+in one directory; extraction refuses.
+
 A larger 5,000-file subset (`data/dev5-manifest.txt`, same seed) was also
 prepared: 25,349 streams, 17,786,649 notes, 256 strict parse failures, and
 839,936 clamped durations. Its 90/10 split produced 22,810 training and 2,539

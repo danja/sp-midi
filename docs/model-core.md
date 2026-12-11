@@ -262,13 +262,57 @@ At least half of them never play two drums together. The transformers rarely
 get stuck like that, and rarely hold a groove either. Sampling at temperature
 0.9 or 1.0 didn't fix the density of any model. One suspect is the data: Lakh
 often splits a kit over several tracks, and those single-drum streams are easy
-to predict. Merging the drum tracks of a song before encoding would test that.
+to predict. The next section tests that.
 
 The length-matched data row matters. Samples have a fixed number of tokens, so
 sparse ones cover more bars and pull a pooled average down. Pooled, the whole
 validation set has 15.0 notes per active bar, but only 10.4 when cut to 896
 tokens. `scripts/compare-codecs.sh` prints the first kind, which makes models
 look sparser than they are, and the sample-run tables above share that bias.
+`scripts/sample-stats.py` does the length-matched comparison.
+
+### Merged drum tracks (20,000 Lakh files, LSTM)
+
+In the corpus above, 4,387 of the 17,006 streams (26%) have 90% or more of
+their notes on one drum, and 94% of those come from songs with several drum
+streams. They are only 7% of the notes, so they hardly affect the loss. But
+every generated sample starts at `<BOS>`, and a quarter of the streams that
+follow a `<BOS>` in training are one-drum parts.
+
+`extract --merge-tracks` (`MERGE_TRACKS=1` with `prepare-drums.sh`) writes one
+stream per file with all its drum tracks on one timeline. When tracks double a
+hit, the loudest is kept. On the same 20,000 files this gives 12,478 streams,
+1,727 of them merged, and 2% of the training streams are one-drum. The LSTM was
+retrained with everything else the same, two seeds each:
+
+| training data | loss/token, merged validation | loss/token, separate validation |
+|---|---|---|
+| separate tracks | 1.004, 1.011 | 0.997, 1.003 |
+| merged tracks | 1.011, 1.007 | 1.017, 1.012 |
+
+Samples as before (64 per row, two seeds pooled, medians). "Stuck" is the share
+of samples with 90% or more of the notes on one drum. The data is the merged
+validation set, cut to 896 tokens.
+
+| training data, temperature | notes/abar (quartiles) | poly | rep1 | rep4 | stuck |
+|---|---|---|---|---|---|
+| separate, 0.8 | 7.5 (4.0-13.5) | 1.00 | 0.77 | 0.72 | 64% |
+| merged, 0.8 | 12.0 (8.2-16.2) | 1.49 | 0.67 | 0.60 | 20% |
+| merged, 0.9 | 13.4 (9.4-19.4) | 1.65 | 0.45 | 0.33 | 8% |
+| merged, 1.0 | 13.2 (9.9-20.2) | 1.49 | 0.40 | 0.31 | 6% |
+| data | 13.5 (10.8-18.4) | 1.62 | 0.67 | 0.60 | 1% |
+
+Merging fixes most of the problem. At temperature 0.8 the median sample has
+the data's bar repetition and nearly its density and polyphony. The loss on
+merged validation data is the same within seed noise, so held-out loss didn't
+show the improvement at all.
+
+It isn't a full cure. 20% of samples still get stuck (4 of 32 for one seed, 9
+of 32 for the other, too few to call the seeds different). Some of these open
+with two drums and then lose one. Raising the temperature gets samples out of
+that state but costs a good part of the repetition. The LSTM is trained on
+64-token windows from a zero state and then runs on for hundreds of tokens, so
+a longer training context is worth trying next.
 
 ### Cost per token
 

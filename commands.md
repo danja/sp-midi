@@ -44,95 +44,32 @@ In Reaper, check:
 
 If the build fails, paste the first error.
 
-## 3. Prepare drum tokens from 20k Lakh files (~20 min)
+## 3. Listen to the merged-track LSTM
 
-The 405-file sample made the bigger model overfit; this is ~50× more data.
-Skip the download if `data/lmd_full` already exists.
+The 20,000-file runs are done on the new PC (results in
+`docs/model-core.md`). Merging each song's drum tracks fixed most of the
+one-drum loops. Load these into Reaper and compare; each number uses the same
+random seed for both models:
 
-```sh
-mkdir -p data
-curl -L -o data/lmd_full.tar.gz http://hog.ee.columbia.edu/craffel/lmd/lmd_full.tar.gz
-echo "6fcfe2ac49ca08f3f214cec86ab138d4fc4dabcd7f27f491a838dae6db45a12b  data/lmd_full.tar.gz" | sha256sum -c -
-tar -xzf data/lmd_full.tar.gz -C data
-```
+- `data/listen-2026-12-11/separate-1.mid`, `-2.mid`, `-3.mid`: LSTM trained on
+  separate tracks
+- `data/listen-2026-12-11/merged-1.mid`, `-2.mid`, `-3.mid`: LSTM trained on
+  merged tracks
 
-```sh
-SPLIT_BY=song DATA_DIR=data/drums20k COUNT=20000 bash scripts/prepare-drums.sh
-cat data/drums20k/summary.json
-```
-
-## 4. Train two candle models (small ~30 min, big ~1.5 h)
-
-If you pulled before 10 December, run `git pull && cargo build --release`
-first: the earlier scripts rebuilt the CLI without the candle core, which
-made `--core candle` fail.
-
-Same data and schedule; only the size differs. The question is whether more
-data lets the bigger model win instead of overfitting.
+To prepare the data and train it again from scratch:
 
 ```sh
-D=data/drums20k
-target/release/sp-midi train --core candle \
-  --tokens-dir $D/train-tokens --checkpoint $D/small/model.safetensors \
-  --steps 30000 --batch-size 8 --warmup 300 --decay 30000 --checkpoint-every 2000 \
-  2>&1 | tee $D/small.log
-
-target/release/sp-midi train --core candle --embedding 128 --layers 6 --heads 8 \
-  --tokens-dir $D/train-tokens --checkpoint $D/big/model.safetensors \
-  --steps 30000 --batch-size 8 --warmup 300 --decay 30000 --checkpoint-every 2000 \
-  2>&1 | tee $D/big.log
-```
-
-Interrupted? Rerun the same command; it resumes from the last checkpoint.
-
-Then an LSTM of the same size as `small` (about 45 min). On the Lakh sample
-it beat the transformer, so this checks whether that holds with more data:
-
-```sh
-D=data/drums20k
+MERGE_TRACKS=1 SPLIT_BY=song DATA_DIR=data/drums20k-merged COUNT=20000 \
+  bash scripts/prepare-drums.sh
+D=data/drums20k-merged
 target/release/sp-midi train --core lstm --hidden 112 --layers 2 \
   --tokens-dir $D/train-tokens --checkpoint $D/lstm/model.safetensors \
-  --steps 30000 --batch-size 8 --warmup 300 --decay 30000 --checkpoint-every 2000 \
-  2>&1 | tee $D/lstm.log
+  --steps 30000 --batch-size 8 --warmup 300 --decay 30000 --checkpoint-every 2000
 ```
 
-Optional extra run, the big model with phase features (add `--phase`, use
-`$D/big-phase/model.safetensors` and `$D/big-phase.log`).
+## 4. Send back
 
-## 5. Compare (~5 min)
-
-Held-out loss plus musical metrics of 16 generated samples each, sampled the
-way that works best for drums:
-
-```sh
-D=data/drums20k
-SAMPLES=16 COUNT=896 TEMPERATURE=0.8 REPETITION_PENALTY=1.0 EVAL_STEPS=200 \
-bash scripts/compare-codecs.sh \
-  $D/val-tokens,$D/small/model.safetensors \
-  $D/val-tokens,$D/big/model.safetensors \
-  $D/val-tokens,$D/lstm/model.safetensors
-```
-
-## 6. Listen
-
-```sh
-D=data/drums20k
-for m in small big lstm; do
-  target/release/sp-midi generate --checkpoint $D/$m/model.safetensors \
-    --count 1500 --temperature 0.8 --repetition-penalty 1.0 --channel 10 \
-    --seed 1 --output $D/$m/listen.tok
-done
-```
-
-Open `data/drums20k/small/listen.mid` and `data/drums20k/big/listen.mid` and
-`data/drums20k/lstm/listen.mid` in Reaper.
-
-## 7. Send back
-
-Paste into the chat:
-
-- `summary.json` from step 3;
-- the last few `Step:` lines of `small.log`, `big.log` and `lstm.log`;
-- the table from step 5;
-- whether the plugin built and how Density sounds;
-- your impression of the three `listen.mid` files (attach them if you can).
+- whether the plugin loads, switches models and reopens its editor without
+  trouble, and how Density sounds;
+- what you think of the merged files against the separate ones. If they're
+  better, the merged LSTM can replace the one in the plugin.

@@ -59,6 +59,10 @@ enum Command {
         /// Skip tracks with fewer notes than this after filtering.
         #[arg(long, default_value_t = 1)]
         min_notes: usize,
+        /// Write one stream per file with all kept tracks merged (for drum kits
+        /// split over several tracks) instead of one per track.
+        #[arg(long)]
+        merge_tracks: bool,
         /// Token layout: `event` (v3 durations/rests) or `metric` (bars and
         /// grid positions; drum kit classes when --channels drums).
         #[arg(long, value_enum, default_value_t = CodecChoice::Event)]
@@ -255,6 +259,7 @@ fn main() -> Result<()> {
             channels,
             grid,
             min_notes,
+            merge_tracks,
             codec,
             positions_per_quarter,
             positions,
@@ -279,6 +284,7 @@ fn main() -> Result<()> {
                 channels,
                 grid,
                 min_notes,
+                merge_tracks,
                 codec,
             };
             let result =
