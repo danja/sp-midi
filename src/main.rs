@@ -9,6 +9,7 @@ use sp_midi::manifest::{
 };
 use sp_midi::midi::ChannelFilter;
 use sp_midi::model::{LrSchedule, ModelConfig};
+use sp_midi::nn::device::DeviceChoice;
 use sp_midi::nn::{Activation, Core};
 use sp_midi::train::{evaluate_loss, train, EvaluateOptions, TrainOptions};
 use std::path::PathBuf;
@@ -122,6 +123,10 @@ enum Command {
         steps: usize,
         #[arg(long, default_value_t = 1)]
         batch_size: usize,
+        /// Where to run the candle and lstm cores. cuda needs an NVIDIA card and
+        /// a build with --features cuda.
+        #[arg(long, value_enum, default_value_t = DeviceChoice::Cpu)]
+        device: DeviceChoice,
     },
     /// Train or resume a femtoGPT model on the extracted token streams.
     Train {
@@ -187,6 +192,10 @@ enum Command {
         warmup: usize,
         #[arg(long, default_value_t = 50_000)]
         decay: usize,
+        /// Where to run the candle and lstm cores. cuda needs an NVIDIA card and
+        /// a build with --features cuda.
+        #[arg(long, value_enum, default_value_t = DeviceChoice::Cpu)]
+        device: DeviceChoice,
     },
     /// Generate a token stream and MIDI file from a trained checkpoint.
     Generate {
@@ -327,14 +336,19 @@ fn main() -> Result<()> {
             tokens_dir,
             steps,
             batch_size,
+            device,
         } => {
             let options = EvaluateOptions {
                 checkpoint,
                 tokens_dir,
                 steps,
                 batch_size,
+                device,
             };
             match sp_midi::nn::read_config(&options.checkpoint)?.core {
+                Core::Femto if options.device != DeviceChoice::Cpu => {
+                    anyhow::bail!("--device cuda needs a candle or lstm checkpoint")
+                }
                 Core::Femto => evaluate_loss(&options)?,
                 #[cfg(feature = "candle")]
                 Core::Candle => sp_midi::nn::candle::evaluate_loss(&options)?,
@@ -375,6 +389,7 @@ fn main() -> Result<()> {
             lr_min,
             warmup,
             decay,
+            device,
         } => {
             let config = ModelConfig {
                 ..ModelConfig::for_codec(CodecSpec::for_tokens_dir(&tokens_dir)?)?
@@ -419,8 +434,12 @@ fn main() -> Result<()> {
                 checkpoint_every,
                 sample_every,
                 schedule,
+                device,
             };
             match core {
+                Core::Femto if options.device != DeviceChoice::Cpu => {
+                    anyhow::bail!("--device cuda needs --core candle or lstm")
+                }
                 Core::Femto => train(&config, &options)?,
                 #[cfg(feature = "candle")]
                 Core::Candle => sp_midi::nn::candle::train(&config, &options)?,

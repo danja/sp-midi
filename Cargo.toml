@@ -12,6 +12,9 @@ exclude = ["plugin", "wasm", "web"]
 # plugin turns default features off (it embeds a femtoGPT model).
 default = ["candle"]
 candle = ["dep:candle-core", "dep:candle-nn"]
+# Training on an NVIDIA card (`train --device cuda`). Needs the CUDA toolkit to
+# build; see docs/training.md.
+cuda = ["candle", "candle-core/cuda", "candle-nn/cuda"]
 
 [dependencies]
 anyhow = "1"

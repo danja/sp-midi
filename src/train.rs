@@ -15,6 +15,7 @@ use crate::codec::CodecSpec;
 use crate::model::{
     build_model, load_checkpoint, save_checkpoint, LrSchedule, MidiTokenizer, ModelConfig,
 };
+use crate::nn::device::DeviceChoice;
 use crate::runtime::{generate_tokens, SamplingOptions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +59,8 @@ pub struct TrainOptions {
     pub checkpoint_every: usize,
     pub sample_every: usize,
     pub schedule: LrSchedule,
+    /// For the candle cores; femtoGPT always trains on the CPU.
+    pub device: DeviceChoice,
 }
 
 impl Default for TrainOptions {
@@ -77,6 +80,7 @@ impl Default for TrainOptions {
             checkpoint_every: 1,
             sample_every: 5,
             schedule: LrSchedule::default(),
+            device: DeviceChoice::default(),
         }
     }
 }
@@ -270,6 +274,8 @@ pub struct EvaluateOptions {
     pub tokens_dir: PathBuf,
     pub steps: usize,
     pub batch_size: usize,
+    /// For the candle cores, as in [`TrainOptions`].
+    pub device: DeviceChoice,
 }
 
 /// Estimate sampled-window cross-entropy on a held-out token directory.

@@ -63,6 +63,10 @@ fn sigmoid(x: &Tensor) -> Result<Tensor> {
 
 impl LstmLm {
     pub fn new(config: &ModelConfig) -> Result<Self> {
+        Self::new_on(config, &Device::Cpu)
+    }
+
+    pub fn new_on(config: &ModelConfig, device: &Device) -> Result<Self> {
         let mut config = config.clone();
         config.core = Core::Lstm;
         config.validate()?;
@@ -70,7 +74,7 @@ impl LstmLm {
             !config.phase_features && config.activation == super::Activation::Gelu,
             "the LSTM core supports neither --phase nor --activation"
         );
-        let device = Device::Cpu;
+        let device = device.clone();
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
         let embed = config.embedding_degree;
@@ -120,13 +124,17 @@ impl LstmLm {
     }
 
     pub fn load(checkpoint: &Path) -> Result<Self> {
+        Self::load_on(checkpoint, &Device::Cpu)
+    }
+
+    pub fn load_on(checkpoint: &Path, device: &Device) -> Result<Self> {
         let config = super::read_config(checkpoint)?;
         ensure!(
             config.core == Core::Lstm,
             "{} is not an LSTM checkpoint",
             checkpoint.display()
         );
-        let mut model = Self::new(&config)?;
+        let mut model = Self::new_on(&config, device)?;
         model
             .varmap
             .load(checkpoint)
@@ -221,12 +229,12 @@ impl LstmLm {
 }
 
 impl CandleTrainable for LstmLm {
-    fn create(config: &ModelConfig) -> Result<Self> {
-        Self::new(config)
+    fn create(config: &ModelConfig, device: &Device) -> Result<Self> {
+        Self::new_on(config, device)
     }
 
-    fn load(checkpoint: &Path) -> Result<Self> {
-        LstmLm::load(checkpoint)
+    fn load(checkpoint: &Path, device: &Device) -> Result<Self> {
+        LstmLm::load_on(checkpoint, device)
     }
 
     fn save(&self, checkpoint: &Path) -> Result<()> {

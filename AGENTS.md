@@ -94,6 +94,7 @@ src/
                    lstm.rs (training), lstm_cpu.rs and transformer_cpu.rs (plain-Rust
                    inference of the LSTM and the candle transformer, no candle),
                    candle_train.rs (training loop shared by the candle cores),
+                   device.rs (CPU or CUDA for training),
                    embedded.rs (the cores the plugin can embed, loaded from bytes)
   model.rs         ModelConfig (+ codec/core/activation/phase), femtoGPT checkpoints
   train.rs         femtoGPT training, dataset loading, LR schedule, evaluation
@@ -112,7 +113,7 @@ web/                   the browser page: worker.js runs the model, app.js schedu
 vendor/femto-gpt/      minimal femtoGPT fork
 scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, sample-stats.py,
                        build-plugin.sh, bundle-plugin.sh, install-models.sh, train-drums-full.sh,
-                       train-melodic.sh, train-transformers.sh
+                       train-melodic.sh, train-transformers.sh, gpu-benchmark.sh
 examples/              experiment harnesses
 docs/                  design notes and experiment write-ups
 improve-plan.md        the phased plan with checkboxes and a progress log
@@ -130,6 +131,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo build --release            # CLI, including the candle core
 cargo test --release             # all unit tests; run before every commit
 cargo build --release --no-default-features   # the build the plugin uses
+cargo test --release --features cuda --target-dir target/cuda   # needs an NVIDIA card, docs/training.md
 cargo fmt -p sp-midi             # format the crate, not vendor/
 ```
 

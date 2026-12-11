@@ -158,6 +158,10 @@ pub struct CandleGpt {
 impl CandleGpt {
     /// A freshly initialised model.
     pub fn new(config: &ModelConfig) -> Result<Self> {
+        Self::new_on(config, &Device::Cpu)
+    }
+
+    pub fn new_on(config: &ModelConfig, device: &Device) -> Result<Self> {
         let mut config = config.clone();
         config.core = Core::Candle;
         config.validate()?;
@@ -165,7 +169,7 @@ impl CandleGpt {
             config.head_size.is_multiple_of(2),
             "head_size must be even for RoPE"
         );
-        let device = Device::Cpu;
+        let device = device.clone();
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
         let embed = config.embedding_degree;
@@ -235,13 +239,17 @@ impl CandleGpt {
 
     /// Load weights saved by [`CandleGpt::save`].
     pub fn load(checkpoint: &Path) -> Result<Self> {
+        Self::load_on(checkpoint, &Device::Cpu)
+    }
+
+    pub fn load_on(checkpoint: &Path, device: &Device) -> Result<Self> {
         let config = super::read_config(checkpoint)?;
         ensure!(
             config.core == Core::Candle,
             "{} is not a candle checkpoint",
             checkpoint.display()
         );
-        let mut model = Self::new(&config)?;
+        let mut model = Self::new_on(&config, device)?;
         model
             .varmap
             .load(checkpoint)
@@ -458,12 +466,12 @@ fn causal_mask(time: usize, device: &Device) -> Result<Tensor> {
 }
 
 impl CandleTrainable for CandleGpt {
-    fn create(config: &ModelConfig) -> Result<Self> {
-        Self::new(config)
+    fn create(config: &ModelConfig, device: &Device) -> Result<Self> {
+        Self::new_on(config, device)
     }
 
-    fn load(checkpoint: &Path) -> Result<Self> {
-        CandleGpt::load(checkpoint)
+    fn load(checkpoint: &Path, device: &Device) -> Result<Self> {
+        CandleGpt::load_on(checkpoint, device)
     }
 
     fn save(&self, checkpoint: &Path) -> Result<()> {

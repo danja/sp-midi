@@ -13,6 +13,7 @@
 pub mod candle;
 #[cfg(feature = "candle")]
 pub mod candle_train;
+pub mod device;
 pub mod embedded;
 pub mod femto;
 #[cfg(feature = "candle")]

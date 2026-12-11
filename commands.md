@@ -44,3 +44,22 @@ bash scripts/install-models.sh lstm=data/drums-full/lstm112-c64
 
 The names are `lstm`, `transformer`, `melodic-lstm` and `melodic-transformer`.
 Then build again as in step 2.
+
+## 5. Set up GPU training (optional)
+
+Installs NVIDIA's CUDA toolkit into `~/cuda`, without touching the driver:
+
+```sh
+wget https://developer.download.nvidia.com/compute/cuda/13.4.3/local_installers/cuda_13.4.3_linux.run
+echo "d79b49d3ab39f5d45d48d91b31275de4  cuda_13.4.3_linux.run" | md5sum -c
+sh cuda_13.4.3_linux.run --silent --toolkit --toolkitpath=$HOME/cuda --no-man-page
+```
+
+Then build, check and time it. Wait until the CPU training has finished, or the
+CPU timings will be off:
+
+```sh
+export CUDA_HOME=$HOME/cuda PATH=$HOME/cuda/bin:$PATH LD_LIBRARY_PATH=$HOME/cuda/lib64
+cargo test --release --features cuda --target-dir target/cuda
+bash scripts/gpu-benchmark.sh
+```

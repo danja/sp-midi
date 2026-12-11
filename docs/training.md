@@ -410,6 +410,41 @@ Before a long run, record the exact command, git revision, manifest hash, and
 data summary. Keep `train.log`, retained checkpoints, `best-checkpoint.txt`, and
 validation summaries; they are the audit trail for the run.
 
+## Training on an NVIDIA card
+
+The candle and LSTM cores can train and evaluate on a card through CUDA, with
+`--device cuda` in a build that has the `cuda` cargo feature. The default is
+still the CPU, and the default build doesn't need any of this. Checkpoints are
+the same either way, so a run can change device when it resumes, and the
+plugin and browser version aren't affected. femtoGPT stays on the CPU.
+
+Not yet run on a card (11 December 2026). The code compiles up to the point
+where candle's own CUDA kernels need NVIDIA's compiler.
+
+Building needs the CUDA toolkit. An RTX 50-series card needs 12.8 or later,
+and candle 0.11 supports up to 13.4. Mint's `nvidia-cuda-toolkit` package is
+12.0, which is too old. NVIDIA's installer can put just the toolkit in the
+home directory, leaving the driver alone, and doesn't need root:
+
+```sh
+wget https://developer.download.nvidia.com/compute/cuda/13.4.3/local_installers/cuda_13.4.3_linux.run
+echo "d79b49d3ab39f5d45d48d91b31275de4  cuda_13.4.3_linux.run" | md5sum -c
+sh cuda_13.4.3_linux.run --silent --toolkit --toolkitpath=$HOME/cuda --no-man-page
+```
+
+Then, in each shell that builds or trains:
+
+```sh
+export CUDA_HOME=$HOME/cuda PATH=$HOME/cuda/bin:$PATH LD_LIBRARY_PATH=$HOME/cuda/lib64
+cargo test --release --features cuda --target-dir target/cuda
+bash scripts/gpu-benchmark.sh
+```
+
+The tests include one per core that takes 20 optimizer steps from the same
+weights on the CPU and the card and compares the losses. The benchmark times
+both at several shapes and batch sizes. The separate target directory keeps
+the CUDA build from replacing the ordinary binary.
+
 ## Open questions
 
 * Batch size and whether CPU `train_cpu` or GPU `train` is practical on the

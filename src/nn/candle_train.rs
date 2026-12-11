@@ -4,7 +4,7 @@
 //! runs compare directly.
 
 use anyhow::{bail, ensure, Result};
-use candle_core::{Tensor, Var};
+use candle_core::{Device, Tensor, Var};
 use candle_nn::{AdamW, Optimizer, ParamsAdamW};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -22,8 +22,8 @@ use crate::train::{
 /// What the shared loop needs from a candle core.
 pub trait CandleTrainable: Sized {
     /// A freshly initialised model; sets `config.core` to this core.
-    fn create(config: &ModelConfig) -> Result<Self>;
-    fn load(checkpoint: &Path) -> Result<Self>;
+    fn create(config: &ModelConfig, device: &Device) -> Result<Self>;
+    fn load(checkpoint: &Path, device: &Device) -> Result<Self>;
     fn save(&self, checkpoint: &Path) -> Result<()>;
     fn model_config(&self) -> &ModelConfig;
     fn vars(&self) -> Vec<Var>;
@@ -92,6 +92,7 @@ pub fn train<M: CandleTrainable>(config: &ModelConfig, options: &TrainOptions) -
     if options.steps == 0 || options.batch_size == 0 {
         bail!("steps and batch_size must be positive");
     }
+    let device = options.device.open()?;
     check_tokens_codec(&options.tokens_dir, &config.codec)?;
     let tokenizer = MidiTokenizer::for_config(config)?;
     let (dataset, streams) = load_dataset_as::<u16>(
@@ -106,7 +107,7 @@ pub fn train<M: CandleTrainable>(config: &ModelConfig, options: &TrainOptions) -
     );
     let dataset_ticks = dataset_ticks(&config, &dataset)?;
 
-    let mut model = M::create(config)?;
+    let mut model = M::create(config, &device)?;
     let mut state = TrainState::default();
     if options.checkpoint.is_file() {
         let saved = super::read_config(&options.checkpoint)?;
@@ -118,7 +119,7 @@ pub fn train<M: CandleTrainable>(config: &ModelConfig, options: &TrainOptions) -
                 options.checkpoint.display()
             );
         }
-        model = M::load(&options.checkpoint)?;
+        model = M::load(&options.checkpoint, &device)?;
         if let Ok(text) = fs::read_to_string(state_path(&options.checkpoint)) {
             state = serde_json::from_str(&text)?;
         }
@@ -129,8 +130,9 @@ pub fn train<M: CandleTrainable>(config: &ModelConfig, options: &TrainOptions) -
         );
     }
     println!(
-        "{:?} core: {} parameters, {} tokens from {} streams",
+        "{:?} core on {:?}: {} parameters, {} tokens from {} streams",
         model.model_config().core,
+        options.device,
         model.parameter_count(),
         dataset.len(),
         streams
@@ -185,7 +187,7 @@ pub fn train<M: CandleTrainable>(config: &ModelConfig, options: &TrainOptions) -
 
 /// Held-out loss over random windows, printed as `Step: N Loss: X` lines.
 pub fn evaluate_loss<M: CandleTrainable>(options: &EvaluateOptions) -> Result<()> {
-    let mut model = M::load(&options.checkpoint)?;
+    let mut model = M::load(&options.checkpoint, &options.device.open()?)?;
     let config = model.model_config().clone();
     check_tokens_codec(&options.tokens_dir, &config.codec)?;
     let tokenizer = MidiTokenizer::for_config(&config)?;
@@ -209,4 +211,68 @@ pub fn evaluate_loss<M: CandleTrainable>(options: &EvaluateOptions) -> Result<()
         println!("Step: {step} Loss: {}", loss.to_scalar::<f32>()?);
     }
     Ok(())
+}
+
+/// These need an NVIDIA card: `cargo test --release --features cuda`.
+#[cfg(all(test, feature = "cuda"))]
+mod gpu_tests {
+    use super::super::{candle::CandleGpt, device::DeviceChoice, lstm::LstmLm, Core};
+    use super::*;
+    use crate::codec::CodecSpec;
+
+    /// Losses of a few optimizer steps from the checkpoint, on one repeated batch.
+    fn losses<M: CandleTrainable>(checkpoint: &Path, device: DeviceChoice) -> Vec<f32> {
+        let mut model = M::load(checkpoint, &device.open().unwrap()).unwrap();
+        let config = model.model_config().clone();
+        let mut optimizer = AdamW::new_lr(model.vars(), 1e-3).unwrap();
+        let batch = 4;
+        let count = batch * config.num_tokens;
+        let token = |i: usize| (i * 37 + i / 5) % config.vocab_size;
+        let inputs: Vec<usize> = (0..count).map(token).collect();
+        let targets: Vec<usize> = (1..=count).map(token).collect();
+        let ticks = vec![0; count];
+        (0..20)
+            .map(|_| {
+                let loss = model.loss(&inputs, &ticks, &targets, batch).unwrap();
+                optimizer.backward_step(&loss).unwrap();
+                loss.to_scalar::<f32>().unwrap()
+            })
+            .collect()
+    }
+
+    /// The same weights and batch have to train the same way on both devices,
+    /// which also shows that gradients reach the parameters on the GPU.
+    fn trains_alike<M: CandleTrainable>(core: Core) {
+        let config = ModelConfig {
+            embedding_degree: 32,
+            num_tokens: 16,
+            num_layers: 2,
+            num_heads: 2,
+            head_size: 16,
+            core,
+            ..ModelConfig::for_codec(CodecSpec::default()).unwrap()
+        };
+        let name = format!("sp-midi-gpu-{core:?}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let path = dir.join("model.safetensors");
+        let gpu = DeviceChoice::Cuda.open().unwrap();
+        M::create(&config, &gpu).unwrap().save(&path).unwrap();
+        let on_cpu = losses::<M>(&path, DeviceChoice::Cpu);
+        let on_gpu = losses::<M>(&path, DeviceChoice::Cuda);
+        std::fs::remove_dir_all(dir).ok();
+        assert!(on_cpu[19] < on_cpu[0] - 0.1, "not learning: {on_cpu:?}");
+        for (a, b) in on_cpu.iter().zip(&on_gpu) {
+            assert!((a - b).abs() < 1e-2, "cpu {on_cpu:?}\ngpu {on_gpu:?}");
+        }
+    }
+
+    #[test]
+    fn transformer_trains_alike_on_gpu_and_cpu() {
+        trains_alike::<CandleGpt>(Core::Candle);
+    }
+
+    #[test]
+    fn lstm_trains_alike_on_gpu_and_cpu() {
+        trains_alike::<LstmLm>(Core::Lstm);
+    }
 }

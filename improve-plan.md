@@ -189,6 +189,10 @@ suit periodic data. The candle core makes each a contained change in
   4. FANformer-style attention projections, if 3 helps
 - [x] Bigger model on the sample (1.2M params): overfits (held-out loss 1.318
       vs 1.29), matches the data's density and polyphony but loses repetition.
+- [x] Optional CUDA training for the candle cores (`--features cuda`,
+      `train --device cuda`, `docs/training.md`).
+- [ ] Check it on the RTX 5070: CPU and GPU losses match, and
+      `scripts/gpu-benchmark.sh` for when the card is worth using.
 - [ ] Dropout in the candle core (config field exists, currently ignored),
       then the big model again.
 - [ ] Re-test phase features and Snake on full Lakh with a bigger model:
@@ -309,3 +313,5 @@ suit periodic data. The candle core makes each a contained change in
   melodic, transformer and LSTM. Found that the transformer's cache degraded
   past 64 tokens; with that fixed the drum transformer's bar repetition went
   from 0.06 to 0.41 at the plugin's defaults, level with the LSTM.
+- 2026-12-11 (evening): optional GPU training through candle's CUDA backend,
+  written but not yet run on a card, since the CUDA toolkit isn't installed.
