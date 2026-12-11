@@ -4,7 +4,10 @@
 //! from the last R tokens whenever the context is full (`rebuild R`,
 //! `nn::Refreshed`), and the window recomputed for every token.
 //!
-//!   cargo run --release --example window_eval -- VAL_DIR CHECKPOINT...
+//!   cargo run --release --example window_eval -- [--skip-recompute] VAL_DIR CHECKPOINT...
+//!
+//! Recomputing costs a whole window per token, half an hour for a 1.2M
+//! parameter transformer; `--skip-recompute` leaves it out.
 //!
 //! Prints the mean loss on real held-out streams, split by how far into the
 //! stream the token is, so no sampling is involved.
@@ -26,7 +29,9 @@ fn loss(logits: &[f32], target: usize) -> f64 {
 }
 
 fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let recompute = !args.iter().any(|arg| arg == "--skip-recompute");
+    args.retain(|arg| arg != "--skip-recompute");
     let dir = Path::new(&args[0]);
     let codec = CodecSpec::for_tokens_dir(dir)?.build()?;
     let mut streams = Vec::new();
@@ -63,6 +68,7 @@ fn main() -> anyhow::Result<()> {
             ),
             ("recompute".to_string(), Some(context - 1)),
         ];
+        let modes = modes.into_iter().take(if recompute { 4 } else { 3 });
         for (label, rebuild) in modes {
             let mut model = match rebuild {
                 None => load()?,

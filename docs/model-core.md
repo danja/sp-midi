@@ -515,3 +515,32 @@ held-out loss 1.234 against 1.285. Output is similar: notes per active bar 8.4
 against 8.9, bar repetition 0.22 against 0.17, key 0.91 against 0.89, and it
 still plays more chords than the data (2.51 against 1.34). It takes 172 µs a
 token against 70.
+
+### Longer context, and bigger transformers
+
+Two more melodic LSTMs and two 1.2M-parameter transformers (128 dim, 6 layers)
+finished 100,000 steps on the 20,000-file sets, one seed each. Windowed
+held-out loss isn't comparable between contexts of 64 and 128, so this table
+uses the loss on tokens 129-512 of 60 held-out streams
+(`examples/window_eval.rs`), with the transformers' cache rebuilt from the
+last 32 tokens.
+
+| model | loss, tokens 129-512 | notes/abar | poly | rep1 | pitches | µs/token |
+|---|---|---|---|---|---|---|
+| melodic LSTM, 112 units, context 64 (in the plugin) | 1.098 | 8.9 | 2.34 | 0.17 | 20 | 70 |
+| melodic LSTM, 192 units, context 64 | 1.033 | 8.4 | 2.51 | 0.22 | 20 | 172 |
+| melodic LSTM, 112 units, context 128 | 1.064 | 7.4 | 1.99 | 0.19 | 19 | 70 |
+| melodic transformer, 0.21M (in the plugin) | 1.281 | 11.8 | 2.40 | 0.07 | 30 | 146 |
+| melodic transformer, 1.2M | 1.149 | 12.2 | 2.42 | 0.10 | 28 | 1139 |
+| melodic data | | 7.3 | 1.34 | 0.08 | 15 | |
+| drum LSTM, 112 units (in the plugin) | 0.778 | 13.9 | 1.74 | 0.46 | 11 | 63 |
+| drum transformer, 0.21M (in the plugin) | 0.845 | 13.6 | 1.66 | 0.41 | 11 | 146 |
+| drum transformer, 1.2M | 0.754 | 14.8 | 1.72 | 0.47 | 10 | 1139 |
+| drum data | | 13.5 | 1.62 | 0.67 | 7 | |
+
+Output is at the plugin's default sampling, 128 samples. The bigger
+transformers predict better, but what they play measures about the same as the
+small ones, at 8 times the cost per token. They aren't worth embedding as they
+are. Context 128 is the more useful change for melodic parts: at the same size
+and speed as the LSTM in the plugin, density and polyphony are closer to the
+data, though it still plays too many chords.

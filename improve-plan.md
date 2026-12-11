@@ -121,8 +121,9 @@ candle and write a small inference-only forward pass with a KV cache by hand.
 - [ ] Redo the context, capacity and phase comparisons' generated samples: they
       were made with the sliding-cache bug (`docs/model-core.md`).
 - [x] Melodic models, and a Part menu in the plugin and the browser version.
-- [ ] Running: bigger transformers (128 dim, 6 layers) on merged drums and
-      melodic parts, and melodic LSTMs with 192 units and with context 128.
+- [x] Bigger transformers (128 dim, 6 layers) on merged drums and melodic
+      parts: lower loss, similar output, 8 times the cost. Melodic LSTM with
+      context 128: closer to the data at the same cost (`docs/model-core.md`).
 - [x] LSTM core (`--core lstm`, `docs/model-core.md`): candle training through
       a shared `CandleTrainable` loop, plain-Rust inference (`LstmCpu`) with
       no candle. At 210k parameters it beats the transformer on held-out loss
@@ -322,3 +323,5 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-11 (evening): the first full Lakh drum LSTMs beat the plugin's by 12%
   on held-out music that isn't in training, but repeat more. Found that 35% of
   the full Lakh validation streams are exact copies of training streams.
+- 2026-12-11 (later that evening): the 20,000-file runs finished. A melodic
+  LSTM with context 128 is the best candidate to replace the plugin's.
