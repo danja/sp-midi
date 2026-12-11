@@ -13,14 +13,14 @@ export function laneOf(pitch) {
 }
 
 export class DrumKit {
-  constructor(ctx) {
+  constructor(ctx, output) {
     this.ctx = ctx;
     this.out = ctx.createGain();
     this.out.gain.value = 0.8;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -14;
     comp.ratio.value = 4;
-    this.out.connect(comp).connect(ctx.destination);
+    this.out.connect(comp).connect(output);
     const length = ctx.sampleRate * 2;
     this.noise = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = this.noise.getChannelData(0);

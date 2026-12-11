@@ -2,6 +2,7 @@
 // file keeps a buffer of generated notes a few bars ahead of playback for each
 // part (drums, melody), schedules them on the Web Audio clock, and sends them
 // to the built-in sounds and/or a MIDI port.
+import { AudioOutput } from "./audio.js";
 import { DrumKit, LANES, laneOf } from "./drums.js";
 import { SOUNDS, Synth } from "./synth.js";
 
@@ -31,10 +32,12 @@ const ui = {
   download: $("download"),
   status: $("status"),
   speed: $("speed"),
+  audio: $("audio"),
   canvas: $("roll"),
 };
 
 const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+let output = null;
 let ctx = null;
 let kit = null;
 let synth = null;
@@ -249,12 +252,16 @@ function schedule() {
 
 async function start() {
   if (!ctx) {
-    ctx = new AudioContext({ latencyHint: "interactive" });
-    kit = new DrumKit(ctx);
-    synth = new Synth(ctx);
+    output = new AudioOutput();
+    ctx = output.ctx;
+    kit = new DrumKit(ctx, output.input);
+    synth = new Synth(ctx, output.input);
     synth.sound = ui.sound.value;
   }
-  await ctx.resume();
+  if (!(await output.unlock())) {
+    setStatus("the browser hasn't let audio start. Tap Play again.");
+    return;
+  }
   playing = true;
   started = false;
   for (const part of Object.values(parts)) part.history = [];
@@ -270,6 +277,7 @@ function stop() {
   }
   playing = false;
   started = false;
+  output.release();
   ui.play.textContent = "Play";
   setStatus(`stopped. ${labels()}`);
 }
@@ -519,6 +527,9 @@ function draw() {
 }
 
 setInterval(schedule, 25);
+setInterval(() => {
+  if (playing) ui.audio.textContent = output.describe();
+}, 250);
 requestAnimationFrame(draw);
 
 // Load the models straight away so Play starts quickly.

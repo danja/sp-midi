@@ -25,7 +25,7 @@
     input[type=range] { width: 100%; accent-color: var(--accent); }
     input[type=number] { width: 6em; }
     #status { color: var(--accent); }
-    #speed { color: var(--muted); font-size: 13px; }
+    #speed, #audio { color: var(--muted); font-size: 13px; }
     .note { color: var(--muted); font-size: 13px; max-width: 52em; }
   </style>
 </head>
@@ -56,7 +56,7 @@
     <button id="new-seed">New seed</button>
     <button id="download">Download MIDI</button>
   </div>
-  <div class="bar"><span id="status">loading...</span><span id="speed"></span></div>
+  <div class="bar"><span id="status">loading...</span><span id="speed"></span><span id="audio"></span></div>
 
   <canvas id="roll"></canvas>
 
@@ -93,6 +93,9 @@
   play more often. Changing the part, model or seed takes effect at the next bar. MIDI output
   needs a browser with Web MIDI (Chrome, Edge or Firefox). Download MIDI saves everything
   played since Play.</p>
+  <p class="note">No sound? While it plays, the line above the display shows the audio level. If
+  it shows a level in dB, the page is making sound: check the media volume, mute switch and any
+  Bluetooth device.</p>
 </main>
 <script type="module" src="app.js"></script>
 </body>

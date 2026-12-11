@@ -13,7 +13,7 @@ export const SOUNDS = {
 const MAX_NOTE_S = 12; // a note whose end never comes stops here
 
 export class Synth {
-  constructor(ctx) {
+  constructor(ctx, output) {
     this.ctx = ctx;
     this.sound = "keys";
     this.active = new Map(); // pitch -> sounding note
@@ -22,7 +22,7 @@ export class Synth {
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -16;
     comp.ratio.value = 4;
-    this.out.connect(comp).connect(ctx.destination);
+    this.out.connect(comp).connect(output);
   }
 
   noteOn(pitch, velocity, t) {
