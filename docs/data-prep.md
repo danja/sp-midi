@@ -89,6 +89,18 @@ A reproducible 90/10 split (`SHA256(seed:filename)`, seed 42) divides those
 streams into 4,529 training and 510 validation files; `data/dev/split.txt`
 records every assignment.
 
+By default each stream is assigned on its own, so two tracks of one song can
+end up on opposite sides. `split-validation --split-by song` (or
+`SPLIT_BY=song` with `prepare-full.sh` and `prepare-drums.sh`) hashes the song
+part of the name instead and keeps all its tracks together. This matters for
+drums, where Lakh often splits the kit over several tracks. On 20,000 files
+prepared with `prepare-drums.sh`, 298 of the 796 validation streams (37%) had
+another track of the same song in the training set. Splitting by song brings
+that to 0 of 821. What remains is 54 validation streams (6.6%) that are exact
+copies of a drum part from a different file, since nothing deduplicates the
+corpus yet. Use the song split for any comparison where a model could win by
+memorising. Losses from the two kinds of split aren't comparable.
+
 A larger 5,000-file subset (`data/dev5-manifest.txt`, same seed) was also
 prepared: 25,349 streams, 17,786,649 notes, 256 strict parse failures, and
 839,936 clamped durations. Its 90/10 split produced 22,810 training and 2,539

@@ -28,6 +28,7 @@ SPLIT_REPORT="${SPLIT_REPORT:-$DATA_DIR/split.txt}"
 TRAIN_DIR="${TRAIN_DIR:-$DATA_DIR/train-tokens}"
 VAL_DIR="${VAL_DIR:-$DATA_DIR/val-tokens}"
 VAL_FRACTION="${VAL_FRACTION:-0.02}"
+SPLIT_BY="${SPLIT_BY:-stream}" # song keeps all tracks of a song on one side
 SEED="${SEED:-42}"
 COUNT="${COUNT:-0}" # 0 means all inventoried files
 # Extra flags for `sp-midi extract`, e.g. "--channels drums --grid 4".
@@ -70,6 +71,7 @@ echo "Splitting train/validation (val_fraction=$VAL_FRACTION seed=$SEED)"
   --train-dir "$TRAIN_DIR" \
   --val-dir "$VAL_DIR" \
   --val-fraction "$VAL_FRACTION" \
+  --split-by "$SPLIT_BY" \
   --seed "$SEED" \
   --report "$SPLIT_REPORT"
 

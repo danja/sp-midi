@@ -57,7 +57,7 @@ tar -xzf data/lmd_full.tar.gz -C data
 ```
 
 ```sh
-DATA_DIR=data/drums20k COUNT=20000 bash scripts/prepare-drums.sh
+SPLIT_BY=song DATA_DIR=data/drums20k COUNT=20000 bash scripts/prepare-drums.sh
 cat data/drums20k/summary.json
 ```
 

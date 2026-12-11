@@ -101,16 +101,49 @@ fn link_or_copy(source: &Path, target: &Path) -> Result<()> {
     }
 }
 
+/// What the train/validation split keeps together.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum SplitBy {
+    /// Each stream is assigned on its own, so tracks of one song can land on
+    /// both sides.
+    #[default]
+    Stream,
+    /// All tracks of one song (`SONG.TRACK.tok`) go to the same side.
+    Song,
+}
+
+impl SplitBy {
+    /// The part of a stream's file name that decides its side.
+    fn key(self, name: &str) -> &str {
+        match self {
+            Self::Stream => name,
+            Self::Song => {
+                let stem = name.strip_suffix(".tok").unwrap_or(name);
+                match stem.rsplit_once('.') {
+                    Some((song, track))
+                        if !track.is_empty() && track.bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        song
+                    }
+                    _ => stem,
+                }
+            }
+        }
+    }
+}
+
 /// Split token streams into train/validation directories by hashed filename.
 ///
-/// The assignment depends only on `seed` and each stream's file name, so it is
-/// reproducible and independent of directory iteration order. A report lists
-/// every decision for later inspection.
+/// The assignment depends only on `seed` and each stream's file name (or its
+/// song part, see [`SplitBy`]), so it is reproducible and independent of
+/// directory iteration order. A report lists every decision for later
+/// inspection.
 pub fn split_validation(
     tokens_dir: &Path,
     train_dir: &Path,
     val_dir: &Path,
     val_fraction: f32,
+    split_by: SplitBy,
     seed: u64,
     report_path: &Path,
 ) -> Result<(usize, usize)> {
@@ -149,21 +182,25 @@ pub fn split_validation(
             .file_name()
             .context("token stream has no file name")?
             .to_string_lossy();
-        let digest = Sha256::digest(format!("{seed}:{name}").as_bytes());
+        let digest = Sha256::digest(format!("{seed}:{}", split_by.key(&name)).as_bytes());
         let score = u64::from_le_bytes(
             digest[..8]
                 .try_into()
                 .expect("SHA-256 digest has at least 8 bytes"),
         ) % 10_000;
         let is_validation = score < threshold;
-        let (target_dir, split) = if is_validation {
-            (val_dir, "val")
+        let (target_dir, other_dir, split) = if is_validation {
+            (val_dir, train_dir, "val")
         } else {
-            (train_dir, "train")
+            (train_dir, val_dir, "train")
         };
         let target = target_dir.join(name.as_ref());
-        if target.symlink_metadata().is_ok() {
-            fs::remove_file(&target)?;
+        // Also clear the other side, where an earlier split with different
+        // options may have put this stream.
+        for old in [&target, &other_dir.join(name.as_ref())] {
+            if old.symlink_metadata().is_ok() {
+                fs::remove_file(old)?;
+            }
         }
         link_or_copy(path, &target)?;
         decisions.push_str(&format!("{split}\t{name}\n"));
@@ -174,8 +211,12 @@ pub fn split_validation(
         }
     }
 
+    let by = match split_by {
+        SplitBy::Stream => "",
+        SplitBy::Song => "# split_by=song\n",
+    };
     let report = format!(
-        "# sp-midi validation split v1\n# seed={seed}\n# fraction={val_fraction}\n# train={train_count}\n# val={val_count}\n{decisions}"
+        "# sp-midi validation split v1\n# seed={seed}\n# fraction={val_fraction}\n{by}# train={train_count}\n# val={val_count}\n{decisions}"
     );
     if let Some(parent) = report_path.parent() {
         fs::create_dir_all(parent)?;
@@ -210,16 +251,71 @@ mod tests {
         let train_dir = base.join("train");
         let val_dir = base.join("val");
         let report = base.join("split.txt");
-        let (train, val) =
-            split_validation(&tokens, &train_dir, &val_dir, 0.25, 42, &report).unwrap();
+        let (train, val) = split_validation(
+            &tokens,
+            &train_dir,
+            &val_dir,
+            0.25,
+            SplitBy::Stream,
+            42,
+            &report,
+        )
+        .unwrap();
         assert_eq!(train + val, 20);
         assert!(val > 0);
         let first = fs::read_to_string(&report).unwrap();
 
-        split_validation(&tokens, &train_dir, &val_dir, 0.25, 42, &report).unwrap();
+        split_validation(
+            &tokens,
+            &train_dir,
+            &val_dir,
+            0.25,
+            SplitBy::Stream,
+            42,
+            &report,
+        )
+        .unwrap();
         assert_eq!(first, fs::read_to_string(&report).unwrap());
         assert_eq!(fs::read_dir(&train_dir).unwrap().count(), train);
         assert_eq!(fs::read_dir(&val_dir).unwrap().count(), val);
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn splitting_by_song_keeps_tracks_together() {
+        let base = std::env::temp_dir().join(format!("sp-midi-song-split-{}", std::process::id()));
+        fs::remove_dir_all(&base).ok();
+        let tokens = base.join("tokens");
+        fs::create_dir_all(&tokens).unwrap();
+        for song in 0..40 {
+            for track in [1, 9, 12] {
+                fs::write(
+                    tokens.join(format!("s{song:02}.{track}.tok")),
+                    "<BOS> <EOS>",
+                )
+                .unwrap();
+            }
+        }
+        let (train_dir, val_dir) = (base.join("train"), base.join("val"));
+        let report = base.join("split.txt");
+        // A stream split first, to check that its links are cleared.
+        for by in [SplitBy::Stream, SplitBy::Song] {
+            split_validation(&tokens, &train_dir, &val_dir, 0.25, by, 42, &report).unwrap();
+        }
+        let songs = |dir: &Path| -> std::collections::BTreeMap<String, usize> {
+            let mut counts = std::collections::BTreeMap::new();
+            for entry in fs::read_dir(dir).unwrap() {
+                let name = entry.unwrap().file_name().into_string().unwrap();
+                *counts
+                    .entry(SplitBy::Song.key(&name).to_owned())
+                    .or_default() += 1;
+            }
+            counts
+        };
+        let (train, val) = (songs(&train_dir), songs(&val_dir));
+        assert!(!val.is_empty() && !train.is_empty());
+        assert_eq!(train.len() + val.len(), 40);
+        assert!(train.values().chain(val.values()).all(|&n| n == 3));
         fs::remove_dir_all(&base).ok();
     }
 }

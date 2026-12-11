@@ -5,7 +5,7 @@ use sp_midi::density::{DensityMode, DensityShaping};
 use sp_midi::extract::{extract_manifest_with, validate_streams, ExtractOptions};
 use sp_midi::generate::{generate, GenerateOptions};
 use sp_midi::manifest::{
-    read_paths, select_dev, split_validation, write_dev_manifest, write_inventory,
+    read_paths, select_dev, split_validation, write_dev_manifest, write_inventory, SplitBy,
 };
 use sp_midi::midi::ChannelFilter;
 use sp_midi::model::{LrSchedule, ModelConfig};
@@ -100,6 +100,9 @@ enum Command {
         val_dir: PathBuf,
         #[arg(long, default_value_t = 0.1)]
         val_fraction: f32,
+        /// Assign each stream on its own, or keep all tracks of a song on one side.
+        #[arg(long, value_enum, default_value_t = SplitBy::Stream)]
+        split_by: SplitBy,
         #[arg(long, default_value_t = 42)]
         seed: u64,
         #[arg(long, default_value = "data/dev/split.txt")]
@@ -294,6 +297,7 @@ fn main() -> Result<()> {
             train_dir,
             val_dir,
             val_fraction,
+            split_by,
             seed,
             report,
         } => {
@@ -302,6 +306,7 @@ fn main() -> Result<()> {
                 &train_dir,
                 &val_dir,
                 val_fraction,
+                split_by,
                 seed,
                 &report,
             )?;
