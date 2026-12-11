@@ -43,8 +43,8 @@ The standalone app runs without a DAW:
 
 ## Using it
 
-In Reaper, add sp-midi to a track's FX chain and put a drum instrument after
-it. sp-midi sends MIDI on Output Channel 1 by default; set it to 10 if your
+In Reaper, add Stochastic Parrot (vendor danja) to a track's FX chain and put
+a drum instrument after it. The plugin sends MIDI on Output Channel 1 by default; set it to 10 if your
 kit expects General MIDI drums there. With Transport Sync on (the default) it
 plays when the DAW plays and follows its tempo and bar position. It also works
 when rendering offline.

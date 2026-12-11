@@ -1574,9 +1574,9 @@ impl SpMidiVst3 {
 }
 
 impl Plugin for SpMidiVst3 {
-    const NAME: &'static str = "sp-midi Generator";
-    const VENDOR: &'static str = "sp-midi";
-    const URL: &'static str = "https://example.com/sp-midi";
+    const NAME: &'static str = "Stochastic Parrot";
+    const VENDOR: &'static str = "danja";
+    const URL: &'static str = "https://github.com/danja/sp-midi";
     const EMAIL: &'static str = "";
 
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
