@@ -92,6 +92,17 @@ pub fn load_dataset(
     max_streams: Option<usize>,
     shard: &ShardOptions,
 ) -> Result<(Vec<usize>, usize)> {
+    load_dataset_as(dir, tokenizer, max_streams, shard)
+}
+
+/// [`load_dataset`] with a choice of integer type: `u16` takes a quarter of the
+/// memory, which matters for the hundreds of millions of tokens in full Lakh.
+pub fn load_dataset_as<T: TryFrom<usize>>(
+    dir: &Path,
+    tokenizer: &MidiTokenizer,
+    max_streams: Option<usize>,
+    shard: &ShardOptions,
+) -> Result<(Vec<T>, usize)> {
     shard.validate()?;
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)
         .with_context(|| format!("reading token directory {}", dir.display()))?
@@ -117,7 +128,11 @@ pub fn load_dataset(
     for path in &paths {
         let stream =
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        dataset.extend(tokenizer.tokenize(&stream));
+        for token in tokenizer.tokenize(&stream) {
+            let token = T::try_from(token)
+                .map_err(|_| anyhow::anyhow!("token {token} doesn't fit the dataset type"))?;
+            dataset.push(token);
+        }
     }
     Ok((dataset, paths.len()))
 }

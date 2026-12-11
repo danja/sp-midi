@@ -355,9 +355,33 @@ rather than ahead in a buffer. The state is a few KB, so saving it to branch
 or rewind is cheap.
 
 The plugin now has a Model menu with Transformer (the femtoGPT asset) and LSTM
-(`assets/lstm.safetensors`, the seed-42 run above, 840 KB). Both go through
+(`assets/lstm.safetensors`, the seed-42 run on merged drums, 840 KB). Both go through
 `nn::embedded::EmbeddedModel`, which loads either from bytes and gives them
 femtoGPT's `infer_with_sampler` conventions, so the worker loop, sampler and
 decoder are shared. Switching restarts the voices. The LSTM still gets its
 last 64 tokens as a prompt each chunk from a zero state, like femtoGPT;
 keeping its state across chunks would save that work but isn't done yet.
+
+That makes the plugin's output differ from `sp-midi generate`, which lets the
+LSTM state run on. `examples/plugin_eval.rs` measures models through
+`session::Voice`, the plugin's chunked loop, at the plugin's default sampling
+(temperature 0.9, repetition penalty 1.08) and at the drum settings (0.8 and
+1.0). Medians over 64 samples of 896 tokens, 32 for femtoGPT:
+
+| model | sampling | notes/abar | poly | rep1 | stuck |
+|---|---|---|---|---|---|
+| femtoGPT (Transformer in the menu) | default | 7.9 | 1.12 | 0.40 | 19% |
+| femtoGPT | drums | 7.8 | 1.09 | 0.64 | 41% |
+| LSTM, 405 files (embedded until 11 December) | default | 21.4 | 1.80 | 0.27 | 12% |
+| LSTM, 405 files | drums | 27.7 | 2.13 | 0.39 | 9% |
+| LSTM, 20,000 files merged, seed 42 (embedded now) | default | 11.7 | 1.58 | 0.42 | 2% |
+| same | drums | 13.0 | 1.60 | 0.64 | 12% |
+| LSTM, 20,000 files merged, seed 43 | default | 12.6 | 1.55 | 0.44 | 2% |
+| same | drums | 11.1 | 1.25 | 0.77 | 34% |
+| data | | 13.5 | 1.62 | 0.67 | 1% |
+
+The new LSTM is closer to the data than the old one at both settings, except
+for stuck samples at the drum settings, where 12% and 9% are too close to
+separate. The old one played about twice as many notes as the data. For a
+steadier groove in the plugin, turn Repetition Penalty down to 1.0 and
+Temperature to 0.8, at the cost of getting stuck a little more often.

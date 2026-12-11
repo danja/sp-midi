@@ -44,32 +44,24 @@ In Reaper, check:
 
 If the build fails, paste the first error.
 
-## 3. Listen to the merged-track LSTM
+## 3. Full Lakh training
 
-The 20,000-file runs are done on the new PC (results in
-`docs/model-core.md`). Merging each song's drum tracks fixed most of the
-one-drum loops. Load these into Reaper and compare; each number uses the same
-random seed for both models:
-
-- `data/listen-2026-12-11/separate-1.mid`, `-2.mid`, `-3.mid`: LSTM trained on
-  separate tracks
-- `data/listen-2026-12-11/merged-1.mid`, `-2.mid`, `-3.mid`: LSTM trained on
-  merged tracks
-
-To prepare the data and train it again from scratch:
+Four LSTMs on merged drums from all 178,561 files. If the PC restarts, run
+this again and it carries on from the last checkpoint:
 
 ```sh
-MERGE_TRACKS=1 SPLIT_BY=song DATA_DIR=data/drums20k-merged COUNT=20000 \
-  bash scripts/prepare-drums.sh
-D=data/drums20k-merged
-target/release/sp-midi train --core lstm --hidden 112 --layers 2 \
-  --tokens-dir $D/train-tokens --checkpoint $D/lstm/model.safetensors \
-  --steps 30000 --batch-size 8 --warmup 300 --decay 30000 --checkpoint-every 2000
+bash scripts/train-drums-full.sh
 ```
 
-## 4. Send back
+The data is already in `data/drums-full`. To prepare it from scratch:
 
-- whether the plugin loads, switches models and reopens its editor without
-  trouble, and how Density sounds;
-- what you think of the merged files against the separate ones. If they're
-  better, the merged LSTM can replace the one in the plugin.
+```sh
+MERGE_TRACKS=1 SPLIT_BY=song VAL_FRACTION=0.02 DATA_DIR=data/drums-full \
+  bash scripts/prepare-drums.sh
+```
+
+## 4. Try the new LSTM in the plugin
+
+Model on LSTM now uses the one trained on 20,000 files. It should play fewer
+notes than before and repeat its bars more. Try Temperature 0.8 and Repetition
+Penalty 1.0 against the defaults (0.9 and 1.08), and say which sounds better.

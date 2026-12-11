@@ -15,7 +15,9 @@ use std::time::Instant;
 
 use super::candle::token_ticks;
 use crate::model::{MidiTokenizer, ModelConfig};
-use crate::train::{check_tokens_codec, load_dataset, EvaluateOptions, ShardOptions, TrainOptions};
+use crate::train::{
+    check_tokens_codec, load_dataset_as, EvaluateOptions, ShardOptions, TrainOptions,
+};
 
 /// What the shared loop needs from a candle core.
 pub trait CandleTrainable: Sized {
@@ -48,10 +50,22 @@ fn state_path(checkpoint: &Path) -> PathBuf {
     checkpoint.with_extension("train.json")
 }
 
+/// Song time of every token, or nothing for a model that doesn't use it: at
+/// 8 bytes a token it would be most of the memory on a large corpus.
+fn dataset_ticks(config: &ModelConfig, dataset: &[u16]) -> Result<Vec<u64>> {
+    if !config.phase_features {
+        return Ok(Vec::new());
+    }
+    Ok(token_ticks(
+        config.codec()?.as_ref(),
+        dataset.iter().map(|&token| usize::from(token)),
+    ))
+}
+
 /// Random windows of `context + 1` tokens (wrapping at the end), as femtoGPT
 /// samples them, with the song time of each input token.
 pub(crate) fn sample_windows<R: Rng>(
-    dataset: &[usize],
+    dataset: &[u16],
     ticks: &[u64],
     batch: usize,
     context: usize,
@@ -64,9 +78,9 @@ pub(crate) fn sample_windows<R: Rng>(
         let start = rng.gen_range(0..dataset.len());
         for offset in 0..context {
             let index = (start + offset) % dataset.len();
-            inputs.push(dataset[index]);
+            inputs.push(usize::from(dataset[index]));
             input_ticks.push(ticks.get(index).copied().unwrap_or(0));
-            targets.push(dataset[(index + 1) % dataset.len()]);
+            targets.push(usize::from(dataset[(index + 1) % dataset.len()]));
         }
     }
     (inputs, input_ticks, targets)
@@ -80,7 +94,7 @@ pub fn train<M: CandleTrainable>(config: &ModelConfig, options: &TrainOptions) -
     }
     check_tokens_codec(&options.tokens_dir, &config.codec)?;
     let tokenizer = MidiTokenizer::for_config(config)?;
-    let (dataset, streams) = load_dataset(
+    let (dataset, streams) = load_dataset_as::<u16>(
         &options.tokens_dir,
         &tokenizer,
         options.max_streams,
@@ -90,7 +104,7 @@ pub fn train<M: CandleTrainable>(config: &ModelConfig, options: &TrainOptions) -
         dataset.len() > config.num_tokens,
         "not enough tokens to train on"
     );
-    let dataset_ticks = token_ticks(config.codec()?.as_ref(), &dataset);
+    let dataset_ticks = dataset_ticks(&config, &dataset)?;
 
     let mut model = M::create(config)?;
     let mut state = TrainState::default();
@@ -175,13 +189,13 @@ pub fn evaluate_loss<M: CandleTrainable>(options: &EvaluateOptions) -> Result<()
     let config = model.model_config().clone();
     check_tokens_codec(&options.tokens_dir, &config.codec)?;
     let tokenizer = MidiTokenizer::for_config(&config)?;
-    let (dataset, _) = load_dataset(
+    let (dataset, _) = load_dataset_as::<u16>(
         &options.tokens_dir,
         &tokenizer,
         None,
         &ShardOptions::default(),
     )?;
-    let dataset_ticks = token_ticks(config.codec()?.as_ref(), &dataset);
+    let dataset_ticks = dataset_ticks(&config, &dataset)?;
     let mut rng = StdRng::seed_from_u64(0xe7a1);
     for step in 1..=options.steps {
         let (inputs, ticks, targets) = sample_windows(

@@ -41,12 +41,12 @@ const PHASE_PERIODS: [u64; 7] = [24, 48, 96, 192, 384, 768, 1536];
 /// Song time after each token, from the codec's stream decoder (it restarts at
 /// every `<BOS>`/`<EOS>`). Feature `i` describes where the stream stands once
 /// token `i` has been read, which is where the next token will act.
-pub fn token_ticks(codec: &dyn Codec, tokens: &[usize]) -> Vec<u64> {
+pub fn token_ticks(codec: &dyn Codec, tokens: impl IntoIterator<Item = usize>) -> Vec<u64> {
     let mut decoder = codec.stream_decoder();
     let mut scratch = Vec::new();
     tokens
-        .iter()
-        .map(|&token| {
+        .into_iter()
+        .map(|token| {
             decoder.push(token, &mut scratch);
             scratch.clear();
             decoder.tick()
@@ -388,7 +388,7 @@ impl LanguageModel for CandleGpt {
         ensure!(!tokens.is_empty(), "no tokens");
         let context = self.config.num_tokens;
         // Ticks from the whole sequence, so the window keeps its song time.
-        let ticks = token_ticks(self.codec.as_ref(), tokens);
+        let ticks = token_ticks(self.codec.as_ref(), tokens.iter().copied());
         let start = tokens.len().saturating_sub(context);
         let ids = self.ids(&tokens[start..], 1)?;
         let logits = self.forward(&ids, &ticks[start..], 0, false)?;
@@ -575,7 +575,7 @@ mod tests {
             },
         )
         .unwrap();
-        let pattern: Vec<usize> = [10, 20, 30, 40, 50].repeat(20);
+        let pattern: Vec<u16> = [10, 20, 30, 40, 50].repeat(20);
         let mut rng = StdRng::seed_from_u64(1);
         let mut last = f32::MAX;
         for _ in 0..80 {
@@ -627,7 +627,7 @@ mod tests {
             },
         )
         .unwrap();
-        let pattern: Vec<usize> = [10, 20, 30, 40, 50].repeat(20);
+        let pattern: Vec<u16> = [10, 20, 30, 40, 50].repeat(20);
         let mut rng = StdRng::seed_from_u64(1);
         let mut last = f32::MAX;
         for _ in 0..80 {
@@ -658,7 +658,7 @@ mod tests {
         let tokens = codec.parse("<BOS> N36 V6 D8 R D10 N38 V6 D10").unwrap();
         // After N36 V6 D8 the cursor is at 24 ticks; the rest adds 48.
         assert_eq!(
-            token_ticks(codec.as_ref(), &tokens),
+            token_ticks(codec.as_ref(), tokens.iter().copied()),
             vec![0, 0, 0, 24, 24, 72, 72, 72, 120]
         );
 

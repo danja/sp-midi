@@ -127,9 +127,14 @@ candle and write a small inference-only forward pass with a KV cache by hand.
       The LSTM holds a groove but 39% of its samples are sparse loops.
 - [x] `scripts/sample-stats.py`: medians per sample against reference data cut
       to the sample length, so density compares fairly.
-- [ ] Next: LSTM on merged drums with context 128 and 256, to see whether the
-      remaining 20% of stuck samples come from training on 64-token windows.
-- [ ] Put an LSTM trained on merged drums in the plugin, after listening.
+- [ ] Running: LSTMs on merged drums from all of Lakh, 300,000 steps
+      (`scripts/train-drums-full.sh`): the plugin's shape with two seeds,
+      context 128, and 256 hidden units.
+- [x] LSTM trained on merged drums (20,000 files) in the plugin and the
+      browser version. `examples/plugin_eval.rs` measures models through the
+      plugin's chunked loop.
+- [ ] `train --steps` counts extra steps when resuming, so rerunning an
+      interrupted command trains too long. Make it a total, or add a flag.
 - [x] Plugin: embed an `LstmCpu` checkpoint (`from_bytes`, no candle)
       next to femtoGPT, with a Model menu to switch (`nn::embedded`). Not yet
       compiled against nice-plug.
@@ -290,3 +295,7 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-11 (later): drum tracks merged per song. The LSTM retrained on them
   has the data's bar repetition (0.67) and close to its density (12.0 against
   13.5 notes per active bar), with the same held-out loss as before.
+- 2026-12-11 (afternoon): the plugin is called Stochastic Parrot (vendor
+  danja) and embeds the LSTM trained on 20,000 merged files. Full Lakh gives
+  111,705 merged drum streams with 185M notes. Training holds tokens as `u16`
+  and skips song time when unused, so 642M tokens take 1.3 GB.

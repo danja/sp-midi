@@ -362,7 +362,7 @@ mod tests {
             },
         )
         .unwrap();
-        let pattern: Vec<usize> = [10, 20, 30, 40, 50].repeat(20);
+        let pattern: Vec<u16> = [10, 20, 30, 40, 50].repeat(20);
         let mut rng = StdRng::seed_from_u64(1);
         let mut last = f32::MAX;
         for _ in 0..120 {
