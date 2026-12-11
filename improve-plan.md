@@ -193,6 +193,10 @@ suit periodic data. The candle core makes each a contained change in
       `train --device cuda`, `docs/training.md`).
 - [ ] Check it on the RTX 5070: CPU and GPU losses match, and
       `scripts/gpu-benchmark.sh` for when the card is worth using.
+- [x] Drum LSTMs (112 units) on full Lakh: 12% lower loss on music not in
+      training, more repetitive output (`docs/model-core.md`).
+- [ ] Remove copies of the same song before splitting: 35% of the full Lakh
+      held-out drum streams are also in training.
 - [ ] Dropout in the candle core (config field exists, currently ignored),
       then the big model again.
 - [ ] Re-test phase features and Snake on full Lakh with a bigger model:
@@ -315,3 +319,6 @@ suit periodic data. The candle core makes each a contained change in
   from 0.06 to 0.41 at the plugin's defaults, level with the LSTM.
 - 2026-12-11 (evening): optional GPU training through candle's CUDA backend,
   written but not yet run on a card, since the CUDA toolkit isn't installed.
+- 2026-12-11 (evening): the first full Lakh drum LSTMs beat the plugin's by 12%
+  on held-out music that isn't in training, but repeat more. Found that 35% of
+  the full Lakh validation streams are exact copies of training streams.

@@ -468,3 +468,50 @@ differences here mean little.
 New phrases also no longer open with a rest
 (`DensityShaping::opening_with_note`). Melodic tracks in Lakh often have bars
 of silence before they come in, and the models had learned to do the same.
+
+## Full Lakh and bigger LSTMs, first results (11 December 2026)
+
+Two drum LSTMs (112 units, context 64, two seeds) trained for 300,000 steps on
+all of Lakh's merged drum parts: 109,484 streams. The plugin's drum LSTM had
+30,000 steps on 11,850 streams, so this compares data and training length
+together.
+
+The full Lakh split leaks. It keeps all tracks of a file on one side, but Lakh
+has many copies of the same song in different files, and 35% of the held-out
+streams are exact copies of a training stream. (In the 20,000-file sets it is
+7% for drums and 4% for melodic parts.) So the held-out streams were also
+checked by passage: 12 passages of 48 tokens from each, looked up in the
+training streams of both corpora. "Clean" streams have at most 2 of the 12 in
+training (966 streams), "leaked" ones 9 or more (1,117). Copies that differ
+slightly, in velocity for example, can still be among the clean ones.
+
+| drum LSTM | all | clean | leaked |
+|---|---|---|---|
+| 20,000 files, seed 42 (in the plugin) | 1.016 | 1.070 | 0.981 |
+| 20,000 files, seed 43 | 1.010 | 1.065 | 0.976 |
+| full Lakh, seed 42 | 0.881 | 0.940 | 0.837 |
+| full Lakh, seed 43 | 0.879 | 0.939 | 0.836 |
+
+The full Lakh models are about 12% better on clean streams, far outside the gap
+between seeds. Their output isn't clearly better, though (`plugin_eval`, 128
+samples, plugin defaults):
+
+| drum LSTM | notes/abar | poly | rep1 | stuck | pitches |
+|---|---|---|---|---|---|
+| 20,000 files, seed 42 | 13.9 | 1.74 | 0.46 | 3% | 11 |
+| 20,000 files, seed 43 | 12.6 | 1.54 | 0.47 | 2% | 11 |
+| full Lakh, seed 42 | 12.5 | 1.75 | 0.71 | 9% | 6 |
+| full Lakh, seed 43 | 12.1 | 1.64 | 0.84 | 6% | 5 |
+| data | 13.6 | 1.62 | 0.67 | 1% | 7 |
+
+They hold a groove at the plugin's default settings, where the current model
+wanders, but repeat as much as the data or more and stick to one drum more
+often. At temperature 0.8 and penalty 1.0 they are too repetitive (rep1 0.90
+and 0.95). Whether that is better is a question for the ear, so the plugin
+keeps its model for now.
+
+A melodic LSTM with 192 units instead of 112 (100,000 steps, 20,000 files) has
+held-out loss 1.234 against 1.285. Output is similar: notes per active bar 8.4
+against 8.9, bar repetition 0.22 against 0.17, key 0.91 against 0.89, and it
+still plays more chords than the data (2.51 against 1.34). It takes 172 µs a
+token against 70.
