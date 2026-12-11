@@ -1,0 +1,20 @@
+{
+  "config_version": 1,
+  "vocab_version": 3,
+  "vocab_size": 167,
+  "embedding_degree": 64,
+  "num_tokens": 64,
+  "num_layers": 4,
+  "num_heads": 4,
+  "head_size": 16,
+  "dropout": 0.0,
+  "seed": 42,
+  "codec": {
+    "kind": "event",
+    "drum_lengths": true
+  },
+  "core": "candle",
+  "activation": "gelu",
+  "phase_features": false,
+  "hidden_size": 0
+}

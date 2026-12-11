@@ -11,13 +11,18 @@
 //! - **Cap** (hard): durations longer than a cap are masked out, so the next
 //!   event has to come sooner. The cap falls geometrically with density.
 //!
-//! In both, the model still chooses *what* plays (pitch, drum, velocity);
+//! `opening_with_note` is separate: a new phrase may not start with a rest.
+//! Tracks in Lakh often have bars of silence before they come in, melodic ones
+//! especially, and models learn that, which sounds like a fault in live use.
+//!
+//! In all of these, the model still chooses *what* plays (pitch, drum, velocity);
 //! shaping only moves *when*.
 
 use serde::{Deserialize, Serialize};
 
 use crate::tokens::{
-    DURATION_ID_END, DURATION_ID_START, DURATION_TICKS, EOS_ID, REST_ID, SAME_ID, VELOCITY_ID_START,
+    BOS_ID, DURATION_ID_END, DURATION_ID_START, DURATION_TICKS, EOS_ID, REST_ID, SAME_ID,
+    VELOCITY_ID_START,
 };
 
 /// Tilt strength at density 1, in nats per doubling of length (see `bias`).
@@ -49,6 +54,8 @@ pub struct DensityShaping {
     pub tilt: f32,
     /// Longest allowed note or rest length, in ticks.
     pub max_ticks: u32,
+    /// Forbid a rest (or `<EOS>`) straight after `<BOS>`.
+    pub open_with_note: bool,
 }
 
 impl Default for DensityShaping {
@@ -61,6 +68,7 @@ impl DensityShaping {
     pub const OFF: Self = Self {
         tilt: 0.0,
         max_ticks: u32::MAX,
+        open_with_note: false,
     };
 
     /// `density` in 0..=1; 0 is off.
@@ -83,11 +91,23 @@ impl DensityShaping {
             }
             DensityMode::Tilt => u32::MAX,
         };
-        Self { tilt, max_ticks }
+        Self {
+            tilt,
+            max_ticks,
+            open_with_note: false,
+        }
+    }
+
+    /// The same shaping, with phrases that start on a note.
+    pub fn opening_with_note(self) -> Self {
+        Self {
+            open_with_note: true,
+            ..self
+        }
     }
 
     pub fn is_off(&self) -> bool {
-        self.tilt == 0.0 && self.max_ticks == u32::MAX
+        self.tilt == 0.0 && self.max_ticks == u32::MAX && !self.open_with_note
     }
 
     /// Is `last` followed by a duration (after a note's velocity or `R`)?
@@ -97,7 +117,7 @@ impl DensityShaping {
 
     /// Is `last` at a point where a new note or rest may start?
     fn at_unit_start(last: usize) -> bool {
-        (DURATION_ID_START..DURATION_ID_END).contains(&last) || last == crate::tokens::BOS_ID
+        (DURATION_ID_START..DURATION_ID_END).contains(&last) || last == BOS_ID
     }
 
     /// Logit bias for `token` after `last`.
@@ -121,8 +141,11 @@ impl DensityShaping {
         0.0
     }
 
-    /// Whether the cap allows `token` after `last`.
+    /// Whether the cap and the opening rule allow `token` after `last`.
     pub fn allows(&self, last: usize, token: usize) -> bool {
+        if self.open_with_note && last == BOS_ID && matches!(token, REST_ID | EOS_ID) {
+            return false;
+        }
         if self.max_ticks == u32::MAX || !Self::choosing_duration(last) {
             return true;
         }
@@ -153,6 +176,18 @@ mod tests {
 
     fn d(index: usize) -> usize {
         DURATION_ID_START + index
+    }
+
+    #[test]
+    fn opening_rule_only_applies_after_bos() {
+        let shaping = DensityShaping::OFF.opening_with_note();
+        assert!(!shaping.is_off());
+        assert!(!shaping.allows(BOS_ID, REST_ID));
+        assert!(!shaping.allows(BOS_ID, EOS_ID));
+        assert!(shaping.allows(BOS_ID, SAME_ID));
+        assert!(shaping.allows(BOS_ID, NOTE_ID_START));
+        assert!(shaping.allows(d(5), REST_ID));
+        assert!(DensityShaping::OFF.allows(BOS_ID, REST_ID));
     }
 
     #[test]

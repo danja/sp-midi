@@ -18,6 +18,7 @@ pub mod femto;
 #[cfg(feature = "candle")]
 pub mod lstm;
 pub mod lstm_cpu;
+pub mod transformer_cpu;
 
 use anyhow::{Context, Result};
 use rand::Rng;
@@ -36,8 +37,8 @@ pub enum Core {
     /// Vendored femtoGPT (`.bin` checkpoints, bincode).
     #[default]
     Femto,
-    /// candle transformer (`.safetensors` checkpoints). Needs the `candle`
-    /// cargo feature.
+    /// candle transformer (`.safetensors` checkpoints). Training needs the
+    /// `candle` cargo feature; inference (`transformer_cpu`) doesn't.
     Candle,
     /// LSTM (`.safetensors` checkpoints): constant cost per token, fixed-size
     /// state. Training needs the `candle` cargo feature; inference
@@ -236,10 +237,7 @@ pub fn load_incremental(checkpoint: &Path) -> Result<(Box<dyn IncrementalModel>,
         // and available without candle).
         Core::Lstm => Box::new(lstm_cpu::LstmCpu::load(checkpoint)?),
         #[cfg(not(feature = "candle"))]
-        Core::Candle => anyhow::bail!(
-            "{} is a candle checkpoint; rebuild with default features (`cargo build --release`)",
-            checkpoint.display()
-        ),
+        Core::Candle => Box::new(transformer_cpu::TransformerCpu::load(checkpoint)?),
     };
     Ok((model, config))
 }

@@ -60,7 +60,7 @@ class Part {
     this.speed = "";
     this.offset = 0; // added to the worker's ticks
     this.generatedThrough = 0;
-    this.buffered = false; // got notes since the last restart
+    this.buffered = false; // got a chunk since the last restart
     this.queue = []; // generated, not yet scheduled
     this.history = []; // scheduled, for the display and the MIDI download
     this.held = new Set();
@@ -104,15 +104,8 @@ class Part {
 
   receive(data) {
     this.pending = false;
+    this.buffered = true;
     const e = data.events;
-    if (!this.buffered) {
-      // Training parts often open with bars of silence, and so do generated
-      // ones. Skip whole bars of it, which keeps the part's place in the bar.
-      const firstNote = e.length ? e[0] : data.tick;
-      this.offset -= Math.floor((firstNote + this.offset - this.generatedThrough) / BAR) * BAR;
-      this.buffered = e.length > 0;
-      if (!this.buffered) return;
-    }
     for (let i = 0; i < e.length; i += 4) {
       this.queue.push({ tick: e[i] + this.offset, on: e[i + 1] === 1, pitch: e[i + 2], velocity: e[i + 3] });
     }

@@ -50,7 +50,7 @@ pub struct LstmCpu {
     logits: Vec<f32>,
 }
 
-fn tensor(tensors: &SafeTensors, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
+pub(super) fn tensor(tensors: &SafeTensors, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
     let view = tensors
         .tensor(name)
         .with_context(|| format!("missing tensor {name}"))?;
@@ -72,7 +72,7 @@ fn sigmoid(x: f32) -> f32 {
 }
 
 /// `out[r] += Σ_k m[r, k] · v[k]` for a row-major `(rows, v.len())` matrix.
-fn add_matvec(out: &mut [f32], m: &[f32], v: &[f32]) {
+pub(super) fn add_matvec(out: &mut [f32], m: &[f32], v: &[f32]) {
     let cols = v.len();
     for (row, o) in out.iter_mut().enumerate() {
         let weights = &m[row * cols..(row + 1) * cols];

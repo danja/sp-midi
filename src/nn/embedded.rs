@@ -1,8 +1,8 @@
 //! Models the plugin can embed, behind one streaming call.
 //!
 //! The plugin builds without candle, so this covers the cores that run
-//! without it: femtoGPT (stripped `.bin`) and the LSTM (`lstm_cpu`). Both are
-//! loaded from bytes and the config JSON, and `infer_with_sampler` behaves like
+//! without it: femtoGPT (stripped `.bin`), the LSTM (`lstm_cpu`) and the candle
+//! transformer (`transformer_cpu`). All are loaded from bytes and the config JSON, and `infer_with_sampler` behaves like
 //! femtoGPT's: the callback sees the prompt first, then each new token, and the
 //! result is the prompt followed by the new tokens.
 
@@ -12,12 +12,14 @@ use femto_gpt::graph::CpuGraph;
 use rand::Rng;
 
 use super::lstm_cpu::LstmCpu;
+use super::transformer_cpu::TransformerCpu;
 use super::{Core, IncrementalModel, LanguageModel};
 use crate::model::ModelConfig;
 
 pub enum EmbeddedModel {
     Femto(Box<GPT<CpuGraph>>, ModelConfig),
     Lstm(LstmCpu),
+    Transformer(Box<TransformerCpu>),
 }
 
 impl EmbeddedModel {
@@ -35,9 +37,12 @@ impl EmbeddedModel {
                 config.validate()?;
                 Ok(Self::Lstm(LstmCpu::from_bytes(weights, config)?))
             }
-            Core::Candle => Err(anyhow!(
-                "candle transformer checkpoints can't be embedded without the candle feature"
-            )),
+            Core::Candle => {
+                config.validate()?;
+                Ok(Self::Transformer(Box::new(TransformerCpu::from_bytes(
+                    weights, config,
+                )?)))
+            }
         }
     }
 
@@ -45,6 +50,7 @@ impl EmbeddedModel {
         match self {
             Self::Femto(_, config) => config,
             Self::Lstm(model) => model.config(),
+            Self::Transformer(model) => model.config(),
         }
     }
 
@@ -53,6 +59,7 @@ impl EmbeddedModel {
         match self {
             Self::Femto(..) => "femtoGPT transformer",
             Self::Lstm(_) => "LSTM",
+            Self::Transformer(_) => "Transformer",
         }
     }
 
@@ -76,6 +83,9 @@ impl EmbeddedModel {
                 })
                 .map_err(|error| anyhow!("femtoGPT generation failed: {error:?}")),
             Self::Lstm(model) => infer_incremental(model, rng, prompt, count, callback, sampler),
+            Self::Transformer(model) => {
+                infer_incremental(model.as_mut(), rng, prompt, count, callback, sampler)
+            }
         }
     }
 }

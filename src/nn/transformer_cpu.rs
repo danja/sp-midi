@@ -1,0 +1,324 @@
+//! Inference for the candle transformer in plain Rust: no candle, one token at
+//! a time with a key-value cache. Reads the same `.safetensors` checkpoint
+//! `candle.rs` trains, and a test checks both give the same logits. With this
+//! the plugin, which builds without candle, can run those models.
+//!
+//! The cache is a ring of the last `num_tokens` keys and values per layer, so
+//! it slides like the candle core's and never grows. Phase features aren't
+//! supported.
+
+use anyhow::{ensure, Context, Result};
+use safetensors::SafeTensors;
+use std::path::Path;
+
+use super::lstm_cpu::{add_matvec, tensor};
+use super::{Activation, Core, IncrementalModel, LanguageModel};
+use crate::model::ModelConfig;
+
+const ROPE_BASE: f32 = 10_000.0;
+const NORM_EPSILON: f32 = 1e-5;
+
+struct LayerNorm {
+    weight: Vec<f32>,
+    bias: Vec<f32>,
+}
+
+impl LayerNorm {
+    fn load(tensors: &SafeTensors, name: &str, size: usize) -> Result<Self> {
+        Ok(Self {
+            weight: tensor(tensors, &format!("{name}.weight"), &[size])?,
+            bias: tensor(tensors, &format!("{name}.bias"), &[size])?,
+        })
+    }
+
+    fn apply(&self, x: &[f32], out: &mut [f32]) {
+        let count = x.len() as f32;
+        let mean = x.iter().sum::<f32>() / count;
+        let variance = x.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / count;
+        let scale = 1.0 / (variance + NORM_EPSILON).sqrt();
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = (x[i] - mean) * scale * self.weight[i] + self.bias[i];
+        }
+    }
+}
+
+struct Block {
+    ln1: LayerNorm,
+    /// `(3·inner, embed)` row-major: queries, keys, values.
+    qkv: Vec<f32>,
+    /// `(embed, inner)`.
+    proj: Vec<f32>,
+    ln2: LayerNorm,
+    /// `(4·embed, embed)`.
+    fc: Vec<f32>,
+    /// `(embed, 4·embed)`.
+    out: Vec<f32>,
+    /// Per-channel frequencies when the activation is Snake.
+    snake_alpha: Option<Vec<f32>>,
+    /// Rings of `num_tokens` rows of `inner` floats.
+    keys: Vec<f32>,
+    values: Vec<f32>,
+}
+
+pub struct TransformerCpu {
+    config: ModelConfig,
+    /// `(vocab, embed)`, also the output head.
+    wte: Vec<f32>,
+    blocks: Vec<Block>,
+    ln_f: LayerNorm,
+    /// Rotary frequencies, one per pair of head dimensions.
+    frequencies: Vec<f32>,
+    /// Tokens read since the last reset.
+    position: usize,
+    x: Vec<f32>,
+    normed: Vec<f32>,
+    projected: Vec<f32>,
+    attended: Vec<f32>,
+    weights: Vec<f32>,
+    hidden: Vec<f32>,
+    logits: Vec<f32>,
+}
+
+/// The tanh form of GELU, which candle's `gelu` uses.
+fn gelu(x: f32) -> f32 {
+    let inner = std::f32::consts::FRAC_2_SQRT_PI * std::f32::consts::FRAC_1_SQRT_2;
+    0.5 * x * (1.0 + (inner * (x + 0.044715 * x * x * x)).tanh())
+}
+
+/// Rotate one head's vector to `position`; pairs are `(i, i + half)`.
+fn rotate(head: &mut [f32], position: usize, frequencies: &[f32]) {
+    let (a, b) = head.split_at_mut(frequencies.len());
+    for (i, frequency) in frequencies.iter().enumerate() {
+        let (sin, cos) = (position as f32 * frequency).sin_cos();
+        let (x, y) = (a[i], b[i]);
+        a[i] = x * cos - y * sin;
+        b[i] = x * sin + y * cos;
+    }
+}
+
+impl TransformerCpu {
+    pub fn load(checkpoint: &Path) -> Result<Self> {
+        let config = super::read_config(checkpoint)?;
+        let bytes = std::fs::read(checkpoint)
+            .with_context(|| format!("reading {}", checkpoint.display()))?;
+        Self::from_bytes(&bytes, config)
+    }
+
+    /// Build from safetensors bytes and the checkpoint's config (for
+    /// embedding with `include_bytes!`).
+    pub fn from_bytes(weights: &[u8], config: ModelConfig) -> Result<Self> {
+        ensure!(
+            config.core == Core::Candle,
+            "not a candle transformer config"
+        );
+        ensure!(
+            !config.phase_features,
+            "phase features need the candle core"
+        );
+        ensure!(
+            config.head_size.is_multiple_of(2),
+            "head_size must be even for RoPE"
+        );
+        let tensors = SafeTensors::deserialize(weights)?;
+        let embed = config.embedding_degree;
+        let inner = config.num_heads * config.head_size;
+        let context = config.num_tokens;
+        let blocks = (0..config.num_layers)
+            .map(|layer| {
+                let matrix = |name: &str, rows: usize, cols: usize| {
+                    tensor(&tensors, &format!("h{layer}.{name}.weight"), &[rows, cols])
+                };
+                Ok(Block {
+                    ln1: LayerNorm::load(&tensors, &format!("h{layer}.ln1"), embed)?,
+                    qkv: matrix("qkv", 3 * inner, embed)?,
+                    proj: matrix("proj", embed, inner)?,
+                    ln2: LayerNorm::load(&tensors, &format!("h{layer}.ln2"), embed)?,
+                    fc: matrix("fc", 4 * embed, embed)?,
+                    out: matrix("out", embed, 4 * embed)?,
+                    snake_alpha: match config.activation {
+                        Activation::Gelu => None,
+                        Activation::Snake => Some(tensor(
+                            &tensors,
+                            &format!("h{layer}.snake_alpha"),
+                            &[4 * embed],
+                        )?),
+                    },
+                    keys: vec![0.0; context * inner],
+                    values: vec![0.0; context * inner],
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let half = config.head_size / 2;
+        Ok(Self {
+            wte: tensor(&tensors, "wte", &[config.vocab_size, embed])?,
+            blocks,
+            ln_f: LayerNorm::load(&tensors, "ln_f", embed)?,
+            frequencies: (0..half)
+                .map(|i| 1.0 / ROPE_BASE.powf(2.0 * i as f32 / config.head_size as f32))
+                .collect(),
+            position: 0,
+            x: vec![0.0; embed],
+            normed: vec![0.0; embed],
+            projected: vec![0.0; 3 * inner],
+            attended: vec![0.0; inner],
+            weights: vec![0.0; context],
+            hidden: vec![0.0; 4 * embed],
+            logits: vec![0.0; config.vocab_size],
+            config,
+        })
+    }
+
+    /// Feed one token and return the next-token logits, without allocating.
+    pub fn step(&mut self, token: usize) -> &[f32] {
+        let embed = self.config.embedding_degree;
+        let head = self.config.head_size;
+        let inner = self.config.num_heads * head;
+        let context = self.config.num_tokens;
+        let scale = 1.0 / (head as f32).sqrt();
+        let token = token.min(self.config.vocab_size - 1);
+        let slot = self.position % context;
+        let cached = (self.position + 1).min(context);
+
+        self.x
+            .copy_from_slice(&self.wte[token * embed..(token + 1) * embed]);
+        for block in &mut self.blocks {
+            block.ln1.apply(&self.x, &mut self.normed);
+            self.projected.fill(0.0);
+            add_matvec(&mut self.projected, &block.qkv, &self.normed);
+            let (queries, rest) = self.projected.split_at_mut(inner);
+            let (keys, values) = rest.split_at_mut(inner);
+            for h in (0..inner).step_by(head) {
+                rotate(&mut queries[h..h + head], self.position, &self.frequencies);
+                rotate(&mut keys[h..h + head], self.position, &self.frequencies);
+            }
+            block.keys[slot * inner..(slot + 1) * inner].copy_from_slice(keys);
+            block.values[slot * inner..(slot + 1) * inner].copy_from_slice(values);
+
+            self.attended.fill(0.0);
+            for h in (0..inner).step_by(head) {
+                let weights = &mut self.weights[..cached];
+                let query = &queries[h..h + head];
+                let mut highest = f32::NEG_INFINITY;
+                for (row, weight) in weights.iter_mut().enumerate() {
+                    let key = &block.keys[row * inner + h..row * inner + h + head];
+                    *weight = scale * query.iter().zip(key).map(|(q, k)| q * k).sum::<f32>();
+                    highest = highest.max(*weight);
+                }
+                let mut total = 0.0;
+                for weight in weights.iter_mut() {
+                    *weight = (*weight - highest).exp();
+                    total += *weight;
+                }
+                let attended = &mut self.attended[h..h + head];
+                for (row, weight) in weights.iter().enumerate() {
+                    let value = &block.values[row * inner + h..row * inner + h + head];
+                    for (o, v) in attended.iter_mut().zip(value) {
+                        *o += weight / total * v;
+                    }
+                }
+            }
+            add_matvec(&mut self.x, &block.proj, &self.attended);
+
+            block.ln2.apply(&self.x, &mut self.normed);
+            self.hidden.fill(0.0);
+            add_matvec(&mut self.hidden, &block.fc, &self.normed);
+            match &block.snake_alpha {
+                None => self.hidden.iter_mut().for_each(|h| *h = gelu(*h)),
+                Some(alpha) => {
+                    for (h, a) in self.hidden.iter_mut().zip(alpha) {
+                        *h += (*h * a).sin().powi(2) / (a + 1e-9);
+                    }
+                }
+            }
+            add_matvec(&mut self.x, &block.out, &self.hidden);
+        }
+        self.position += 1;
+        self.ln_f.apply(&self.x, &mut self.normed);
+        self.logits.fill(0.0);
+        add_matvec(&mut self.logits, &self.wte, &self.normed);
+        &self.logits
+    }
+}
+
+impl LanguageModel for TransformerCpu {
+    fn config(&self) -> &ModelConfig {
+        &self.config
+    }
+
+    /// Over the last `num_tokens` tokens, as in training.
+    fn next_logits(&mut self, tokens: &[usize]) -> Result<Vec<f32>> {
+        ensure!(!tokens.is_empty(), "no tokens");
+        self.position = 0;
+        let start = tokens.len().saturating_sub(self.config.num_tokens);
+        for &token in &tokens[start..tokens.len() - 1] {
+            self.step(token);
+        }
+        Ok(self.step(tokens[tokens.len() - 1]).to_vec())
+    }
+}
+
+impl IncrementalModel for TransformerCpu {
+    fn reset(&mut self) {
+        self.position = 0;
+    }
+
+    fn push(&mut self, token: usize) -> Result<Vec<f32>> {
+        Ok(self.step(token).to_vec())
+    }
+}
+
+#[cfg(all(test, feature = "candle"))]
+mod tests {
+    use super::*;
+    use crate::codec::CodecSpec;
+    use crate::nn::candle::CandleGpt;
+
+    fn check_against_candle(activation: Activation) {
+        let config = ModelConfig {
+            embedding_degree: 16,
+            num_tokens: 12,
+            num_layers: 2,
+            num_heads: 2,
+            head_size: 8,
+            core: Core::Candle,
+            activation,
+            ..ModelConfig::for_codec(CodecSpec::default()).unwrap()
+        };
+        let mut reference = CandleGpt::new(&config).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "sp-midi-transformer-cpu-{activation:?}-{}",
+            std::process::id()
+        ));
+        let path = dir.join("model.safetensors");
+        reference.save(&path).unwrap();
+        let mut cpu = TransformerCpu::load(&path).unwrap();
+        // Well past the context, so the sliding cache is covered, and twice,
+        // so a reset is too.
+        for _ in 0..2 {
+            reference.reset();
+            cpu.reset();
+            for i in 0..40 {
+                let token = (i * 37 + i / 5) % config.vocab_size;
+                let a = reference.push(token).unwrap();
+                let b = cpu.push(token).unwrap();
+                let worst = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(worst < 1e-4, "token {i}: max difference {worst}");
+            }
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn matches_the_candle_transformer() {
+        check_against_candle(Activation::Gelu);
+    }
+
+    #[test]
+    fn matches_the_candle_transformer_with_snake() {
+        check_against_candle(Activation::Snake);
+    }
+}

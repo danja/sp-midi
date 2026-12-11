@@ -34,20 +34,32 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-// The stripped inference checkpoint is checked into the plugin crate, so the
-// plugin builds even though `data/` is gitignored. Regenerate it with:
-//   sp-midi strip-checkpoint --input <run>/best.bin \
-//     --output plugin/sp-midi-vst3/assets/model.bin
-const CHECKPOINT: &[u8] = include_bytes!("../assets/model.bin");
-const CONFIG: &str = include_str!("../assets/model.json");
-// The LSTM is a `sp-midi train --core lstm` checkpoint copied as it is:
-//   cp <run>/model.safetensors plugin/sp-midi-vst3/assets/lstm.safetensors
-//   cp <run>/model.json plugin/sp-midi-vst3/assets/lstm.json
-const LSTM_CHECKPOINT: &[u8] = include_bytes!("../assets/lstm.safetensors");
-const LSTM_CONFIG: &str = include_str!("../assets/lstm.json");
+/// A checkpoint and its config from `assets/`. They are checked into the
+/// plugin crate, so it builds even though `data/` is gitignored. Copy one from
+/// a `sp-midi train --core lstm` or `--core candle` run with:
+///   cp <run>/model.safetensors plugin/sp-midi-vst3/assets/<name>.safetensors
+///   cp <run>/model.json plugin/sp-midi-vst3/assets/<name>.json
+macro_rules! asset {
+    ($name:literal) => {
+        (
+            include_bytes!(concat!("../assets/", $name, ".safetensors")) as &[u8],
+            include_str!(concat!("../assets/", $name, ".json")),
+        )
+    };
+}
 
-/// Which embedded checkpoint generates. Both use the event vocabulary, so
-/// the decoder and sampler are the same for either.
+/// What the embedded checkpoint was trained on.
+#[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
+enum PartChoice {
+    #[id = "drums"]
+    #[name = "Drums"]
+    Drums,
+    #[id = "melodic"]
+    #[name = "Melodic"]
+    Melodic,
+}
+
+/// Which kind of model generates.
 #[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
 enum ModelChoice {
     #[id = "transformer"]
@@ -56,6 +68,17 @@ enum ModelChoice {
     #[id = "lstm"]
     #[name = "LSTM"]
     Lstm,
+}
+
+impl PartChoice {
+    const ALL: [PartChoice; 2] = [PartChoice::Drums, PartChoice::Melodic];
+
+    fn label(self) -> &'static str {
+        match self {
+            PartChoice::Drums => "Drums",
+            PartChoice::Melodic => "Melodic",
+        }
+    }
 }
 
 impl ModelChoice {
@@ -67,12 +90,36 @@ impl ModelChoice {
             ModelChoice::Lstm => "LSTM",
         }
     }
+}
+
+/// Part and model together pick one embedded checkpoint. All of them use the
+/// event vocabulary, so the decoder and sampler are the same for each.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+struct Choice {
+    part: PartChoice,
+    model: ModelChoice,
+}
+
+impl Choice {
+    fn of(params: &PluginParams) -> Self {
+        Self {
+            part: params.part.value(),
+            model: params.model.value(),
+        }
+    }
+
+    fn label(self) -> String {
+        format!("{} {}", self.part.label(), self.model.label())
+    }
 
     fn load(self) -> anyhow::Result<EmbeddedModel> {
-        match self {
-            ModelChoice::Transformer => EmbeddedModel::from_bytes(CHECKPOINT, CONFIG),
-            ModelChoice::Lstm => EmbeddedModel::from_bytes(LSTM_CHECKPOINT, LSTM_CONFIG),
-        }
+        let (weights, config) = match (self.part, self.model) {
+            (PartChoice::Drums, ModelChoice::Lstm) => asset!("lstm"),
+            (PartChoice::Drums, ModelChoice::Transformer) => asset!("transformer"),
+            (PartChoice::Melodic, ModelChoice::Lstm) => asset!("melodic-lstm"),
+            (PartChoice::Melodic, ModelChoice::Transformer) => asset!("melodic-transformer"),
+        };
+        EmbeddedModel::from_bytes(weights, config)
     }
 }
 
@@ -374,6 +421,8 @@ impl Shared {
 struct PluginParams {
     #[id = "model"]
     model: EnumParam<ModelChoice>,
+    #[id = "part"]
+    part: EnumParam<PartChoice>,
     #[id = "transport_sync"]
     transport_sync: BoolParam,
     #[id = "tempo"]
@@ -416,6 +465,7 @@ impl Default for PluginParams {
     fn default() -> Self {
         Self {
             model: EnumParam::new("Model", ModelChoice::Transformer),
+            part: EnumParam::new("Part", PartChoice::Drums),
             transport_sync: BoolParam::new("Transport Sync", true),
             tempo: FloatParam::new(
                 "Tempo",
@@ -648,7 +698,7 @@ fn generation_worker(
     editor_state: Arc<EguiEditorState>,
     repaint: RepaintNotifier,
 ) {
-    let mut choice = params.model.value();
+    let mut choice = Choice::of(&params);
     let mut model = match choice.load() {
         Ok(model) => model,
         Err(error) => {
@@ -699,13 +749,13 @@ fn generation_worker(
         // Switching models restarts the streams: the new model's state has
         // nothing to do with the old prompt. If loading fails the old model
         // keeps playing.
-        let requested_model = params.model.value();
+        let requested_model = Choice::of(&params);
         let model_changed = requested_model != choice;
         if model_changed {
             choice = requested_model;
             match choice.load() {
                 Ok(loaded) => {
-                    eprintln!("sp-midi: switched to {}", loaded.label());
+                    eprintln!("sp-midi: switched to {}", choice.label());
                     model = loaded;
                 }
                 Err(error) => eprintln!("sp-midi: could not load {}: {error:#}", choice.label()),
@@ -776,7 +826,8 @@ fn generation_worker(
         // Density makes the model itself play more often: note and rest
         // lengths are capped (half bar at 0.25 down to a 16th at 1), and the
         // model still picks every pitch and drum. See sp_midi::density.
-        let shaping = DensityShaping::new(params.density.value(), DensityMode::Cap);
+        let shaping =
+            DensityShaping::new(params.density.value(), DensityMode::Cap).opening_with_note();
         let chunk_size = params.chunk_size.value().clamp(16, 128) as usize;
         let velocity = params.velocity.value().clamp(0.0, 1.0);
         let self_feedback = params.self_feedback.value();
@@ -1111,21 +1162,27 @@ fn param_row<P: Param>(
     ui.label(RichText::new(hint).size(10.0).color(MUTED));
 }
 
-/// A drop-down for the Model parameter. Host automation still sees an
-/// ordinary enum parameter.
-fn model_menu(ui: &mut egui::Ui, setter: &ParamSetter<'_>, param: &EnumParam<ModelChoice>) {
+/// A drop-down for an enum parameter. Host automation still sees an ordinary
+/// parameter.
+fn choice_menu<T: Enum + PartialEq + Copy + 'static>(
+    ui: &mut egui::Ui,
+    setter: &ParamSetter<'_>,
+    param: &EnumParam<T>,
+    (name, hint): (&str, &str),
+    (choices, label): (&[T], fn(T) -> &'static str),
+) {
     let current = param.value();
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         ui.set_min_height(20.0);
-        ui.label(RichText::new("Model").size(12.0).color(TEXT));
-        egui::ComboBox::from_id_salt("sp-midi-model")
-            .selected_text(current.label())
+        ui.label(RichText::new(name).size(12.0).color(TEXT));
+        egui::ComboBox::from_id_salt(("sp-midi", name))
+            .selected_text(label(current))
             .width(118.0)
             .show_ui(ui, |ui| {
                 let mut selected = current;
-                for choice in ModelChoice::ALL {
-                    ui.selectable_value(&mut selected, choice, choice.label());
+                for &choice in choices {
+                    ui.selectable_value(&mut selected, choice, label(choice));
                 }
                 if selected != current {
                     setter.begin_set_parameter(param);
@@ -1134,16 +1191,7 @@ fn model_menu(ui: &mut egui::Ui, setter: &ParamSetter<'_>, param: &EnumParam<Mod
                 }
             });
     });
-    ui.label(
-        RichText::new(match current {
-            ModelChoice::Transformer => "femtoGPT, 64 dim, 4 layers; switching restarts the voices",
-            ModelChoice::Lstm => {
-                "2 layers of 112 units, about 8 times faster; switching restarts the voices"
-            }
-        })
-        .size(10.0)
-        .color(MUTED),
-    );
+    ui.label(RichText::new(hint).size(10.0).color(MUTED));
 }
 
 fn section_label(ui: &mut egui::Ui, title: &str) {
@@ -1336,7 +1384,31 @@ impl NiceEguiApp for SpMidiEditor {
 
                     let right = &mut columns[1];
                     section_label(right, "ENGINE");
-                    model_menu(right, &setter, &self.params.model);
+                    choice_menu(
+                        right,
+                        &setter,
+                        &self.params.part,
+                        (
+                            "Part",
+                            match self.params.part.value() {
+                                PartChoice::Drums => "GM drum notes, for a drum kit",
+                                PartChoice::Melodic => {
+                                    "one instrument's line or chords; try Voice Stack 1"
+                                }
+                            },
+                        ),
+                        (&PartChoice::ALL, PartChoice::label),
+                    );
+                    choice_menu(
+                        right,
+                        &setter,
+                        &self.params.model,
+                        (
+                            "Model",
+                            "changing the part or model restarts the voices",
+                        ),
+                        (&ModelChoice::ALL, ModelChoice::label),
+                    );
                     param_row(right, &setter, &self.params.tempo, "Tempo", tempo_hint);
                     param_row(
                         right,
@@ -2210,7 +2282,10 @@ mod tests {
 
     #[test]
     fn every_model_choice_loads_and_generates() {
-        for choice in ModelChoice::ALL {
+        let choices = PartChoice::ALL
+            .into_iter()
+            .flat_map(|part| ModelChoice::ALL.map(|model| Choice { part, model }));
+        for choice in choices {
             let mut model = choice.load().expect("embedded model");
             let mut rng = StdRng::seed_from_u64(model.config().seed);
             let tokens = model

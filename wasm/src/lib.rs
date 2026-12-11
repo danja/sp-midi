@@ -17,8 +17,8 @@ const FEMTO: &[u8] = include_bytes!("../../plugin/sp-midi-vst3/assets/model.bin"
 const FEMTO_CONFIG: &str = include_str!("../../plugin/sp-midi-vst3/assets/model.json");
 const LSTM: &[u8] = include_bytes!("../../plugin/sp-midi-vst3/assets/lstm.safetensors");
 const LSTM_CONFIG: &str = include_str!("../../plugin/sp-midi-vst3/assets/lstm.json");
-const MELODY: &[u8] = include_bytes!("../assets/melody.safetensors");
-const MELODY_CONFIG: &str = include_str!("../assets/melody.json");
+const MELODY: &[u8] = include_bytes!("../../plugin/sp-midi-vst3/assets/melodic-lstm.safetensors");
+const MELODY_CONFIG: &str = include_str!("../../plugin/sp-midi-vst3/assets/melodic-lstm.json");
 
 fn js_error(error: anyhow::Error) -> JsError {
     JsError::new(&format!("{error:#}"))
@@ -113,7 +113,8 @@ impl Generator {
             top_p: top_p.clamp(0.0, 1.0),
             repetition_penalty: repetition_penalty.clamp(1.0, 1.5),
         };
-        let shaping = DensityShaping::new(density.clamp(0.0, 1.0), DensityMode::Cap);
+        let shaping =
+            DensityShaping::new(density.clamp(0.0, 1.0), DensityMode::Cap).opening_with_note();
         let events = self
             .voice
             .generate(

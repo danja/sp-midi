@@ -117,7 +117,7 @@ fn sample(
     let mut model = EmbeddedModel::from_bytes(weights, config)?;
     let mut rng = StdRng::seed_from_u64(seed);
     let mut voice = Voice::new();
-    let shaping = DensityShaping::new(0.0, DensityMode::Cap);
+    let shaping = DensityShaping::new(0.0, DensityMode::Cap).opening_with_note();
     let mut events = Vec::new();
     for _ in 0..count.div_ceil(CHUNK) {
         events.extend(voice.generate(&mut model, &mut rng, CHUNK, sampling, shaping, true)?);
