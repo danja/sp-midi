@@ -16,6 +16,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
+export LC_ALL=C # awk and printf must use a decimal point
 cargo build --release --quiet
 B=target/release/sp-midi
 EVAL_STEPS="${EVAL_STEPS:-100}"

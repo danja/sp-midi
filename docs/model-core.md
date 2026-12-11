@@ -222,6 +222,54 @@ This is one small corpus and one size. The transformer may pull ahead with
 more data, longer context or a bigger model, where attention has more to work
 with; the full-Lakh run should include an LSTM to check.
 
+### 20,000 Lakh files (event format, 30000 steps)
+
+The same question on about 50 times more data: 17,006 drum streams with 20.5M
+notes, split by song (`SPLIT_BY=song`, see [data-prep.md](data-prep.md)) into
+16,185 training and 821 validation streams. Batch 8, context 64, warmup 300,
+decay 30000, seeds 42 and 43. `small` and `LSTM` are the 0.21M-parameter
+shapes above, `big` is the 1.20M transformer from the capacity run. Loss is
+the mean over 2000 windows, the same ones for every model. Losses here can't
+be compared with the sample runs above, which have different validation data.
+
+| model | held-out loss/token (per seed) | loss/note | loss on training data |
+|---|---|---|---|
+| small transformer | 1.130, 1.127 | 4.01 | 1.073, 1.070 |
+| big transformer | 1.050, 1.050 | 3.73 | 0.979, 0.979 |
+| LSTM | **0.997, 1.003** | **3.55** | 0.939, 0.947 |
+
+The seeds differ by 0.006 at most, so both gaps are real. The LSTM beats a
+transformer with nearly six times its parameters. The big transformer no
+longer overfits: its gap between training and held-out loss is 0.070, against
+0.057 for the small one, and it now beats the small one.
+
+Lower loss didn't give better drum parts. These are 32 samples of 896 tokens
+per model and seed, at temperature 0.8 and repetition penalty 1.0, with the two
+seeds pooled. The table gives the median sample, with quartiles for density.
+The data row is the 648 validation streams of at least 896 tokens, cut to that
+length.
+
+| model | notes/abar (quartiles) | poly | rep1 | samples with 5 notes/abar or fewer |
+|---|---|---|---|---|
+| small transformer | 10.8 (7.6-12.9) | 1.33 | 0.22 | 16% |
+| big transformer | 7.0 (5.1-8.8) | 1.37 | 0.18 | 23% |
+| LSTM | 7.5 (4.0-13.5) | 1.00 | 0.77 | 39% |
+| data | 12.6 (8.9-17.5) | 1.55 | 0.70 | 7% |
+
+The LSTM is the only one that repeats bars like the data does, but too many of
+its samples lock into one drum on a plain pulse, such as a snare on every beat.
+At least half of them never play two drums together. The transformers rarely
+get stuck like that, and rarely hold a groove either. Sampling at temperature
+0.9 or 1.0 didn't fix the density of any model. One suspect is the data: Lakh
+often splits a kit over several tracks, and those single-drum streams are easy
+to predict. Merging the drum tracks of a song before encoding would test that.
+
+The length-matched data row matters. Samples have a fixed number of tokens, so
+sparse ones cover more bars and pull a pooled average down. Pooled, the whole
+validation set has 15.0 notes per active bar, but only 10.4 when cut to 896
+tokens. `scripts/compare-codecs.sh` prints the first kind, which makes models
+look sparser than they are, and the sample-run tables above share that bias.
+
 ### Cost per token
 
 `examples/core_latency.rs` times `IncrementalModel::push` over 1000 tokens

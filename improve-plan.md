@@ -72,7 +72,7 @@ reached through small, separately testable modules rather than one rewrite.
 - [x] The same comparison on the Lakh sample (`docs/codecs.md`): event
       generates far more repetitive, groove-like output (lag-1 repetition 0.56
       vs 0.18). Metric stays experimental; event is the drum format.
-- [ ] Merge drum tracks of one song before encoding: Lakh often splits the
+- [ ] Next: merge drum tracks of one song before encoding: Lakh often splits the
       kit (snare-only tracks), which the metric model latched onto.
 - [x] Beat tracking: beat/sub models still skip beats at 2000 steps. Fixed
       with `beat_sub_dense` (now the default): `B` at every beat, consecutive,
@@ -120,7 +120,11 @@ candle and write a small inference-only forward pass with a KV cache by hand.
       no candle. At 210k parameters it beats the transformer on held-out loss
       (1.264 against 1.290, two seeds each) and gets close to the data's
       density, at about 85 µs per token.
-- [ ] LSTM on full Lakh alongside the transformer runs.
+- [x] LSTM and transformers on 20,000 Lakh files (`docs/model-core.md`): LSTM
+      1.000 held-out loss, 1.2M transformer 1.050, small transformer 1.129.
+      The LSTM holds a groove but 39% of its samples are sparse loops.
+- [ ] `compare-codecs.sh`: cut the reference data to the sample length and
+      report medians per sample, so density compares fairly.
 - [x] Plugin: embed an `LstmCpu` checkpoint (`from_bytes`, no candle)
       next to femtoGPT, with a Model menu to switch (`nn::embedded`). Not yet
       compiled against nice-plug.
@@ -273,3 +277,8 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-10 (evening): nice-plug from crates.io, so the plugin builds and
   its tests run in the cloud. CI bundles for three platforms; a browser
   version on wasm with a shared `session::Voice`.
+- 2026-12-11: new PC. Training on 20,000 Lakh files, two seeds each: the LSTM
+  has the lowest held-out loss, and the 1.2M transformer stops overfitting.
+  All models play sparser than the data. Validation can now be split by song;
+  37% of the old split's validation streams had a sibling track in training.
+  `compare-codecs.sh` no longer breaks in locales with a decimal comma.
