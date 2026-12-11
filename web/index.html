@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>sp-midi in the browser</title>
+  <title>Stochastic Parrot for MIDI</title>
   <style>
     :root { color-scheme: dark; --bg: #11151f; --panel: #181d29; --text: #e5e9f0; --muted: #8b95a8; --accent: #4fd1c5; }
     * { box-sizing: border-box; }
@@ -17,7 +17,7 @@
     button { cursor: pointer; }
     button#play { background: var(--accent); color: #0b1016; border: none; font-weight: 600; min-width: 90px; }
     button:disabled, select:disabled { opacity: 0.5; cursor: default; }
-    canvas { width: 100%; height: 240px; display: block; border-radius: 8px; background: #191e2b; }
+    canvas { width: 100%; height: 260px; display: block; border-radius: 8px; background: #191e2b; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 10px 24px; margin: 16px 0; padding: 14px 16px; background: var(--panel); border-radius: 8px; }
     label.row { display: grid; grid-template-columns: 9.5em 1fr 3em; align-items: center; gap: 8px; }
     label.row span { color: var(--muted); }
@@ -31,14 +31,22 @@
 </head>
 <body>
 <main>
-  <h1>sp-midi</h1>
-  <p class="lede">Drum parts made up as they play, by a small neural network running in
-  your browser. It's the model from the <a href="https://github.com/danja/sp-midi">sp-midi</a>
-  VST3/CLAP plugin, compiled to WebAssembly. Nothing is sent to a server.</p>
+  <h1>Stochastic Parrot for MIDI</h1>
+  <p class="lede">Drum and melodic parts made up as they play, by small neural networks
+  running in your browser. They come from the sp-midi VST3/CLAP plugin project, compiled to
+  WebAssembly. Nothing is sent to a server.
+  <a href="https://github.com/danja/sp-midi">Source and plugin on GitHub</a></p>
 
   <div class="bar">
     <button id="play">Play</button>
-    <label>Model
+    <label>Part
+      <select id="parts">
+        <option value="drums" selected>Drums</option>
+        <option value="melody">Melody</option>
+        <option value="drums melody">Drums and melody</option>
+      </select>
+    </label>
+    <label>Drum model
       <select id="model">
         <option value="lstm" selected>LSTM</option>
         <option value="transformer">Transformer</option>
@@ -62,16 +70,27 @@
   </div>
 
   <div class="bar">
-    <label><input id="kit" type="checkbox" checked> Built-in drum sounds</label>
+    <label><input id="sounds" type="checkbox" checked> Built-in sounds</label>
+    <label>Melody sound
+      <select id="sound">
+        <option value="keys" selected>Electric piano</option>
+        <option value="bass">Bass</option>
+        <option value="pluck">Pluck</option>
+        <option value="pad">Pad</option>
+      </select>
+    </label>
     <button id="midi-enable">Use a MIDI output</button>
     <select id="midi-out" disabled><option value="">none</option></select>
-    <label>Channel <input id="midi-channel" type="number" min="1" max="16" value="10"></label>
+    <label>Drum channel <input id="midi-channel" type="number" min="1" max="16" value="10"></label>
+    <label>Melody channel <input id="melody-channel" type="number" min="1" max="16" value="1"></label>
   </div>
 
-  <p class="note">The LSTM is the faster model and plays closer to real drum parts. The
-  Transformer is the femtoGPT model the plugin started with. It is much slower, and on a
-  slow machine it may not keep up. Density 0 is the model's own density; higher values make
-  it play more often. Changing the model or seed takes effect at the next bar. MIDI output
+  <p class="note">The drum LSTM is the faster drum model and plays closer to real drum parts.
+  The Transformer is the femtoGPT model the plugin started with. It is much slower, and on a
+  slow machine it may not keep up. The melody comes from a separate LSTM trained on single
+  instrument parts, which can be anything from a bass line to chords. It doesn't hear the
+  drums: the two only share the tempo and the bar line. Density 0 is the model's own density; higher values make
+  it play more often. Changing the part, model or seed takes effect at the next bar. MIDI output
   needs a browser with Web MIDI (Chrome, Edge or Firefox). Download MIDI saves everything
   played since Play.</p>
 </main>

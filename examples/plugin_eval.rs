@@ -3,18 +3,22 @@
 //! a zero state. `sp-midi generate` keeps an LSTM's state running instead, so
 //! its samples can behave differently from the plugin's.
 //!
-//!   cargo run --release --example plugin_eval -- CHECKPOINT... [--samples N] [--count T]
+//!   cargo run --release --example plugin_eval -- [--reference DIR] CHECKPOINT... \
+//!     [--samples N] [--count T]
 //!
 //! Takes LSTM checkpoints (`.safetensors` with a `.json` next to it) or
 //! stripped femtoGPT ones (`.bin`). Each is run at the plugin's default
 //! sampling and at the settings that suit drums. Density metrics are medians
 //! over samples; "stuck" is the share of samples where one drum makes up 90%
-//! or more of the notes.
+//! or more of the notes. "pitches" is how many different ones a sample uses,
+//! and "key" the share of notes in its best-fitting major scale (7 of 12 notes;
+//! only meaningful for melodic models). `--reference` adds a row for the
+//! opening tokens of each stream in a token directory, cut to the same length.
 
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rayon::prelude::*;
-use sp_midi::codec::notes_from_events;
+use sp_midi::codec::{notes_from_events, CodecSpec};
 use sp_midi::density::{DensityMode, DensityShaping};
 use sp_midi::metrics;
 use sp_midi::midi::Note;
@@ -45,6 +49,64 @@ fn is_stuck(notes: &[Note]) -> bool {
     !notes.is_empty() && top * 10 >= notes.len() * 9
 }
 
+fn pitches(notes: &[Note]) -> f64 {
+    let mut used: Vec<u8> = notes.iter().map(|note| note.pitch).collect();
+    used.sort_unstable();
+    used.dedup();
+    used.len() as f64
+}
+
+/// Share of notes in the major scale that fits them best.
+fn in_key(notes: &[Note]) -> f64 {
+    let fit = |root: u8| {
+        let fits = |note: &&Note| [0, 2, 4, 5, 7, 9, 11].contains(&((note.pitch + 12 - root) % 12));
+        notes.iter().filter(fits).count()
+    };
+    (0..12).map(fit).max().unwrap_or(0) as f64 / notes.len().max(1) as f64
+}
+
+fn report(name: &str, label: &str, streams: &[Vec<Note>]) {
+    let each: Vec<_> = streams
+        .iter()
+        .map(|notes| metrics::compute(std::slice::from_ref(notes)))
+        .collect();
+    let of = |field: fn(&metrics::Metrics) -> f64| median(each.iter().map(field).collect());
+    let stuck = streams.iter().filter(|notes| is_stuck(notes)).count();
+    let name = &name[name.len().saturating_sub(44)..];
+    println!(
+        "{name:44} {label:14} {:6.1} {:5.2} {:5.2} {:5.2} {:5.0}% {:7.0} {:5.2}",
+        of(|m| m.notes_per_active_bar),
+        of(|m| m.polyphony),
+        of(|m| m.repeat_1),
+        of(|m| m.repeat_4),
+        100.0 * stuck as f64 / streams.len() as f64,
+        median(streams.iter().map(|notes| pitches(notes)).collect()),
+        median(streams.iter().map(|notes| in_key(notes)).collect()),
+    );
+    let top: Vec<String> = metrics::compute(streams)
+        .top_pitches
+        .iter()
+        .take(6)
+        .map(|(pitch, share)| format!("{pitch} ({:.0}%)", 100.0 * share))
+        .collect();
+    println!("{:44} top pitches: {}", "", top.join(", "));
+}
+
+/// The first `count` tokens of every stream that is at least that long.
+fn reference(dir: &Path, count: usize) -> anyhow::Result<Vec<Vec<Note>>> {
+    let codec = CodecSpec::for_tokens_dir(dir)?.build()?;
+    let mut streams = Vec::new();
+    for path in metrics::token_files(&[dir.to_path_buf()])? {
+        let text = std::fs::read_to_string(&path)?;
+        let tokens = codec.parse(&text).map_err(anyhow::Error::msg)?;
+        if tokens.len() >= count {
+            streams.push(codec.decode(&tokens[..count]));
+        }
+    }
+    anyhow::ensure!(!streams.is_empty(), "no stream has {count} tokens");
+    Ok(streams)
+}
+
 fn sample(
     weights: &[u8],
     config: &str,
@@ -66,19 +128,19 @@ fn sample(
 fn main() -> anyhow::Result<()> {
     let (mut samples, mut count) = (64u64, 896usize);
     let mut checkpoints = Vec::new();
+    let mut reference_dir = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--samples" => samples = args.next().unwrap_or_default().parse()?,
+            "--reference" => reference_dir = args.next(),
             "--count" => count = args.next().unwrap_or_default().parse()?,
             _ => checkpoints.push(arg),
         }
     }
-    anyhow::ensure!(!checkpoints.is_empty(), "no checkpoints given");
-
     println!(
-        "{:44} {:14} {:>6} {:>5} {:>5} {:>5} {:>6}",
-        "checkpoint", "sampling", "n/abar", "poly", "rep1", "rep4", "stuck"
+        "{:44} {:14} {:>6} {:>5} {:>5} {:>5} {:>6} {:>7} {:>5}",
+        "checkpoint", "sampling", "n/abar", "poly", "rep1", "rep4", "stuck", "pitches", "key"
     );
     for checkpoint in &checkpoints {
         let path = Path::new(checkpoint);
@@ -97,22 +159,11 @@ fn main() -> anyhow::Result<()> {
                 .into_par_iter()
                 .map(|seed| sample(&weights, &config, seed, count, sampling))
                 .collect::<anyhow::Result<Vec<_>>>()?;
-            let each: Vec<_> = streams
-                .iter()
-                .map(|notes| metrics::compute(std::slice::from_ref(notes)))
-                .collect();
-            let of = |field: fn(&metrics::Metrics) -> f64| median(each.iter().map(field).collect());
-            let stuck = streams.iter().filter(|notes| is_stuck(notes)).count();
-            let name = &checkpoint[checkpoint.len().saturating_sub(44)..];
-            println!(
-                "{name:44} {label:14} {:6.1} {:5.2} {:5.2} {:5.2} {:5.0}%",
-                of(|m| m.notes_per_active_bar),
-                of(|m| m.polyphony),
-                of(|m| m.repeat_1),
-                of(|m| m.repeat_4),
-                100.0 * stuck as f64 / samples as f64,
-            );
+            report(checkpoint, label, &streams);
         }
+    }
+    if let Some(dir) = reference_dir {
+        report(&dir, "data", &reference(Path::new(&dir), count)?);
     }
     Ok(())
 }

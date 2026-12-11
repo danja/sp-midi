@@ -1,7 +1,9 @@
-// sp-midi in the browser. The model runs in worker.js; this file keeps a
-// buffer of generated notes a few bars ahead of playback, schedules them on
-// the Web Audio clock, and sends them to the built-in kit and/or a MIDI port.
+// Stochastic Parrot for MIDI in the browser. The models run in worker.js; this
+// file keeps a buffer of generated notes a few bars ahead of playback for each
+// part (drums, melody), schedules them on the Web Audio clock, and sends them
+// to the built-in sounds and/or a MIDI port.
 import { DrumKit, LANES, laneOf } from "./drums.js";
+import { SOUNDS, Synth } from "./synth.js";
 
 const TPQ = 96; // ticks per quarter note, as in the model's events
 const BAR = TPQ * 4;
@@ -12,6 +14,7 @@ const LOOKAHEAD_S = 0.12; // how far ahead notes are handed to Web Audio
 const $ = (id) => document.getElementById(id);
 const ui = {
   play: $("play"),
+  parts: $("parts"),
   model: $("model"),
   tempo: $("tempo"),
   temperature: $("temperature"),
@@ -21,10 +24,10 @@ const ui = {
   topP: $("topp"),
   seed: $("seed"),
   newSeed: $("new-seed"),
-  kit: $("kit"),
+  sounds: $("sounds"),
+  sound: $("sound"),
   midiEnable: $("midi-enable"),
   midiOut: $("midi-out"),
-  midiChannel: $("midi-channel"),
   download: $("download"),
   status: $("status"),
   speed: $("speed"),
@@ -34,22 +37,151 @@ const ui = {
 const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
 let ctx = null;
 let kit = null;
+let synth = null;
 let midiAccess = null;
 
-let epoch = 0; // bumped on every reset; stale worker replies are dropped
-let pending = false;
-let loadedModel = null;
-let label = "";
-
 let playing = false;
-let started = false; // first chunk arrived and the clock is anchored
+let started = false; // every part's first chunk arrived and the clock is anchored
 let anchorTime = 0;
 let anchorTick = 0;
-let offset = 0; // added to the worker's ticks
-let generatedThrough = 0;
-let queue = []; // generated, not yet scheduled
-let history = []; // scheduled, for the display and the MIDI download
-let held = new Set();
+
+// One generated part. Each has its own model, buffer and place on the timeline.
+class Part {
+  constructor(name, { model, channel, play, silence }) {
+    this.name = name;
+    this.model = model; // () => name of the model to use
+    this.channel = channel; // MIDI channel input
+    this.play = play; // (event, time) on the built-in sounds
+    this.silence = silence;
+    this.epoch = 0; // bumped on every reset; stale worker replies are dropped
+    this.pending = false;
+    this.loadedModel = null;
+    this.label = "";
+    this.speed = "";
+    this.offset = 0; // added to the worker's ticks
+    this.generatedThrough = 0;
+    this.buffered = false; // got notes since the last restart
+    this.queue = []; // generated, not yet scheduled
+    this.history = []; // scheduled, for the display and the MIDI download
+    this.held = new Set();
+  }
+
+  send(message) {
+    worker.postMessage({ ...message, part: this.name, id: this.epoch });
+  }
+
+  get midiChannel() {
+    return Math.min(16, Math.max(1, Number(this.channel.value) || 1)) - 1;
+  }
+
+  // Load the selected model (or just reseed it) and start a fresh timeline at
+  // `from`, dropping anything generated but not yet scheduled.
+  restartAt(from) {
+    this.cancel();
+    this.offset = from;
+    this.generatedThrough = from;
+    this.buffered = false;
+    const seed = Number(ui.seed.value) >>> 0;
+    if (this.model() !== this.loadedModel) {
+      this.loadedModel = this.model();
+      setStatus("loading model...");
+      this.send({ type: "load", model: this.loadedModel, seed });
+    } else {
+      this.send({ type: "reset", seed });
+    }
+  }
+
+  cancel() {
+    this.epoch += 1;
+    this.pending = false;
+    this.queue = [];
+  }
+
+  request() {
+    this.pending = true;
+    this.send({ type: "generate", count: CHUNK, params: params() });
+  }
+
+  receive(data) {
+    this.pending = false;
+    const e = data.events;
+    if (!this.buffered) {
+      // Training parts often open with bars of silence, and so do generated
+      // ones. Skip whole bars of it, which keeps the part's place in the bar.
+      const firstNote = e.length ? e[0] : data.tick;
+      this.offset -= Math.floor((firstNote + this.offset - this.generatedThrough) / BAR) * BAR;
+      this.buffered = e.length > 0;
+      if (!this.buffered) return;
+    }
+    for (let i = 0; i < e.length; i += 4) {
+      this.queue.push({ tick: e[i] + this.offset, on: e[i + 1] === 1, pitch: e[i + 2], velocity: e[i + 3] });
+    }
+    this.queue.sort((a, b) => a.tick - b.tick || a.on - b.on);
+    const before = this.generatedThrough;
+    this.generatedThrough = data.tick + this.offset;
+    const ticks = this.generatedThrough - before;
+    if (ticks > 0) {
+      // How long a bar takes to generate against how long it plays.
+      const factor = (ticks * secPerTick() * 1000) / data.ms;
+      this.speed = `${this.name} ${(data.count / (data.ms / 1000)).toFixed(0)} tokens/s, ${factor.toFixed(1)}x real time`;
+    }
+  }
+
+  schedule(now) {
+    while (this.queue.length && timeOf(this.queue[0].tick) < now + LOOKAHEAD_S) {
+      const event = this.queue.shift();
+      const t = Math.max(timeOf(event.tick), now);
+      if (ui.sounds.checked || !event.on) this.play(event, t);
+      const channel = this.midiChannel;
+      if (event.on) {
+        sendMidi([0x90 | channel, event.pitch, event.velocity], t);
+        this.held.add(event.pitch);
+      } else {
+        sendMidi([0x80 | channel, event.pitch, 0], t);
+        this.held.delete(event.pitch);
+      }
+      this.history.push(event);
+    }
+  }
+
+  // Stop what is sounding. Notes cut off here get their end in the history
+  // too, so the downloaded file has no hanging notes.
+  notesOff() {
+    const port = midiPort();
+    const tick = started ? Math.max(0, Math.round(tickAt(ctx.currentTime))) : 0;
+    for (const pitch of this.held) {
+      if (port) port.send([0x80 | this.midiChannel, pitch, 0]);
+      this.history.push({ tick, on: false, pitch, velocity: 0 });
+    }
+    this.held = new Set();
+    this.silence();
+  }
+}
+
+const parts = {
+  drums: new Part("drums", {
+    model: () => ui.model.value,
+    channel: $("midi-channel"),
+    play: (event, t) => event.on && kit.play(event.pitch, event.velocity, t),
+    silence: () => {},
+  }),
+  melody: new Part("melody", {
+    model: () => "melody",
+    channel: $("melody-channel"),
+    play: (event, t) =>
+      event.on ? synth.noteOn(event.pitch, event.velocity, t) : synth.noteOff(event.pitch, t),
+    silence: () => synth && synth.allOff(ctx.currentTime),
+  }),
+};
+
+// The parts that are switched on.
+function active() {
+  return ui.parts.value.split(" ").map((name) => parts[name]);
+}
+
+function labels() {
+  return active().map((part) => part.label && `${part.name}: ${part.label}`).filter(Boolean).join("; ");
+}
 
 function secPerTick() {
   return 60 / (Number(ui.tempo.value) * TPQ);
@@ -77,70 +209,21 @@ function setStatus(text) {
   ui.status.textContent = text;
 }
 
-function send(message) {
-  worker.postMessage({ ...message, id: epoch });
-}
-
-// Load the selected model (or just reseed it) and start a fresh timeline at
-// `from`, dropping anything generated but not yet scheduled.
-function restartAt(from) {
-  epoch += 1;
-  pending = false;
-  queue = [];
-  offset = from;
-  generatedThrough = from;
-  const seed = Number(ui.seed.value) >>> 0;
-  if (ui.model.value !== loadedModel) {
-    loadedModel = ui.model.value;
-    setStatus("loading model...");
-    send({ type: "load", model: loadedModel, seed });
-  } else {
-    send({ type: "reset", seed });
-  }
-}
-
-function request() {
-  pending = true;
-  send({ type: "generate", count: CHUNK, params: params() });
-}
-
 worker.onmessage = ({ data }) => {
+  const part = parts[data.part];
   if (data.type === "loaded") {
-    label = data.label;
-    setStatus(playing ? (started ? `playing: ${label}` : "generating...") : `ready: ${label}`);
+    part.label = data.label;
+    setStatus(playing ? (started ? `playing ${labels()}` : "generating...") : `ready. ${labels()}`);
     return;
   }
   if (data.type === "error") {
-    pending = false;
+    part.pending = false;
     setStatus(`error: ${data.message}`);
     return;
   }
-  if (data.id !== epoch) return;
-  switch (data.type) {
-    case "events": {
-      pending = false;
-      const e = data.events;
-      for (let i = 0; i < e.length; i += 4) {
-        queue.push({ tick: e[i] + offset, on: e[i + 1] === 1, pitch: e[i + 2], velocity: e[i + 3] });
-      }
-      queue.sort((a, b) => a.tick - b.tick || a.on - b.on);
-      const before = generatedThrough;
-      generatedThrough = data.tick + offset;
-      const ticks = generatedThrough - before;
-      if (ticks > 0) {
-        // How long a bar takes to generate against how long it plays.
-        const factor = (ticks * secPerTick() * 1000) / data.ms;
-        ui.speed.textContent = `${(data.count / (data.ms / 1000)).toFixed(0)} tokens/s, ${factor.toFixed(1)}x real time`;
-      }
-      if (playing && !started) {
-        started = true;
-        anchorTick = offset;
-        anchorTime = ctx.currentTime + 0.1;
-        setStatus(`playing: ${label}`);
-      }
-      break;
-    }
-  }
+  if (data.id !== part.epoch || data.type !== "events") return;
+  part.receive(data);
+  ui.speed.textContent = active().map((p) => p.speed).filter(Boolean).join("; ");
 };
 
 function midiPort() {
@@ -155,70 +238,64 @@ function sendMidi(bytes, time) {
   port.send(bytes, at);
 }
 
-function allNotesOff() {
-  const port = midiPort();
-  const channel = Number(ui.midiChannel.value) - 1;
-  if (port) for (const pitch of held) port.send([0x80 | channel, pitch, 0]);
-  held = new Set();
-}
-
 function schedule() {
   if (!playing) return;
   const now = ctx.currentTime;
-  if (started) {
-    const channel = Number(ui.midiChannel.value) - 1;
-    while (queue.length && timeOf(queue[0].tick) < now + LOOKAHEAD_S) {
-      const event = queue.shift();
-      const t = Math.max(timeOf(event.tick), now);
-      if (event.on) {
-        if (ui.kit.checked) kit.play(event.pitch, event.velocity, t);
-        sendMidi([0x90 | channel, event.pitch, event.velocity], t);
-        held.add(event.pitch);
-      } else {
-        sendMidi([0x80 | channel, event.pitch, 0], t);
-        held.delete(event.pitch);
-      }
-      history.push(event);
-    }
+  if (!started && active().every((part) => part.buffered)) {
+    started = true;
+    anchorTick = 0;
+    anchorTime = now + 0.1;
+    setStatus(`playing ${labels()}`);
   }
-  const playhead = started ? tickAt(now) : offset;
-  if (!pending && generatedThrough < playhead + AHEAD) request();
+  const playhead = started ? tickAt(now) : 0;
+  for (const part of active()) {
+    if (started) part.schedule(now);
+    if (!part.pending && part.generatedThrough < playhead + AHEAD) part.request();
+  }
 }
 
 async function start() {
   if (!ctx) {
     ctx = new AudioContext({ latencyHint: "interactive" });
     kit = new DrumKit(ctx);
+    synth = new Synth(ctx);
+    synth.sound = ui.sound.value;
   }
   await ctx.resume();
   playing = true;
   started = false;
-  history = [];
+  for (const part of Object.values(parts)) part.history = [];
   ui.play.textContent = "Stop";
   setStatus("generating...");
-  restartAt(0);
+  for (const part of active()) part.restartAt(0);
 }
 
 function stop() {
+  for (const part of Object.values(parts)) {
+    part.notesOff();
+    part.cancel();
+  }
   playing = false;
   started = false;
-  epoch += 1;
-  pending = false;
-  queue = [];
-  allNotesOff();
   ui.play.textContent = "Play";
-  setStatus(label ? `stopped: ${label}` : "stopped");
+  setStatus(`stopped. ${labels()}`);
 }
 
-// Model or seed changed while playing: carry on from the next bar.
-function changeAtNextBar() {
-  if (!playing || !started) {
-    if (playing) restartAt(0);
-    return;
+// Parts, model or seed changed while playing: the `changed` parts carry on
+// from the next bar, and parts switched off stop now.
+function changeAtNextBar(changed) {
+  const on = active();
+  ui.model.disabled = !on.includes(parts.drums);
+  ui.sound.disabled = !on.includes(parts.melody);
+  if (!playing) return;
+  for (const part of Object.values(parts)) {
+    if (on.includes(part) && !changed.includes(part)) continue;
+    part.notesOff();
+    part.cancel();
   }
-  allNotesOff();
-  const from = Math.ceil((tickAt(ctx.currentTime) + TPQ) / BAR) * BAR;
-  restartAt(from);
+  const from = started ? Math.ceil((tickAt(ctx.currentTime) + TPQ) / BAR) * BAR : 0;
+  for (const part of changed) if (on.includes(part)) part.restartAt(from);
+  if (started) setStatus(`playing ${labels()}`);
 }
 
 // Keep the playhead where it is when the tempo changes.
@@ -236,11 +313,20 @@ ui.tempo.addEventListener("input", () => {
   showValues();
 });
 ui.play.addEventListener("click", () => (playing ? stop() : start()));
-ui.model.addEventListener("change", changeAtNextBar);
-ui.seed.addEventListener("change", changeAtNextBar);
+let wasActive = active();
+ui.parts.addEventListener("change", () => {
+  const added = active().filter((part) => !wasActive.includes(part));
+  wasActive = active();
+  changeAtNextBar(added);
+});
+ui.model.addEventListener("change", () => changeAtNextBar([parts.drums]));
+ui.seed.addEventListener("change", () => changeAtNextBar(active()));
+ui.sound.addEventListener("change", () => {
+  if (synth) synth.sound = ui.sound.value;
+});
 ui.newSeed.addEventListener("click", () => {
   ui.seed.value = Math.floor(Math.random() * 10000);
-  changeAtNextBar();
+  changeAtNextBar(active());
 });
 
 function showValues() {
@@ -282,8 +368,9 @@ ui.midiEnable.addEventListener("click", async () => {
   ui.midiEnable.disabled = true;
 });
 
-// A format 0 Standard MIDI File of everything played since Play.
-function midiFile(events, bpm, channel) {
+// A format 0 Standard MIDI File of everything played since Play. Events carry
+// their channel; `programs` is a list of [channel, program].
+function midiFile(events, bpm, programs) {
   const bytes = [];
   const vlq = (n) => {
     const out = [n & 0x7f];
@@ -293,11 +380,15 @@ function midiFile(events, bpm, channel) {
   const usPerQuarter = Math.round(60000000 / bpm);
   vlq(0);
   bytes.push(0xff, 0x51, 0x03, (usPerQuarter >> 16) & 0xff, (usPerQuarter >> 8) & 0xff, usPerQuarter & 0xff);
+  for (const [channel, program] of programs) {
+    vlq(0);
+    bytes.push(0xc0 | channel, program);
+  }
   let last = 0;
   for (const e of events) {
     vlq(Math.max(0, Math.round(e.tick - last)));
     last = Math.max(last, e.tick);
-    bytes.push(e.on ? 0x90 | channel : 0x80 | channel, e.pitch, e.on ? e.velocity : 0);
+    bytes.push((e.on ? 0x90 : 0x80) | e.channel, e.pitch, e.on ? e.velocity : 0);
   }
   vlq(0);
   bytes.push(0xff, 0x2f, 0x00);
@@ -308,65 +399,128 @@ function midiFile(events, bpm, channel) {
 }
 
 ui.download.addEventListener("click", () => {
-  if (!history.length) {
+  const onChannel = (part, channel) => part.history.map((e) => ({ ...e, channel }));
+  const events = [...onChannel(parts.drums, 9), ...onChannel(parts.melody, 0)];
+  if (!events.length) {
     setStatus("nothing played yet");
     return;
   }
-  const events = [...history].sort((a, b) => a.tick - b.tick || a.on - b.on);
-  const data = midiFile(events, Number(ui.tempo.value), 9);
+  events.sort((a, b) => a.tick - b.tick || a.on - b.on);
+  const programs = parts.melody.history.length ? [[0, SOUNDS[ui.sound.value].program]] : [];
+  const data = midiFile(events, Number(ui.tempo.value), programs);
   const url = URL.createObjectURL(new Blob([data], { type: "audio/midi" }));
   const a = document.createElement("a");
   a.href = url;
-  a.download = `sp-midi-${ui.model.value}-${ui.seed.value}.mid`;
+  a.download = `stochastic-parrot-${ui.parts.value.replace(" ", "-")}-${ui.seed.value}.mid`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
-// Lanes of hits from one bar behind the playhead to three bars ahead.
+// One row per drum group in `area`, with a mark for each hit.
+function drawDrums(g, part, area, view) {
+  const laneH = area.height / LANES.length;
+  LANES.forEach((lane, i) => {
+    g.fillStyle = i % 2 ? "#1c2230" : "#191e2b";
+    g.fillRect(0, area.top + i * laneH, area.width, laneH);
+    g.fillStyle = "#8b95a8";
+    g.fillText(lane, 8, area.top + i * laneH + laneH / 2);
+  });
+  drawGrid(g, area, view);
+  const hits = (events, alpha) => {
+    for (const e of events) {
+      if (!e.on || e.tick < view.from || e.tick > view.to) continue;
+      const lane = LANES.indexOf(laneOf(e.pitch));
+      g.globalAlpha = alpha * (0.35 + (0.65 * e.velocity) / 127);
+      g.fillStyle = "#4fd1c5";
+      g.fillRect(view.x(e.tick) - 2, area.top + lane * laneH + laneH * 0.15, 5, laneH * 0.7);
+    }
+    g.globalAlpha = 1;
+  };
+  hits(part.history.slice(-400), 1);
+  hits(part.queue, 0.45);
+}
+
+// A piano roll in `area`, scaled to the pitches in view.
+function drawMelody(g, part, area, view) {
+  const played = part.history.slice(-400);
+  const open = new Map();
+  const notes = [];
+  for (const e of [...played, ...part.queue]) {
+    const before = open.get(e.pitch);
+    if (before) {
+      before.end = e.tick;
+      open.delete(e.pitch);
+    }
+    if (!e.on) continue;
+    const note = { start: e.tick, end: view.to, pitch: e.pitch, velocity: e.velocity };
+    open.set(e.pitch, note);
+    notes.push(note);
+  }
+  const visible = notes.filter((n) => n.end >= view.from && n.start <= view.to);
+  let low = Math.min(...visible.map((n) => n.pitch), 127) - 2;
+  let high = Math.max(...visible.map((n) => n.pitch), 0) + 2;
+  if (!visible.length) [low, high] = [48, 72];
+  low = Math.min(low, high - 16);
+  const rowH = area.height / (high - low + 1);
+  const y = (pitch) => area.top + (high - pitch) * rowH;
+
+  g.fillStyle = "#191e2b";
+  g.fillRect(0, area.top, area.width, area.height);
+  for (let pitch = low; pitch <= high; pitch++) {
+    if (pitch % 12 !== 0) continue;
+    g.fillStyle = "#1f2636";
+    g.fillRect(0, y(pitch), area.width, rowH);
+    g.fillStyle = "#8b95a8";
+    g.fillText(`C${pitch / 12 - 1}`, 8, y(pitch) + rowH / 2);
+  }
+  drawGrid(g, area, view);
+  for (const n of visible) {
+    const from = Math.max(view.x(n.start), view.left);
+    const to = Math.min(view.x(n.end), area.width);
+    const alpha = n.start > view.playhead ? 0.45 : 1;
+    g.globalAlpha = alpha * (0.35 + (0.65 * n.velocity) / 127);
+    g.fillStyle = "#b794f4";
+    g.fillRect(from, y(n.pitch), Math.max(3, to - from - 1), Math.max(2, rowH - 1));
+  }
+  g.globalAlpha = 1;
+}
+
+function drawGrid(g, area, view) {
+  for (let t = Math.ceil(view.from / TPQ) * TPQ; t < view.to; t += TPQ) {
+    g.fillStyle = t % BAR === 0 ? "#3a4459" : "#262d3c";
+    g.fillRect(view.x(t), area.top, 1, area.height);
+  }
+}
+
+// From one bar behind the playhead to three bars ahead.
 function draw() {
   const canvas = ui.canvas;
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
-  if (canvas.width !== Math.round(w * dpr)) {
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
   }
   const g = canvas.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
-  const left = 64;
-  const laneH = h / LANES.length;
-  const playhead = playing && started ? tickAt(ctx.currentTime) : offset;
-  const from = playhead - BAR;
-  const span = BAR * 4;
-  const x = (tick) => left + ((tick - from) / span) * (w - left);
-
   g.font = "12px system-ui, sans-serif";
   g.textBaseline = "middle";
-  LANES.forEach((lane, i) => {
-    g.fillStyle = i % 2 ? "#1c2230" : "#191e2b";
-    g.fillRect(0, i * laneH, w, laneH);
-    g.fillStyle = "#8b95a8";
-    g.fillText(lane, 8, i * laneH + laneH / 2);
+  const left = 64;
+  const playhead = playing && started ? tickAt(ctx.currentTime) : 0;
+  const from = playhead - BAR;
+  const to = from + BAR * 4;
+  const x = (tick) => left + ((tick - from) / (to - from)) * (w - left);
+  const view = { from, to, x, left, playhead };
+
+  const on = active();
+  const gap = 6;
+  const height = (h - gap * (on.length - 1)) / on.length;
+  on.forEach((part, i) => {
+    const area = { top: i * (height + gap), height, width: w };
+    (part === parts.melody ? drawMelody : drawDrums)(g, part, area, view);
   });
-  for (let t = Math.floor(from / TPQ) * TPQ; t < from + span; t += TPQ) {
-    if (t < from) continue;
-    g.fillStyle = t % BAR === 0 ? "#3a4459" : "#262d3c";
-    g.fillRect(x(t), 0, 1, h);
-  }
-  const drawHits = (events, alpha) => {
-    for (const e of events) {
-      if (!e.on || e.tick < from || e.tick > from + span) continue;
-      const lane = LANES.indexOf(laneOf(e.pitch));
-      g.globalAlpha = alpha * (0.35 + (0.65 * e.velocity) / 127);
-      g.fillStyle = "#4fd1c5";
-      g.fillRect(x(e.tick) - 2, lane * laneH + 6, 5, laneH - 12);
-    }
-    g.globalAlpha = 1;
-  };
-  drawHits(history.slice(-400), 1);
-  drawHits(queue, 0.45);
   g.fillStyle = "#f6ad55";
   g.fillRect(x(playhead), 0, 2, h);
   requestAnimationFrame(draw);
@@ -375,7 +529,6 @@ function draw() {
 setInterval(schedule, 25);
 requestAnimationFrame(draw);
 
-// Load the default model straight away so Play starts quickly.
-loadedModel = ui.model.value;
-send({ type: "load", model: loadedModel, seed: Number(ui.seed.value) >>> 0 });
-setStatus("loading model...");
+// Load the models straight away so Play starts quickly.
+for (const part of Object.values(parts)) part.restartAt(0);
+changeAtNextBar([]);

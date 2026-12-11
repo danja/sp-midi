@@ -3,7 +3,7 @@
 // scheduler if it ran there.
 import init, { Generator } from "./pkg/sp_midi_wasm.js";
 
-let generator = null;
+const generators = {}; // one per part: "drums", "melody"
 const ready = init();
 
 function reply(message, transfer = []) {
@@ -15,19 +15,22 @@ self.onmessage = async ({ data }) => {
     await ready;
     switch (data.type) {
       case "load": {
-        if (generator) generator.free();
-        generator = new Generator(data.model, data.seed);
-        reply({ type: "loaded", id: data.id, label: generator.label() });
+        if (generators[data.part]) generators[data.part].free();
+        delete generators[data.part];
+        const generator = new Generator(data.model, data.seed);
+        generators[data.part] = generator;
+        reply({ type: "loaded", part: data.part, id: data.id, label: generator.label() });
         break;
       }
       case "reset": {
-        generator.reset(data.seed);
-        reply({ type: "reset", id: data.id });
+        generators[data.part].reset(data.seed);
+        reply({ type: "reset", part: data.part, id: data.id });
         break;
       }
       case "generate": {
         const started = performance.now();
         const p = data.params;
+        const generator = generators[data.part];
         const events = generator.generate(
           data.count,
           p.temperature,
@@ -38,13 +41,13 @@ self.onmessage = async ({ data }) => {
         );
         const ms = performance.now() - started;
         reply(
-          { type: "events", id: data.id, events, tick: generator.tick(), ms, count: data.count },
+          { type: "events", part: data.part, id: data.id, events, tick: generator.tick(), ms, count: data.count },
           [events.buffer],
         );
         break;
       }
     }
   } catch (error) {
-    reply({ type: "error", id: data.id, message: String(error && error.message ? error.message : error) });
+    reply({ type: "error", part: data.part, id: data.id, message: String(error && error.message ? error.message : error) });
   }
 };

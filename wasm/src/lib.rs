@@ -17,6 +17,8 @@ const FEMTO: &[u8] = include_bytes!("../../plugin/sp-midi-vst3/assets/model.bin"
 const FEMTO_CONFIG: &str = include_str!("../../plugin/sp-midi-vst3/assets/model.json");
 const LSTM: &[u8] = include_bytes!("../../plugin/sp-midi-vst3/assets/lstm.safetensors");
 const LSTM_CONFIG: &str = include_str!("../../plugin/sp-midi-vst3/assets/lstm.json");
+const MELODY: &[u8] = include_bytes!("../assets/melody.safetensors");
+const MELODY_CONFIG: &str = include_str!("../assets/melody.json");
 
 fn js_error(error: anyhow::Error) -> JsError {
     JsError::new(&format!("{error:#}"))
@@ -31,7 +33,7 @@ pub fn ticks_per_quarter() -> u32 {
 /// The names `Generator::new` accepts.
 #[wasm_bindgen(js_name = modelNames)]
 pub fn model_names() -> Vec<String> {
-    vec!["lstm".into(), "transformer".into()]
+    vec!["lstm".into(), "transformer".into(), "melody".into()]
 }
 
 #[wasm_bindgen]
@@ -43,12 +45,14 @@ pub struct Generator {
 
 #[wasm_bindgen]
 impl Generator {
-    /// One of the embedded models: "lstm" or "transformer".
+    /// One of the embedded models: "lstm" or "transformer" for drums, or
+    /// "melody" (an LSTM trained on everything but drums).
     #[wasm_bindgen(constructor)]
     pub fn new(model: &str, seed: u32) -> Result<Generator, JsError> {
         let (weights, config) = match model {
             "lstm" => (LSTM, LSTM_CONFIG),
             "transformer" => (FEMTO, FEMTO_CONFIG),
+            "melody" => (MELODY, MELODY_CONFIG),
             other => return Err(JsError::new(&format!("unknown model {other:?}"))),
         };
         Self::from_bytes(weights, config, seed)
@@ -146,9 +150,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_models_generate_events() {
-        for name in ["lstm", "transformer"] {
-            let mut generator = Generator::new(name, 7).unwrap_or_else(|_| panic!("{name}"));
+    fn every_model_generates_events() {
+        for name in model_names() {
+            let mut generator = Generator::new(&name, 7).unwrap_or_else(|_| panic!("{name}"));
             let mut events = Vec::new();
             for _ in 0..4 {
                 events.extend(generator.generate(64, 0.8, 40, 0.92, 1.0, 0.0).unwrap());
