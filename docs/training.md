@@ -418,18 +418,39 @@ still the CPU, and the default build doesn't need any of this. Checkpoints are
 the same either way, so a run can change device when it resumes, and the
 plugin and browser version aren't affected. femtoGPT stays on the CPU.
 
-Not yet run on a card (11 December 2026). The code compiles up to the point
-where candle's own CUDA kernels need NVIDIA's compiler.
+On the RTX 5070 (12 GB) with CUDA 13.4 (12 December 2026), the tests pass:
+from the same weights, 20 optimizer steps on the card give the CPU's losses to
+within 0.01, for both cores. `scripts/gpu-benchmark.sh` with `STEPS=60` gave
+these medians in ms per step, with nothing else running on the 20-core CPU:
+
+| shape | parameters | batch 8, CPU | GPU | batch 64, CPU | GPU | batch 256, CPU | GPU |
+|---|---|---|---|---|---|---|---|
+| LSTM, 112 units, context 64 | 0.21M | 57 | 47 | 382 | 48 | 1,655 | 73 |
+| transformer 64 dim, 4 layers, context 64 | 0.21M | 33 | 5 | 258 | 8 | 955 | 27 |
+| transformer 128 dim, 6 layers, context 64 | 1.2M | 92 | 8 | 735 | 15 | 2,847 | 63 |
+| transformer 256 dim, 8 layers, context 256 | 6.3M | 1,060 | 28 | 8,913 | 239 | | out of memory |
+
+The transformers gain most: 6 to 12 times at the batch of 8 the scripts use,
+and 35 to 45 times at bigger batches. The LSTM steps through its 64 tokens
+one at a time, so at batch 8 the card is hardly faster. With batch 64 it is 8
+times faster, but 8 times the windows per step also changes the training, so
+the learning rate and step count would need retuning. The largest shape fits
+at batch 64 and not at 256, where its attention scores alone take several GB.
+
+The training scripts give each run one thread, so that several can share the
+CPU. That way the 1.2M transformer took 190 ms a step, 5.3 hours for 100,000
+steps. On the card, at 8 ms a step, the same run would take about 13 minutes.
 
 Building needs the CUDA toolkit. An RTX 50-series card needs 12.8 or later,
 and candle 0.11 supports up to 13.4. Mint's `nvidia-cuda-toolkit` package is
 12.0, which is too old. NVIDIA's installer can put just the toolkit in the
-home directory, leaving the driver alone, and doesn't need root:
+home directory, leaving the driver alone, and doesn't need root. `--nox11`
+stops it trying to open a terminal window when it isn't run from one:
 
 ```sh
 wget https://developer.download.nvidia.com/compute/cuda/13.4.3/local_installers/cuda_13.4.3_linux.run
 echo "d79b49d3ab39f5d45d48d91b31275de4  cuda_13.4.3_linux.run" | md5sum -c
-sh cuda_13.4.3_linux.run --silent --toolkit --toolkitpath=$HOME/cuda --no-man-page
+sh cuda_13.4.3_linux.run --nox11 --silent --toolkit --toolkitpath=$HOME/cuda --no-man-page
 ```
 
 Then, in each shell that builds or trains:
