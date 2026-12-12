@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How Stochastic Parrot for MIDI works</title>
+  <style>
+    :root { color-scheme: dark; --bg: #11151f; --panel: #181d29; --text: #e5e9f0; --muted: #8b95a8; --accent: #4fd1c5; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { max-width: 980px; margin: 0 auto; padding: 24px 16px 40px; }
+    h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: 0.02em; }
+    p.lede { margin: 0 0 18px; color: var(--muted); max-width: 46em; }
+    a { color: var(--accent); }
+    .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 14px; }
+    button, select, input[type=number] { font: inherit; color: var(--text); background: var(--panel); border: 1px solid #2c3447; border-radius: 6px; padding: 6px 12px; }
+    button { cursor: pointer; }
+    button#play { background: var(--accent); color: #0b1016; border: none; font-weight: 600; min-width: 90px; }
+    button:disabled, select:disabled { opacity: 0.5; cursor: default; }
+    canvas { width: 100%; height: 260px; display: block; border-radius: 8px; background: #191e2b; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 10px 24px; margin: 16px 0; padding: 14px 16px; background: var(--panel); border-radius: 8px; }
+    label.row { display: grid; grid-template-columns: 9.5em 1fr 3em; align-items: center; gap: 8px; }
+    label.row span { color: var(--muted); }
+    output { text-align: right; font-variant-numeric: tabular-nums; }
+    input[type=range] { width: 100%; accent-color: var(--accent); }
+    input[type=number] { width: 6em; }
+    #status { color: var(--accent); }
+    #speed, #audio { color: var(--muted); font-size: 13px; }
+    .note { color: var(--muted); font-size: 13px; max-width: 52em; }
+  </style>
+  <style>
+    article { max-width: 46em; }
+    h2 { font-size: 19px; margin: 28px 0 8px; }
+    p, li { max-width: 46em; }
+    code { font: 13px ui-monospace, "SF Mono", Menlo, monospace; background: var(--panel); padding: 1px 4px; border-radius: 4px; }
+    table { border-collapse: collapse; margin: 10px 0 16px; font-size: 14px; }
+    th, td { text-align: left; vertical-align: top; padding: 5px 12px 5px 0; border-bottom: 1px solid #2c3447; }
+    th { color: var(--muted); font-weight: 600; }
+    td:first-child { white-space: nowrap; }
+  </style>
+</head>
+<body>
+<main>
+<article>
+  <h1>How Stochastic Parrot for MIDI works</h1>
+  <p class="lede"><a href="./">Play it in the browser</a> &middot;
+  <a href="https://github.com/danja/sp-midi">source, plugin and experiment notes on GitHub</a></p>
+
+  <p>Stochastic Parrot for MIDI makes up drum and melodic parts while it plays.
+  It uses small neural networks trained on the
+  <a href="https://colinraffel.com/projects/lmd/">Lakh MIDI Dataset</a>, a collection of
+  about 176,000 MIDI files of songs. It comes as a VST3/CLAP plugin for a DAW and as this
+  web page, which runs the same code compiled to WebAssembly. Nothing is sent to a server.</p>
+
+  <p>The networks don't know anything about music theory. They have learned which events
+  tend to follow which in the training data, and playing means repeatedly asking them what
+  comes next and picking one of the likely answers at random. That is the "stochastic
+  parrot": it repeats the patterns it has seen, with variation.</p>
+
+  <h2>Music as tokens</h2>
+
+  <p>A part is written as a sequence of tokens, like words in a sentence. A note is three
+  tokens: its pitch (or which drum), its velocity in one of 8 steps, and a duration. A rest
+  is two: <code>R</code> and a duration. A duration is the time until the next event, in
+  one of 26 steps from 1 to 8,192 ticks, with 96 ticks to a quarter note. A note marked with
+  the token <code>S</code> starts at the same time as the next one, which is how chords and
+  drums hit together are written. With a start and an end marker, there are 167 different
+  tokens. A bar of a simple rock beat looks like this:</p>
+
+  <p><code>S N36 V6 D8 N42 V4 D8 N42 V4 D8 S N38 V6 D8 N42 V4 D8 N42 V4 D8 ...</code></p>
+
+  <p>Here <code>N36</code> is a kick drum, <code>N38</code> a snare and <code>N42</code> a
+  closed hi-hat, and <code>D8</code> is 24 ticks, a 16th note.</p>
+
+  <h2>The models</h2>
+
+  <p>There are four networks: a transformer and an LSTM for drums, and one of each for
+  melodic parts. Each has about 210,000 parameters, small enough to run faster than real
+  time on a phone. Each was trained to predict the next token from the 64 before it, which
+  is about a bar of drums.</p>
+
+  <p>The drum models learned from all 109,484 drum parts in the dataset, with the drum
+  tracks of each song merged into one, and about 2% of the parts kept back for testing. The melodic models learned from 79,278
+  single-instrument parts from 20,000 songs, so a melodic part can come out as anything from
+  a bass line to chords. Drums and melody are generated separately: they share the tempo and
+  the bar line but don't hear each other.</p>
+
+  <p>The two kinds of network remember differently. A transformer looks back over the
+  recent tokens directly each time it predicts the next one. An LSTM carries a small memory
+  forward from token to token. In practice the LSTMs here hold a groove harder and the
+  transformers vary more. Both are worth trying.</p>
+
+  <h2>How playing works</h2>
+
+  <p>The model works ahead of playback on a background thread, a chunk of tokens at a time.
+  For each token it gives a score to every one of the 167 tokens. The sampler then removes
+  the tokens that can't come next (a velocity must follow a pitch, for example), adjusts the
+  scores according to the controls below, and picks one at random in proportion to how
+  likely it is. The tokens are decoded into notes and queued, and the notes are sent when
+  they are due, so the model never holds up the audio. A new phrase always starts with a
+  note rather than a rest.</p>
+
+  <p>With Self Feedback on, each chunk carries on from the last 64 tokens of the one before,
+  so the part continues as one piece. With it off, every chunk starts afresh.</p>
+
+  <h2>The controls</h2>
+
+  <p>These are in both the plugin and the browser page.</p>
+
+  <table>
+    <tr><th>Control</th><th>Default</th><th>What it does</th></tr>
+    <tr><td>Part</td><td>Drums</td><td>Which models to use: drums or melodic. The browser page can
+      also play both at once.</td></tr>
+    <tr><td>Model</td><td>Transformer in the plugin, LSTM in the browser</td><td>Transformer or
+      LSTM. Changing it restarts the part.</td></tr>
+    <tr><td>Temperature</td><td>0.9</td><td>Scales the scores before picking. Below 1 the
+      likeliest tokens become likelier still and the part gets steadier and more repetitive.
+      Above 1 the choices even out and it gets less predictable.</td></tr>
+    <tr><td>Top K</td><td>40</td><td>Only the K likeliest tokens are considered. 0 turns it
+      off.</td></tr>
+    <tr><td>Top P</td><td>0.92</td><td>Only the likeliest tokens that together make up this
+      share of the probability are considered, which drops the long tail of unlikely
+      ones.</td></tr>
+    <tr><td>Repetition Penalty</td><td>1.08</td><td>Makes tokens that already appear among
+      the recent ones less likely. 1 turns it off. Higher values push towards variety, but
+      grooves depend on repetition, so keep it low for drums.</td></tr>
+    <tr><td>Density</td><td>0</td><td>How busy the part is. See below.</td></tr>
+    <tr><td>Seed</td><td>42</td><td>Starts the random choices. The same seed and settings give
+      the same performance; change it for a different one.</td></tr>
+  </table>
+
+  <p>Temperature, Top K, Top P and Repetition Penalty change how predictable the choices
+  are, not how often notes come. A low temperature can make a part repeat one figure, but
+  that figure can be as busy as any other.</p>
+
+  <h2>Density</h2>
+
+  <p>Density changes when notes come, not which notes the model picks. It does this by
+  limiting the durations the model may choose, and since a duration is the time to the next
+  event, that sets how soon the next note can come.</p>
+
+  <p>At 0 the model plays at its own density. Above 0 there is a longest allowed duration:
+  a bar just above 0, half a bar at 0.25, a beat at 0.5, an 8th note at 0.75 and a 16th at 1.
+  The model can't wait long, so it plays more often. Below 0 there is a shortest allowed
+  duration instead: a 16th at -0.25, an 8th at -0.5, a beat at -0.75 and half a bar at -1.
+  The model can't play in quick succession, so the part thins out. Notes that start
+  together are still allowed, so a kick and a crash can still land at once.</p>
+
+  <p>With the drum transformer, 128 samples averaged about 13 notes in a bar that has any
+  notes at 0, 10 at -0.5, 4.5 at -0.75 and 3 at -1, and bars stayed on the 16th-note grid.
+  The effect is in steps, because durations come in steps: most of the thinning happens
+  between -0.5 and -1. Individual performances vary a lot, so try a few seeds.</p>
+
+  <h2>Plugin only</h2>
+
+  <table>
+    <tr><th>Control</th><th>Default</th><th>What it does</th></tr>
+    <tr><td>Transport Sync</td><td>on</td><td>Follow the DAW's tempo, play state and bar
+      position. It also works when rendering offline.</td></tr>
+    <tr><td>Tempo</td><td>120 BPM</td><td>Used when not synced.</td></tr>
+    <tr><td>MIDI Trigger</td><td>on</td><td>An incoming note restarts the part with that
+      note as its first one, so a played note steers what follows.</td></tr>
+    <tr><td>Velocity Gate</td><td>1</td><td>Incoming notes softer than this are ignored as
+      triggers.</td></tr>
+    <tr><td>MIDI Thru</td><td>off</td><td>Pass incoming notes to the output.</td></tr>
+    <tr><td>Self Feedback</td><td>on</td><td>Each chunk carries on from the last one (see
+      above).</td></tr>
+    <tr><td>Input Channel</td><td>1</td><td>The MIDI channel for triggers and thru.</td></tr>
+    <tr><td>Output Channel</td><td>1</td><td>The channel for generated notes. General MIDI
+      drum kits usually expect 10.</td></tr>
+    <tr><td>Voice Stack</td><td>2</td><td>1-4 independent parts, each on its own channel from
+      the Output Channel up. Use 1 for melodic parts: each voice is made up separately, so two
+      may be in different keys.</td></tr>
+    <tr><td>Velocity</td><td>0.8</td><td>Every generated note is sent at this velocity. The
+      plugin doesn't yet use the velocities the model picks; the browser page does.</td></tr>
+    <tr><td>Chunk Size</td><td>64</td><td>Tokens generated in one go.</td></tr>
+    <tr><td>Lookahead</td><td>0.35 s</td><td>How far ahead of playback notes are generated.
+      Raise it if notes come late on a busy machine.</td></tr>
+  </table>
+
+  <h2>Browser only</h2>
+
+  <p>Tempo sets the speed. Built-in sounds plays the parts on a small synthesized drum kit
+  and a synth whose sound is set by Melody sound. Use a MIDI output sends the notes to a MIDI
+  port instead or as well, on the drum and melody channels given, where the browser supports
+  Web MIDI (Chrome, Edge or Firefox). Download MIDI saves everything played since Play as a
+  MIDI file. Changes to the part, model or seed take effect at the next bar.</p>
+
+  <h2>Limits</h2>
+
+  <p>The models only see about a bar back, so parts don't have verses, choruses or
+  build-ups. Melodic parts drift in and out of key and play more chords than real parts do.
+  The models were trained on whatever was in the dataset, which is mostly pop and rock, and
+  they play that best.</p>
+</article>
+</main>
+</body>
+</html>

@@ -338,3 +338,6 @@ suit periodic data. The candle core makes each a contained change in
   minutes. The plugin-sized one has 11% lower loss than the one in the plugin.
 - 2026-12-12: both drum models in the plugin and browser version are now
   trained on full Lakh.
+- 2026-12-12: Density goes below 0 to play sparser, by a floor on note and
+  rest lengths (`docs/density.md`). A How it works page joins the browser
+  version (`web/about.html`).

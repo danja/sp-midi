@@ -127,7 +127,7 @@ impl Generator {
             repetition_penalty: repetition_penalty.clamp(1.0, 1.5),
         };
         let shaping =
-            DensityShaping::new(density.clamp(0.0, 1.0), DensityMode::Cap).opening_with_note();
+            DensityShaping::new(density.clamp(-1.0, 1.0), DensityMode::Cap).opening_with_note();
         let events = self
             .voice
             .generate(

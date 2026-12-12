@@ -85,7 +85,7 @@ stuck on one drum.
 | Top K, Top P | 40, 0.92 | limit sampling to the likeliest choices |
 | Repetition Penalty | 1.08 | above 1 discourages repeating |
 | Velocity | 0.8 | velocity of generated notes |
-| Density | 0 | 0 is the model's own density; higher plays more often |
+| Density | 0 | 0 is the model's own density; above 0 plays more often, below 0 less often |
 | Chunk Size | 64 | tokens generated per step |
 | Lookahead | 0.35 s | how far ahead of playback notes are generated |
 | Velocity Gate | 1 | ignore incoming notes softer than this |
@@ -100,9 +100,10 @@ from the ones before, and playing is just sampling from it one token at a
 time.
 
 In the plugin that happens on a background thread. The sampler only allows
-tokens that make sense after the last one, and Density works here by capping
-note and rest lengths, so the model plays more often but still picks every
-drum itself. The decoded notes go into a lock-free queue, and the audio
+tokens that make sense after the last one, and Density works here by limiting
+note and rest lengths: a longest length above 0, so the model plays more often,
+and a shortest one below 0, so it plays less often. It still picks every drum
+itself. The decoded notes go into a lock-free queue, and the audio
 thread takes them out and sends them at the exact sample they're due. It
 never waits on the model. The worker generates only as far ahead as the
 audio thread asks for, which is what keeps offline renders in step.
@@ -161,6 +162,9 @@ a candle or LSTM model in the plugin and the browser version, copy it in with
 `melodic-lstm`, `melodic-transformer`) and rebuild.
 
 ## More
+
+[How it works](https://danja.github.io/sp-midi/about.html) describes the system
+and every control in more detail.
 
 The design notes and experiment write-ups are indexed in
 [docs/index.md](docs/index.md): token formats in `docs/codecs.md`, model

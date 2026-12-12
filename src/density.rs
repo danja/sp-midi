@@ -11,6 +11,13 @@
 //! - **Cap** (hard): durations longer than a cap are masked out, so the next
 //!   event has to come sooner. The cap falls geometrically with density.
 //!
+//! Below 0 both work the other way, to play sparser. The tilt changes sign,
+//! favouring long lengths and rests and disfavouring the same-onset prefix
+//! (it leaves `<EOS>` alone, so phrases don't end sooner). The cap becomes a
+//! floor: durations shorter than it are masked out, so the next event has to
+//! wait. A duration is the time to the next event, so the floor is the
+//! shortest gap between onsets; hits that start together are still allowed.
+//!
 //! `opening_with_note` is separate: a new phrase may not start with a rest.
 //! Tracks in Lakh often have bars of silence before they come in, melodic ones
 //! especially, and models learn that, which sounds like a fault in live use.
@@ -35,6 +42,10 @@ const REFERENCE_TICKS: f32 = 24.0;
 /// The cap runs from a bar (density just above 0) to a 16th (density 1),
 /// halving every quarter of the range: bar, half bar, beat, 8th, 16th.
 const CAP_LONGEST: f32 = 384.0;
+/// The floor runs from a 32nd (density just below 0) to a half bar (density
+/// -1), doubling every quarter of the range: 16th at -0.25, 8th at -0.5, beat
+/// at -0.75.
+const FLOOR_SHORTEST: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +65,8 @@ pub struct DensityShaping {
     pub tilt: f32,
     /// Longest allowed note or rest length, in ticks.
     pub max_ticks: u32,
+    /// Shortest allowed note or rest length, in ticks (density below 0).
+    pub min_ticks: u32,
     /// Forbid a rest (or `<EOS>`) straight after `<BOS>`.
     pub open_with_note: bool,
 }
@@ -68,18 +81,37 @@ impl DensityShaping {
     pub const OFF: Self = Self {
         tilt: 0.0,
         max_ticks: u32::MAX,
+        min_ticks: 0,
         open_with_note: false,
     };
 
-    /// `density` in 0..=1; 0 is off.
+    /// `density` in -1..=1: 0 is off, above it plays more often, below it
+    /// less often.
     pub fn new(density: f32, mode: DensityMode) -> Self {
         let d = if density.is_finite() {
-            density.clamp(0.0, 1.0)
+            density.clamp(-1.0, 1.0)
         } else {
             0.0
         };
         if d == 0.0 {
             return Self::OFF;
+        }
+        if d < 0.0 {
+            let tilt = match mode {
+                DensityMode::Tilt | DensityMode::Both => TILT_MAX * d,
+                DensityMode::Cap => 0.0,
+            };
+            let min_ticks = match mode {
+                DensityMode::Cap | DensityMode::Both => {
+                    (FLOOR_SHORTEST * 16f32.powf(-d)).round() as u32
+                }
+                DensityMode::Tilt => 0,
+            };
+            return Self {
+                tilt,
+                min_ticks,
+                ..Self::OFF
+            };
         }
         let tilt = match mode {
             DensityMode::Tilt | DensityMode::Both => TILT_MAX * d,
@@ -94,7 +126,7 @@ impl DensityShaping {
         Self {
             tilt,
             max_ticks,
-            open_with_note: false,
+            ..Self::OFF
         }
     }
 
@@ -107,7 +139,10 @@ impl DensityShaping {
     }
 
     pub fn is_off(&self) -> bool {
-        self.tilt == 0.0 && self.max_ticks == u32::MAX && !self.open_with_note
+        self.tilt == 0.0
+            && self.max_ticks == u32::MAX
+            && self.min_ticks == 0
+            && !self.open_with_note
     }
 
     /// Is `last` followed by a duration (after a note's velocity or `R`)?
@@ -134,7 +169,8 @@ impl DensityShaping {
             return match token {
                 SAME_ID => 0.25 * self.tilt,
                 REST_ID => -0.5 * self.tilt,
-                EOS_ID => -self.tilt,
+                // Sparser shouldn't mean shorter phrases.
+                EOS_ID => -self.tilt.max(0.0),
                 _ => 0.0,
             };
         }
@@ -146,13 +182,16 @@ impl DensityShaping {
         if self.open_with_note && last == BOS_ID && matches!(token, REST_ID | EOS_ID) {
             return false;
         }
-        if self.max_ticks == u32::MAX || !Self::choosing_duration(last) {
+        if (self.max_ticks == u32::MAX && self.min_ticks == 0) || !Self::choosing_duration(last) {
             return true;
         }
         match token.checked_sub(DURATION_ID_START) {
             Some(index) if index < DURATION_TICKS.len() => {
-                // The 1-tick bucket is always allowed, so a duration exists.
-                index == 0 || DURATION_TICKS[index] <= self.max_ticks
+                // The 1-tick bucket always passes the cap, and the longest
+                // bucket the floor, so a duration exists either way.
+                let ticks = DURATION_TICKS[index];
+                (index == 0 || ticks <= self.max_ticks)
+                    && (index == DURATION_TICKS.len() - 1 || ticks >= self.min_ticks)
             }
             _ => true,
         }
@@ -237,5 +276,35 @@ mod tests {
             full.allows(NOTE_ID_START, VELOCITY_ID_START),
             "only durations are capped"
         );
+    }
+
+    #[test]
+    fn below_zero_plays_sparser() {
+        let floors: Vec<u32> = [-0.25f32, -0.5, -0.75, -1.0]
+            .iter()
+            .map(|&d| DensityShaping::new(d, DensityMode::Cap).min_ticks)
+            .collect();
+        assert_eq!(floors, [24, 48, 96, 192]);
+        let floor = DensityShaping::new(-0.5, DensityMode::Cap);
+        assert_eq!(floor.max_ticks, u32::MAX);
+        assert_eq!(floor.tilt, 0.0);
+        // An 8th floor: a 16th is masked, an 8th and longer pass.
+        assert!(!floor.allows(VELOCITY_ID_START, d(8)));
+        assert!(floor.allows(VELOCITY_ID_START, d(10)));
+        assert!(floor.allows(REST_ID, d(12)));
+        // Only durations are limited, and only where one is due.
+        assert!(floor.allows(d(3), SAME_ID));
+        assert!(floor.allows(d(3), NOTE_ID_START));
+        // Even the strongest floor leaves a duration.
+        let strongest = DensityShaping::new(-1.0, DensityMode::Cap);
+        assert!((DURATION_ID_START..DURATION_ID_END).any(|t| strongest.allows(REST_ID, t)));
+        assert_eq!(DensityShaping::new(-3.0, DensityMode::Cap), strongest);
+
+        let tilt = DensityShaping::new(-1.0, DensityMode::Tilt);
+        assert_eq!(tilt.min_ticks, 0);
+        assert!(tilt.bias(VELOCITY_ID_START, d(12)) > 0.0);
+        assert!(tilt.bias(d(5), REST_ID) > 0.0);
+        assert!(tilt.bias(d(5), SAME_ID) < 0.0);
+        assert_eq!(tilt.bias(d(5), EOS_ID), 0.0);
     }
 }

@@ -519,8 +519,15 @@ impl Default for PluginParams {
             self_feedback: BoolParam::new("Self Feedback", true),
             velocity: FloatParam::new("Velocity", 0.8, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_value_to_string(formatters::v2s_f32_rounded(2)),
-            density: FloatParam::new("Density", 0.0, FloatRange::Linear { min: 0.0, max: 1.0 })
-                .with_value_to_string(formatters::v2s_f32_rounded(2)),
+            density: FloatParam::new(
+                "Density",
+                0.0,
+                FloatRange::Linear {
+                    min: -1.0,
+                    max: 1.0,
+                },
+            )
+            .with_value_to_string(formatters::v2s_f32_rounded(2)),
             velocity_gate: IntParam::new("Velocity Gate", 1, IntRange::Linear { min: 0, max: 127 }),
             chunk_size: IntParam::new(
                 "Chunk Size",
@@ -823,8 +830,9 @@ fn generation_worker(
             top_p: params.top_p.value().clamp(0.0, 1.0),
             repetition_penalty: params.repetition_penalty.value().clamp(1.0, 1.5),
         };
-        // Density makes the model itself play more often: note and rest
-        // lengths are capped (half bar at 0.25 down to a 16th at 1), and the
+        // Density makes the model itself play more or less often. Above 0, note
+        // and rest lengths are capped (half bar at 0.25 down to a 16th at 1);
+        // below 0 they have a floor (16th at -0.25 up to a half bar at -1). The
         // model still picks every pitch and drum. See sp_midi::density.
         let shaping =
             DensityShaping::new(params.density.value(), DensityMode::Cap).opening_with_note();
@@ -1403,10 +1411,7 @@ impl NiceEguiApp for SpMidiEditor {
                         right,
                         &setter,
                         &self.params.model,
-                        (
-                            "Model",
-                            "changing the part or model restarts the voices",
-                        ),
+                        ("Model", "changing the part or model restarts the voices"),
                         (&ModelChoice::ALL, ModelChoice::label),
                     );
                     param_row(right, &setter, &self.params.tempo, "Tempo", tempo_hint);
@@ -1450,7 +1455,7 @@ impl NiceEguiApp for SpMidiEditor {
                         &setter,
                         &self.params.density,
                         "Density",
-                        "0 = the model's own density; higher caps note and rest lengths so it plays more often",
+                        "0 = the model's own density; above 0 plays more often, below 0 less often",
                     );
                     param_row(
                         right,

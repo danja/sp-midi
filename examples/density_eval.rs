@@ -3,6 +3,10 @@
 //! after generation.
 //!
 //!   cargo run --release --example density_eval -- CHECKPOINT [--samples N] [--count T]
+//!     [--sparser] [--no-infill] [--plugin-sampling]
+//!
+//! `--sparser` tries densities below 0 instead of above, `--no-infill` leaves
+//! out the rule-based infill.
 //!
 //! For each setting: notes per active bar, empty-bar share, 16th-grid share,
 //! polyphony, bar repetition (lag 1 / 4), and the mean log-probability per
@@ -26,6 +30,16 @@ fn arg(args: &[String], name: &str, default: usize) -> usize {
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
+}
+
+/// Density levels to try: `--sparser` for -0.25 to -1, else 0.25 to 1.
+fn levels(args: &[String]) -> Vec<f32> {
+    let sign = if args.iter().any(|a| a == "--sparser") {
+        -1.0
+    } else {
+        1.0
+    };
+    [0.25f32, 0.5, 0.75, 1.0].iter().map(|d| sign * d).collect()
 }
 
 fn events_of(codec: &dyn sp_midi::codec::Codec, tokens: &[usize]) -> Vec<MusicEvent> {
@@ -67,11 +81,13 @@ fn main() -> anyhow::Result<()> {
     let count = arg(&args, "--count", 896);
     let (mut model, config) = load_incremental(&checkpoint)?;
     let codec = config.codec()?;
+    // `--plugin-sampling`: the plugin's defaults instead of the drum setting.
+    let plugin = args.iter().any(|a| a == "--plugin-sampling");
     let options = SamplingOptions {
-        temperature: 0.8,
+        temperature: if plugin { 0.9 } else { 0.8 },
         top_k: 40,
         top_p: 0.92,
-        repetition_penalty: 1.0,
+        repetition_penalty: if plugin { 1.08 } else { 1.0 },
     };
 
     println!(
@@ -81,10 +97,10 @@ fn main() -> anyhow::Result<()> {
     let mut base_events: Vec<Vec<MusicEvent>> = Vec::new();
     let settings: Vec<(String, f32, Option<DensityMode>)> =
         std::iter::once(("off".to_string(), 0.0, None))
-            .chain([0.25f32, 0.5, 0.75, 1.0].iter().flat_map(|&d| {
+            .chain(levels(&args).into_iter().flat_map(|d| {
                 [DensityMode::Tilt, DensityMode::Cap, DensityMode::Both]
                     .into_iter()
-                    .map(move |mode| (format!("{mode:?} {d:.2}").to_lowercase(), d, Some(mode)))
+                    .map(move |mode| (format!("{mode:?} {d:+.2}").to_lowercase(), d, Some(mode)))
             }))
             .collect();
     for (label, density, mode) in settings {
@@ -111,7 +127,10 @@ fn main() -> anyhow::Result<()> {
         }
         report(&label, &streams, Some(log_prob / samples as f64));
     }
-    for strength in [0.25f32, 0.5, 0.75, 1.0] {
+    for strength in [0.25f32, 0.5, 0.75, 1.0]
+        .into_iter()
+        .filter(|_| !args.iter().any(|a| a == "--no-infill"))
+    {
         let streams: Vec<Vec<Note>> = base_events
             .iter()
             .map(|events| {

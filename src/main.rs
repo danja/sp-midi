@@ -217,8 +217,9 @@ enum Command {
         seed: u64,
         #[arg(long, default_value = "data/dev/sample.tok")]
         output: PathBuf,
-        /// Make the model play more often (0 = off, 1 = most). Event format.
-        #[arg(long, default_value_t = 0.0)]
+        /// Make the model play more often (up to 1) or less often (down to -1);
+        /// 0 is off. Event format.
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
         density: f32,
         /// How density works: cap (note/rest length limit, recommended), tilt
         /// (soft bias towards short lengths), or both.

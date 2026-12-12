@@ -53,3 +53,39 @@ from its own style (unshaped sampling: −0.572).
   sends the model down a different path. Judge settings on averages.
 
 The plugin's default Density is now 0 (the model's own density).
+
+## Below 0: playing sparser (12 December 2026)
+
+Density now runs from -1 to 1. Below 0 the cap becomes a floor: durations
+shorter than it are masked out, so the next event has to wait. The floor is a
+16th at -0.25, an 8th at -0.5, a beat at -0.75 and a half bar at -1. Hits that
+start together (`S`) are still allowed. The tilt changes sign as well, favouring
+long lengths and rests and disfavouring `S`, but leaves `<EOS>` alone.
+
+`density_eval --sparser --no-infill --plugin-sampling --samples 32` (temperature
+0.9, penalty 1.08) on the plugin's models, notes per active bar and empty-bar
+share:
+
+| setting | drum LSTM | drum transformer | melodic LSTM |
+|---|---|---|---|
+| off | 7.5, 0.02 | 13.4, 0.01 | 8.1, 0.08 |
+| floor -0.25 | 11.6, 0.01 | 11.0, 0.01 | 5.7, 0.05 |
+| floor -0.50 | 10.1, 0.02 | 10.2, 0.01 | 7.8, 0.08 |
+| floor -0.75 | 4.9, 0.01 | 4.5, 0.06 | 5.6, 0.03 |
+| floor -1.00 | 2.3, 0.01 | 2.9, 0.04 | 2.5, 0.12 |
+| tilt -0.25 | 6.9, 0.24 | 7.1, 0.42 | 2.3, 0.72 |
+| tilt -0.50 | 4.1, 0.66 | 1.9, 0.91 | 1.6, 0.89 |
+| tilt -1.00 | 1.3, 0.95 | 1.1, 0.98 | 1.3, 0.99 |
+
+The floor thins the part out while it keeps playing: almost no bars go empty,
+and the 16th-grid share rises (0.95-1.00 for the drums), since only the longer,
+on-grid lengths are left. Most of the effect comes between -0.5 and -1, because
+durations are coarse buckets. Negative tilt mostly makes silence, with whole
+bars empty, so the plugin and the browser version use the floor, as their
+`Cap` mode already does above 0.
+
+The drum LSTM's "off" figure is low against the other runs of this model
+(12.5 notes per active bar in `plugin_eval`), which puts its -0.25 and -0.5
+rows above it. Over 32 samples a few that stick on one drum move the mean a
+lot, so read the trend, not single rows. The floor doesn't limit chords, so
+melodic polyphony goes up at some settings (2.14 at -0.5 against 1.60).
