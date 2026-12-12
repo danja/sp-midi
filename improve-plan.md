@@ -327,3 +327,4 @@ suit periodic data. The candle core makes each a contained change in
   LSTM with context 128 is the best candidate to replace the plugin's.
 - 2026-12-12: the last full Lakh drum LSTMs (context 128, 256 units) predict
   best of all, but repeat more than the data and use fewer drums.
+- 2026-12-12: the plugin and browser version use the full Lakh drum LSTM.

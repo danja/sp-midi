@@ -564,3 +564,10 @@ fewer drums than real parts use. Lower loss keeps coming with more repetition
 here. The 256-unit model keeps the data's density, where context 128 plays
 sparser. Neither replaces the plugin's model until it has been listened to,
 probably at a higher temperature than 0.9.
+
+The plugin and the browser version now use the full Lakh 112-unit LSTM (seed
+42) for drums: at the default sampling it holds a groove, with repetition
+close to the data's, at the same size and cost as before. The browser
+version's defaults changed from temperature 0.8 and penalty 1.0 to the
+plugin's 0.9 and 1.08, since at the old ones 23% of this model's samples stick
+on one drum.

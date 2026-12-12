@@ -51,9 +51,10 @@ plays when the DAW plays and follows its tempo and bar position. It also works
 when rendering offline.
 
 Part chooses between drums and melodic parts, and Model between a transformer
-and an LSTM, so there are four networks. All were trained on parts from 20,000
-songs in the Lakh MIDI Dataset. The two drum models play about as densely as
-real drum parts. The melodic ones were trained on single instruments and can
+and an LSTM, so there are four networks. The drum LSTM was trained on all 110,000
+drum parts in the Lakh MIDI Dataset, and the others on parts from 20,000 songs.
+The two drum models play about as densely as real drum parts. The LSTM holds a
+groove better, and the transformer varies more. The melodic ones were trained on single instruments and can
 come up with anything from a bass line to chords. Switching restarts the
 parts.
 
@@ -62,8 +63,10 @@ two of them can be in different keys. For drums and a melody together, put the
 plugin on two tracks. They share the DAW's tempo and bars but don't listen to
 each other.
 
-For drums, Temperature around 0.8 and Repetition Penalty 1.0 work best. The
-penalty's default of 1.08 discourages the repetition a groove needs.
+The default Temperature (0.9) and Repetition Penalty (1.08) suit all four. With
+the drum transformer, Temperature 0.8 and Repetition Penalty 1.0 give a steadier
+groove. The drum LSTM repeats enough already: at those settings it often gets
+stuck on one drum.
 
 | Control | Default | What it does |
 |---|---|---|
@@ -79,7 +82,7 @@ penalty's default of 1.08 discourages the repetition a groove needs.
 | Voice Stack | 2 | 1-4 independent parts on consecutive channels |
 | Temperature | 0.9 | higher plays less predictably |
 | Top K, Top P | 40, 0.92 | limit sampling to the likeliest choices |
-| Repetition Penalty | 1.08 | above 1 discourages repeating; use 1.0 for drums |
+| Repetition Penalty | 1.08 | above 1 discourages repeating |
 | Velocity | 0.8 | velocity of generated notes |
 | Density | 0 | 0 is the model's own density; higher plays more often |
 | Chunk Size | 64 | tokens generated per step |
