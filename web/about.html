@@ -171,8 +171,10 @@
     <tr><td>Voice Stack</td><td>2</td><td>1-4 independent parts, each on its own channel from
       the Output Channel up. Use 1 for melodic parts: each voice is made up separately, so two
       may be in different keys.</td></tr>
-    <tr><td>Velocity</td><td>0.8</td><td>Every generated note is sent at this velocity. The
-      plugin doesn't yet use the velocities the model picks; the browser page does.</td></tr>
+    <tr><td>Model Velocity</td><td>on</td><td>Play the velocities the model picks, as the
+      browser page does. Off sends every note at the Velocity setting.</td></tr>
+    <tr><td>Velocity</td><td>1</td><td>Scales the model's velocities: 1 plays them as picked,
+      0.5 at half. With Model Velocity off, it is the velocity of every note.</td></tr>
     <tr><td>Chunk Size</td><td>64</td><td>Tokens generated in one go.</td></tr>
     <tr><td>Lookahead</td><td>0.35 s</td><td>How far ahead of playback notes are generated.
       Raise it if notes come late on a busy machine.</td></tr>
@@ -187,6 +189,10 @@
   MIDI file. Changes to the part, model or seed take effect at the next bar.</p>
 
   <h2>Limits</h2>
+
+  <p>Velocities follow the training data, where some parts have dynamics and some are written
+  at a single velocity throughout. A performance often settles into one or the other, so some
+  seeds play every note at the same level.</p>
 
   <p>The models only see about a bar back, so parts don't have verses, choruses or
   build-ups. Melodic parts drift in and out of key and play more chords than real parts do.

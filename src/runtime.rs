@@ -430,6 +430,24 @@ pub fn write_inference_checkpoint(input: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The velocity a generated note is played at, 0-1. With `use_model` it is
+/// the velocity the model picked, scaled by `setting`; without, `setting`
+/// itself, as the plugin did before it used the model's velocities. Never 0,
+/// which MIDI reads as a note-off.
+pub fn note_velocity(model: f32, setting: f32, use_model: bool) -> f32 {
+    let setting = if setting.is_finite() {
+        setting.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let value = if use_model {
+        model.clamp(0.0, 1.0) * setting
+    } else {
+        setting
+    };
+    value.max(1.0 / 127.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,5 +699,15 @@ mod tests {
         assert!(token_allowed(BOS_ID, REST_ID));
         assert!(!token_allowed(DURATION_ID_START, BOS_ID));
         assert!(token_allowed(DURATION_ID_START, EOS_ID));
+    }
+
+    #[test]
+    fn note_velocity_follows_the_model_or_the_setting() {
+        assert_eq!(note_velocity(0.5, 1.0, true), 0.5);
+        assert_eq!(note_velocity(0.5, 0.5, true), 0.25);
+        assert_eq!(note_velocity(0.5, 0.8, false), 0.8);
+        assert_eq!(note_velocity(2.0, 3.0, true), 1.0);
+        assert!(note_velocity(0.5, 0.0, true) > 0.0);
+        assert!(note_velocity(0.0, 1.0, true) > 0.0);
     }
 }

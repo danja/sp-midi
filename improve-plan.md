@@ -341,3 +341,5 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-12: Density goes below 0 to play sparser, by a floor on note and
   rest lengths (`docs/density.md`). A How it works page joins the browser
   version (`web/about.html`).
+- 2026-12-12: the plugin plays the model's velocities, scaled by Velocity
+  (default now 1); Model Velocity off restores fixed velocities.

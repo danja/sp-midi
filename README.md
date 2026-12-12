@@ -84,7 +84,8 @@ stuck on one drum.
 | Temperature | 0.9 | higher plays less predictably |
 | Top K, Top P | 40, 0.92 | limit sampling to the likeliest choices |
 | Repetition Penalty | 1.08 | above 1 discourages repeating |
-| Velocity | 0.8 | velocity of generated notes |
+| Model Velocity | on | play the velocities the model picks; off sends every note at Velocity |
+| Velocity | 1 | scales the model's velocities, or with Model Velocity off, the velocity of every note |
 | Density | 0 | 0 is the model's own density; above 0 plays more often, below 0 less often |
 | Chunk Size | 64 | tokens generated per step |
 | Lookahead | 0.35 s | how far ahead of playback notes are generated |

@@ -449,6 +449,10 @@ struct PluginParams {
     self_feedback: BoolParam,
     #[id = "velocity"]
     velocity: FloatParam,
+    /// Play the velocities the model picks, scaled by `velocity`. Off sends
+    /// every note at `velocity`, as before.
+    #[id = "model_velocity"]
+    model_velocity: BoolParam,
     #[id = "density"]
     density: FloatParam,
     #[id = "velocity_gate"]
@@ -517,7 +521,8 @@ impl Default for PluginParams {
                 },
             ),
             self_feedback: BoolParam::new("Self Feedback", true),
-            velocity: FloatParam::new("Velocity", 0.8, FloatRange::Linear { min: 0.0, max: 1.0 })
+            model_velocity: BoolParam::new("Model Velocity", true),
+            velocity: FloatParam::new("Velocity", 1.0, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_value_to_string(formatters::v2s_f32_rounded(2)),
             density: FloatParam::new(
                 "Density",
@@ -838,6 +843,7 @@ fn generation_worker(
             DensityShaping::new(params.density.value(), DensityMode::Cap).opening_with_note();
         let chunk_size = params.chunk_size.value().clamp(16, 128) as usize;
         let velocity = params.velocity.value().clamp(0.0, 1.0);
+        let model_velocity = params.model_velocity.value();
         let self_feedback = params.self_feedback.value();
         let base_generation = shared.generation.load(Ordering::SeqCst);
         let mut pending: Vec<PendingEvent> = Vec::new();
@@ -941,13 +947,20 @@ fn generation_worker(
             let mut active_id: Option<i32> = None;
             for event in dense {
                 let kind = match event.kind {
-                    MusicEventKind::NoteOn { pitch, .. } => {
+                    MusicEventKind::NoteOn {
+                        pitch,
+                        velocity: chosen,
+                    } => {
                         let id = next_voice;
                         next_voice = next_voice.wrapping_add(1);
                         active_id = Some(id);
                         RingEventKind::NoteOn {
                             key: pitch,
-                            velocity,
+                            velocity: sp_midi::runtime::note_velocity(
+                                chosen,
+                                velocity,
+                                model_velocity,
+                            ),
                             voice: id,
                         }
                     }
@@ -1367,6 +1380,15 @@ impl NiceEguiApp for SpMidiEditor {
                         "generated tokens seed the next chunk",
                         ACCENT,
                     );
+                    left.add_space(5.0);
+                    toggle_card(
+                        left,
+                        &setter,
+                        &self.params.model_velocity,
+                        "Model Velocity",
+                        "play the model's velocities, scaled by Velocity",
+                        MAGENTA,
+                    );
                     left.add_space(8.0);
                     param_row(
                         left,
@@ -1448,7 +1470,7 @@ impl NiceEguiApp for SpMidiEditor {
                         &setter,
                         &self.params.velocity,
                         "Velocity",
-                        "velocity of generated notes",
+                        "scales the model's velocities; with Model Velocity off, every note's velocity",
                     );
                     param_row(
                         right,
