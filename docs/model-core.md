@@ -571,3 +571,30 @@ close to the data's, at the same size and cost as before. The browser
 version's defaults changed from temperature 0.8 and penalty 1.0 to the
 plugin's 0.9 and 1.08, since at the old ones 23% of this model's samples stick
 on one drum.
+
+### Drum transformers on full Lakh, trained on the GPU
+
+`scripts/train-gpu-drums.sh` trained the plugin's transformer shape (two
+seeds) and the 1.2M shape on full Lakh drums on the RTX 5070: 60,000 steps at
+batch 64, so about 246M tokens, 2.5 times what the 100,000 steps at batch 8
+saw before. That took 8 and 18 minutes. The learning rate wasn't retuned for
+the bigger batch. Loss is on tokens 129-512 of the clean held-out streams, with
+the cache rebuilt from the last 32 tokens; output at the plugin's default
+sampling, 128 samples.
+
+| drum model | loss, tokens 129-512 | notes/abar | poly | rep1 | stuck | pitches |
+|---|---|---|---|---|---|---|
+| transformer 0.21M, 20,000 files (in the plugin) | 0.953 | 13.6 | 1.66 | 0.41 | 2% | 11 |
+| transformer 0.21M, full Lakh, seed 42 | 0.848 | 16.4 | 1.76 | 0.50 | 1% | 12 |
+| transformer 0.21M, full Lakh, seed 43 | 0.847 | 14.4 | 1.66 | 0.51 | 4% | 8 |
+| transformer 1.2M, full Lakh | 0.717 | 15.0 | 1.71 | 0.58 | 3% | 8 |
+| LSTM 0.21M, full Lakh (in the plugin) | 0.701 | 12.5 | 1.75 | 0.71 | 9% | 6 |
+| data | | 13.6 | 1.62 | 0.67 | 1% | 7 |
+
+More data helps the small transformer by 11%, about as much as it helped the
+LSTM, and its output moves towards the data: more bar repetition, still rarely
+stuck. The two seeds agree on loss but differ in density (16.4 and 14.4), so
+density differences of that size here are noise. The LSTM of the same size
+still predicts better than the 1.2M transformer, at a sixth of its cost per
+token. Between the two plugin models, the transformer now plays a little more
+freely and the LSTM holds a groove harder, which may be a useful pair.

@@ -113,7 +113,8 @@ web/                   the browser page: worker.js runs the model, app.js schedu
 vendor/femto-gpt/      minimal femtoGPT fork
 scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, sample-stats.py,
                        build-plugin.sh, bundle-plugin.sh, install-models.sh, train-drums-full.sh,
-                       train-melodic.sh, train-transformers.sh, gpu-benchmark.sh
+                       train-melodic.sh, train-transformers.sh, gpu-benchmark.sh,
+                       train-gpu-drums.sh
 examples/              experiment harnesses
 docs/                  design notes and experiment write-ups
 improve-plan.md        the phased plan with checkboxes and a progress log

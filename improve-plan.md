@@ -194,8 +194,10 @@ suit periodic data. The candle core makes each a contained change in
       `train --device cuda`, `docs/training.md`).
 - [x] Checked on the RTX 5070: CPU and GPU losses match; transformers train
       6-45 times faster, the LSTM only at batch 64 and up (`docs/training.md`).
-- [ ] Use the card: bigger transformers and longer contexts at batch 64, with
-      the learning rate retuned for the bigger batch.
+- [x] Drum transformers on full Lakh on the card (`scripts/train-gpu-drums.sh`):
+      11% lower loss, output closer to the data (`docs/model-core.md`).
+- [ ] Use the card further: longer contexts, a learning rate tuned for batch
+      64, and a full Lakh melodic corpus.
 - [x] Drum LSTMs (112 units) on full Lakh: 12% lower loss on music not in
       training, more repetitive output (`docs/model-core.md`).
 - [ ] Remove copies of the same song before splitting: 35% of the full Lakh
@@ -332,3 +334,5 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-12: the plugin and browser version use the full Lakh drum LSTM.
 - 2026-12-12 (morning): GPU training checked on the RTX 5070 with CUDA 13.4.
   The 1.2M transformer trains 12 times faster at batch 8 and 45 times at 256.
+- 2026-12-12: drum transformers trained on full Lakh on the GPU in 8 and 18
+  minutes. The plugin-sized one has 11% lower loss than the one in the plugin.
