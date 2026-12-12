@@ -343,3 +343,7 @@ suit periodic data. The candle core makes each a contained change in
   version (`web/about.html`).
 - 2026-12-12: the plugin plays the model's velocities, scaled by Velocity
   (default now 1); Model Velocity off restores fixed velocities.
+- 2026-12-12: plugin crash hunt. A second activation without a deactivation
+  started a second generator thread writing to the single-writer note ring,
+  and dropping the plugin never stopped its thread. Both fixed, and the audio
+  thread now skips out-of-range events. The editor has three columns.

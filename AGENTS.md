@@ -172,6 +172,11 @@ slower.
   `nn::Refreshed`, and check long streams with `examples/window_eval.rs`.
 - `sp-midi train --steps` counts steps from the checkpoint on. To resume a run,
   use the `train-*.sh` scripts, which work out what is left.
+- The plugin's note ring has one writer, the generator thread, and one reader,
+  the audio thread. A host can activate the plugin twice without deactivating,
+  or drop it while active, so `SpMidiVst3::stop_worker` runs in `activate`,
+  `deactivate` and `Drop`. Before that, a second activation left two workers
+  writing to the ring.
 - awk and printf follow the locale. Danny's PC uses a decimal comma, so scripts
   that do sums need `export LC_ALL=C`.
 

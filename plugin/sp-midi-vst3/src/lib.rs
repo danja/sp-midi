@@ -176,7 +176,7 @@ fn playhead_tick(sample: u64, anchor_samples: i64, samples_per_tick: f64) -> u64
         .round() as u64
 }
 
-const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(720.0, 560.0);
+const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(900.0, 560.0);
 const INITIAL_ZOOM_FACTOR: f32 = 1.0;
 const RESIZE_HINT: ResizeHint = ResizeHint::resizable().with_min_logical_size(MIN_WINDOW_SIZE);
 
@@ -1340,82 +1340,65 @@ impl NiceEguiApp for SpMidiEditor {
                     "free-running tempo; 96 ticks per quarter"
                 };
 
-                ui.columns(2, |columns| {
-                    let left = &mut columns[0];
-                    section_label(left, "CLOCK");
+                ui.columns(3, |columns| {
+                    let [clock, model, play] = columns else {
+                        return;
+                    };
+
+                    section_label(clock, "CLOCK");
                     toggle_card(
-                        left,
+                        clock,
                         &setter,
                         &self.params.transport_sync,
                         "Transport Sync",
                         "follow DAW tempo, BBT position and play state",
                         MAGENTA,
                     );
-
-                    left.add_space(12.0);
-                    section_label(left, "ROUTING");
+                    param_row(clock, &setter, &self.params.tempo, "Tempo", tempo_hint);
+                    clock.add_space(12.0);
+                    section_label(clock, "ROUTING");
                     toggle_card(
-                        left,
+                        clock,
                         &setter,
                         &self.params.midi_trigger,
                         "MIDI Trigger",
                         "host NoteOn seeds the next prompt",
                         ACCENT,
                     );
-                    left.add_space(5.0);
+                    clock.add_space(5.0);
                     toggle_card(
-                        left,
+                        clock,
                         &setter,
                         &self.params.midi_thru,
                         "MIDI Thru",
                         "monitor incoming notes to the output",
                         MAGENTA,
                     );
-                    left.add_space(5.0);
-                    toggle_card(
-                        left,
-                        &setter,
-                        &self.params.self_feedback,
-                        "Self Feedback",
-                        "generated tokens seed the next chunk",
-                        ACCENT,
-                    );
-                    left.add_space(5.0);
-                    toggle_card(
-                        left,
-                        &setter,
-                        &self.params.model_velocity,
-                        "Model Velocity",
-                        "play the model's velocities, scaled by Velocity",
-                        MAGENTA,
-                    );
-                    left.add_space(8.0);
                     param_row(
-                        left,
+                        clock,
+                        &setter,
+                        &self.params.velocity_gate,
+                        "Velocity Gate",
+                        "ignore host notes below this velocity",
+                    );
+                    param_row(
+                        clock,
                         &setter,
                         &self.params.input_channel,
                         "Input Channel",
                         "trigger/thru listen on MIDI channel 1-16",
                     );
                     param_row(
-                        left,
+                        clock,
                         &setter,
                         &self.params.output_channel,
                         "Output Channel",
                         "generated and thru notes use MIDI channel 1-16",
                     );
-                    param_row(
-                        left,
-                        &setter,
-                        &self.params.voice_stack,
-                        "Voice Stack",
-                        "1-4 lines on consecutive channels from Output Channel",
-                    );
 
-                    let right = &mut columns[1];
-                    section_label(right, "ENGINE");
+                    section_label(model, "MODEL");
                     choice_menu(
-                        right,
+                        model,
                         &setter,
                         &self.params.part,
                         (
@@ -1430,82 +1413,101 @@ impl NiceEguiApp for SpMidiEditor {
                         (&PartChoice::ALL, PartChoice::label),
                     );
                     choice_menu(
-                        right,
+                        model,
                         &setter,
                         &self.params.model,
                         ("Model", "changing the part or model restarts the voices"),
                         (&ModelChoice::ALL, ModelChoice::label),
                     );
-                    param_row(right, &setter, &self.params.tempo, "Tempo", tempo_hint);
                     param_row(
-                        right,
+                        model,
                         &setter,
                         &self.params.temperature,
                         "Temperature",
                         "softmax temperature; higher = more varied",
                     );
                     param_row(
-                        right,
+                        model,
                         &setter,
                         &self.params.top_k,
                         "Top K",
                         "0 = off; keep the N most likely tokens",
                     );
                     param_row(
-                        right,
+                        model,
                         &setter,
                         &self.params.top_p,
                         "Top P",
                         "1 = off; nucleus probability mass",
                     );
                     param_row(
-                        right,
+                        model,
                         &setter,
                         &self.params.repetition_penalty,
                         "Repetition Penalty",
                         "1 = off; discourage recently used tokens",
                     );
                     param_row(
-                        right,
+                        model,
                         &setter,
-                        &self.params.velocity,
-                        "Velocity",
-                        "scales the model's velocities; with Model Velocity off, every note's velocity",
+                        &self.params.seed,
+                        "Seed",
+                        "regenerates the RNG when changed",
                     );
+
+                    section_label(play, "PERFORMANCE");
                     param_row(
-                        right,
+                        play,
                         &setter,
                         &self.params.density,
                         "Density",
                         "0 = the model's own density; above 0 plays more often, below 0 less often",
                     );
                     param_row(
-                        right,
+                        play,
+                        &setter,
+                        &self.params.voice_stack,
+                        "Voice Stack",
+                        "1-4 lines on consecutive channels from Output Channel",
+                    );
+                    play.add_space(6.0);
+                    toggle_card(
+                        play,
+                        &setter,
+                        &self.params.self_feedback,
+                        "Self Feedback",
+                        "generated tokens seed the next chunk",
+                        ACCENT,
+                    );
+                    play.add_space(5.0);
+                    toggle_card(
+                        play,
+                        &setter,
+                        &self.params.model_velocity,
+                        "Model Velocity",
+                        "play the model's velocities, scaled by Velocity",
+                        MAGENTA,
+                    );
+                    param_row(
+                        play,
+                        &setter,
+                        &self.params.velocity,
+                        "Velocity",
+                        "scales the model's velocities; with Model Velocity off, every note's velocity",
+                    );
+                    param_row(
+                        play,
                         &setter,
                         &self.params.chunk_size,
                         "Chunk Size",
                         "tokens generated per inference call",
                     );
                     param_row(
-                        right,
+                        play,
                         &setter,
                         &self.params.lookahead,
                         "Lookahead",
                         "scheduling buffer ahead of playback",
-                    );
-                    param_row(
-                        right,
-                        &setter,
-                        &self.params.velocity_gate,
-                        "Velocity Gate",
-                        "ignore host notes below this velocity",
-                    );
-                    param_row(
-                        right,
-                        &setter,
-                        &self.params.seed,
-                        "Seed",
-                        "regenerates the RNG when changed",
                     );
                 });
             });
@@ -1622,6 +1624,16 @@ impl SpMidiVst3 {
             // Each stacked voice has its own channel and polyphony table, but
             // all voices share the same tick timeline and stream ID.
             let voice_index = usize::from(event.voice).min(MAX_VOICES - 1);
+            // Keys index 128-entry tables. The model only writes 0-127, but a
+            // bad event must not panic the audio thread.
+            let key = match event.kind {
+                RingEventKind::NoteOn { key, .. } | RingEventKind::NoteOff { key, .. } => key,
+                RingEventKind::Restart => 0,
+            };
+            if key > 127 {
+                self.shared.ring.pop();
+                continue;
+            }
             let event_channel = Channel::Number(voice_channel_number(output_base, event.voice));
 
             match event.kind {
@@ -1636,7 +1648,11 @@ impl SpMidiVst3 {
                             voice_id: VoiceID::ID(voice),
                             channel: event_channel,
                             key: Key::Number(key),
-                            velocity,
+                            velocity: if velocity.is_finite() {
+                                velocity.clamp(1.0 / 127.0, 1.0)
+                            } else {
+                                0.8
+                            },
                         })
                         .is_ok()
                     {
@@ -1669,6 +1685,24 @@ impl SpMidiVst3 {
             }
             self.shared.ring.pop();
         }
+    }
+}
+
+impl SpMidiVst3 {
+    /// Stop the generator thread, if one is running, and wait for it.
+    fn stop_worker(&mut self) {
+        if let Some(handle) = self.worker.take() {
+            self.shared.stop.store(true, Ordering::SeqCst);
+            let _ = handle.join();
+        }
+    }
+}
+
+/// A host can drop the plugin without deactivating it. Without this the worker
+/// would keep running, and holding its model, after the plugin had gone.
+impl Drop for SpMidiVst3 {
+    fn drop(&mut self) {
+        self.stop_worker();
     }
 }
 
@@ -1730,6 +1764,10 @@ impl Plugin for SpMidiVst3 {
         self.last_process_time = None;
         self.render_playhead = 0;
         self.render_origin = None;
+        // A host may activate again without deactivating first. The old worker
+        // has to stop before the reset: two workers would both write to the
+        // single-producer ring, and the reset clears the ring under it.
+        self.stop_worker();
         // Diagnostics are intentionally not cleared: REAPER can activate the
         // plugin again after a render, which would otherwise erase all evidence.
         self.shared.reset();
@@ -1755,10 +1793,7 @@ impl Plugin for SpMidiVst3 {
     }
 
     fn deactivate(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
-        }
+        self.stop_worker();
         self.shared.reset();
     }
 
@@ -2116,6 +2151,38 @@ mod tests {
     use sp_midi::tokens::{
         BOS_ID, DURATION_ID_START, NOTE_ID_START, PAD_ID, REST_ID, VELOCITY_ID_START, VOCAB_SIZE,
     };
+
+    /// Dropping the plugin, even without deactivating, stops its worker.
+    #[test]
+    fn dropping_the_plugin_stops_its_worker() {
+        let mut plugin = SpMidiVst3::default();
+        let shared = plugin.shared.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = finished.clone();
+        plugin.worker = Some(thread::spawn(move || {
+            while !shared.stop.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            done.store(true, Ordering::SeqCst);
+        }));
+        drop(plugin);
+        assert!(finished.load(Ordering::SeqCst));
+    }
+
+    /// Stopping leaves no worker behind, and a second stop is harmless.
+    #[test]
+    fn stop_worker_joins_and_can_repeat() {
+        let mut plugin = SpMidiVst3::default();
+        let shared = plugin.shared.clone();
+        plugin.worker = Some(thread::spawn(move || {
+            while !shared.stop.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }));
+        plugin.stop_worker();
+        assert!(plugin.worker.is_none());
+        plugin.stop_worker();
+    }
 
     #[test]
     fn ring_preserves_order_and_reports_full() {
