@@ -544,3 +544,23 @@ small ones, at 8 times the cost per token. They aren't worth embedding as they
 are. Context 128 is the more useful change for melodic parts: at the same size
 and speed as the LSTM in the plugin, density and polyphony are closer to the
 data, though it still plays too many chords.
+
+### Full Lakh: context 128 and 256 units
+
+Two more drum LSTMs finished 300,000 steps on full Lakh, one seed each. Loss is
+on the 966 clean held-out streams from above, by position in the stream, and
+output at the plugin's default sampling over 128 samples.
+
+| drum LSTM | loss, tokens 129-512 | notes/abar | poly | rep1 | stuck | pitches | µs/token |
+|---|---|---|---|---|---|---|---|
+| 20,000 files, 112 units (in the plugin) | 0.890 | 13.9 | 1.74 | 0.46 | 3% | 11 | 63 |
+| full Lakh, 112 units | 0.701 | 12.5 | 1.75 | 0.71 | 9% | 6 | 63 |
+| full Lakh, 112 units, context 128 | 0.607 | 10.0 | 1.71 | 0.83 | 7% | 4 | 63 |
+| full Lakh, 256 units | 0.601 | 13.2 | 1.66 | 0.83 | 9% | 5 | 343 |
+| data | | 13.6 | 1.62 | 0.67 | 1% | 7 | |
+
+Both predict much better again, and both play even more repetitively, with
+fewer drums than real parts use. Lower loss keeps coming with more repetition
+here. The 256-unit model keeps the data's density, where context 128 plays
+sparser. Neither replaces the plugin's model until it has been listened to,
+probably at a higher temperature than 0.9.

@@ -325,3 +325,5 @@ suit periodic data. The candle core makes each a contained change in
   the full Lakh validation streams are exact copies of training streams.
 - 2026-12-11 (later that evening): the 20,000-file runs finished. A melodic
   LSTM with context 128 is the best candidate to replace the plugin's.
+- 2026-12-12: the last full Lakh drum LSTMs (context 128, 256 units) predict
+  best of all, but repeat more than the data and use fewer drums.
