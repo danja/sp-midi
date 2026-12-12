@@ -8,7 +8,7 @@
   "num_heads": 4,
   "head_size": 16,
   "dropout": 0.0,
-  "seed": 42,
+  "seed": 43,
   "codec": {
     "kind": "event",
     "drum_lengths": true

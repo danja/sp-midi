@@ -86,8 +86,8 @@
   </div>
 
   <p class="note">There are four models: a transformer and an LSTM for drums, and one of each
-  for melody. They are about the same size, so they are worth comparing. The drum LSTM learned
-  from all 110,000 drum parts in the Lakh MIDI Dataset, the others from 20,000 songs. The melody models were trained on single instrument parts, which can be
+  for melody. They are about the same size, so they are worth comparing. The drum models learned
+  from all 110,000 drum parts in the Lakh MIDI Dataset, the melody ones from 20,000 songs. The melody models were trained on single instrument parts, which can be
   anything from a bass line to chords. A melody doesn't hear the drums: the two only share
   the tempo and the bar line. Density 0 is the model's own density; higher values make it
   play more often. Changing the part, model or seed takes effect at the next bar. MIDI output

@@ -51,8 +51,9 @@ plays when the DAW plays and follows its tempo and bar position. It also works
 when rendering offline.
 
 Part chooses between drums and melodic parts, and Model between a transformer
-and an LSTM, so there are four networks. The drum LSTM was trained on all 110,000
-drum parts in the Lakh MIDI Dataset, and the others on parts from 20,000 songs.
+and an LSTM, so there are four networks. The two drum models were trained on all
+110,000 drum parts in the Lakh MIDI Dataset, and the melodic ones on parts from
+20,000 songs.
 The two drum models play about as densely as real drum parts. The LSTM holds a
 groove better, and the transformer varies more. The melodic ones were trained on single instruments and can
 come up with anything from a bass line to chords. Switching restarts the

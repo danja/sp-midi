@@ -598,3 +598,6 @@ density differences of that size here are noise. The LSTM of the same size
 still predicts better than the 1.2M transformer, at a sixth of its cost per
 token. Between the two plugin models, the transformer now plays a little more
 freely and the LSTM holds a groove harder, which may be a useful pair.
+
+The plugin and the browser version now use the full Lakh transformer, seed 43,
+for drums.

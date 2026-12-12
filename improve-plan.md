@@ -336,3 +336,5 @@ suit periodic data. The candle core makes each a contained change in
   The 1.2M transformer trains 12 times faster at batch 8 and 45 times at 256.
 - 2026-12-12: drum transformers trained on full Lakh on the GPU in 8 and 18
   minutes. The plugin-sized one has 11% lower loss than the one in the plugin.
+- 2026-12-12: both drum models in the plugin and browser version are now
+  trained on full Lakh.
