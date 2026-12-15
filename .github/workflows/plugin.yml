@@ -56,6 +56,10 @@ jobs:
       - name: Plugin tests
         if: runner.os == 'Linux'
         run: cargo test --release --manifest-path plugin/sp-midi-vst3/Cargo.toml
+
+      - name: Run the plugin in the test host
+        if: runner.os == 'Linux'
+        run: bash scripts/host-test.sh
       - name: Build and bundle
         shell: bash
         run: DIST=dist/sp-midi-${{ matrix.name }} bash scripts/bundle-plugin.sh

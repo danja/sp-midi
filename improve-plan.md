@@ -347,3 +347,9 @@ suit periodic data. The candle core makes each a contained change in
   started a second generator thread writing to the single-writer note ring,
   and dropping the plugin never stopped its thread. Both fixed, and the audio
   thread now skips out-of-range events. The editor has three columns.
+- 2026-12-15: Reaper crashed when a send was connected to the plugin. A small
+  VST3 test host reproduced a hang (the audio thread waited forever for the
+  generator after a position jump) and aborts in nice-plug when the host sends
+  more, fewer or missing channels. Both fixed. The slowest call in bursts is
+  25 ms, and 54 ms on one core shared with seven busy loops. Not yet
+  confirmed in Reaper.

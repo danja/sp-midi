@@ -18,11 +18,8 @@ rand = "0.8.5"
 # Without the candle core (on by default for the CLI): the plugin embeds a
 # femtoGPT checkpoint and stays light to build.
 sp-midi = { path = "../..", default-features = false }
-# nice-plug from crates.io. To build against a local checkout instead, add
-# to this file:
-#   [patch.crates-io]
-#   nice-plug = { path = "/path/to/nice-plug/crates/nice-plug" }
-#   nice-plug-egui = { path = "/path/to/nice-plug/crates/nice-plug-egui" }
+# nice-plug 0.4.2 with the fixes in vendor/nice-plug/SP-MIDI-PATCHES.md, see
+# [patch.crates-io] below.
 nice-plug = { version = "0.4.2", default-features = false, features = [
   "editor",
   "vst3",
@@ -30,3 +27,10 @@ nice-plug = { version = "0.4.2", default-features = false, features = [
   "tracing-subscriber",
 ] }
 nice-plug-egui = "0.6.0"
+
+[dev-dependencies]
+# Only for examples/vst3_host.rs, the test host. Same version as nice-plug.
+vst3 = "0.3"
+
+[patch.crates-io]
+nice-plug = { path = "../../vendor/nice-plug" }

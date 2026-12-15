@@ -128,6 +128,13 @@ const CHUNK_TOKENS_DEFAULT: usize = 64;
 const RING_CAPACITY: usize = 4096;
 const MAX_VOICES: usize = 4;
 const NO_TRIGGER: u8 = u8::MAX;
+/// Longest a process call waits for the generator when the host has said it is
+/// rendering offline.
+const RENDER_WAIT: Duration = Duration::from_secs(10);
+/// Longest wait when a render is only guessed from the block timing. Live
+/// playback computed ahead in bursts looks the same, so this stays short. Notes
+/// that miss it play at the start of a later block.
+const BURST_WAIT: Duration = Duration::from_millis(50);
 
 fn store_f64(atom: &AtomicU64, value: f64) {
     atom.store(value.to_bits(), Ordering::SeqCst);
@@ -1547,6 +1554,11 @@ pub struct SpMidiVst3 {
     /// worker keep generating from its current tick while events are stamped on
     /// the render clock.
     render_origin: Option<(u64, u64)>,
+    /// The generator session `render_origin` belongs to. A restart moves the
+    /// stream's anchor, so the origin has to be worked out again.
+    render_generation: u64,
+    /// The host has set its offline processing mode.
+    host_offline: bool,
     editor_state: Arc<EguiEditorState>,
     repaint_notifier: RepaintNotifier,
     initial_editor: Option<SpMidiEditor>,
@@ -1580,6 +1592,8 @@ impl Default for SpMidiVst3 {
             last_process_time: None,
             render_playhead: 0,
             render_origin: None,
+            render_generation: 0,
+            host_offline: false,
             editor_state: EguiEditorState::from_size(MIN_WINDOW_SIZE, INITIAL_ZOOM_FACTOR),
             repaint_notifier: RepaintNotifier::new(),
         }
@@ -1587,6 +1601,41 @@ impl Default for SpMidiVst3 {
 }
 
 impl SpMidiVst3 {
+    /// Release the notes of the previous stream once the worker has moved on to
+    /// a new one.
+    fn follow_stream(&mut self, context: &mut impl ProcessContext<Self>) {
+        let shared_stream = self.shared.active_stream.load(Ordering::Acquire);
+        let shared_voices = self
+            .shared
+            .voice_count
+            .load(Ordering::Acquire)
+            .clamp(1, MAX_VOICES as u8);
+        if shared_stream != self.active_stream || shared_voices != self.active_voice_count {
+            cancel_voices(
+                context,
+                0,
+                &mut self.active_voices,
+                self.last_output_channel,
+            );
+            self.active_stream = shared_stream;
+            self.active_voice_count = shared_voices;
+        }
+    }
+
+    /// Where the render clock meets the generator's ticks, worked out once per
+    /// generator session.
+    fn render_origin(&mut self, start: u64, host_start: u64, rate: f64) -> (u64, u64) {
+        let generation = self.shared.generation.load(Ordering::SeqCst);
+        if generation != self.render_generation {
+            self.render_generation = generation;
+            self.render_origin = None;
+        }
+        let anchor = self.shared.anchor_samples.load(Ordering::Acquire);
+        *self
+            .render_origin
+            .get_or_insert_with(|| (start, playhead_tick(host_start, anchor, rate)))
+    }
+
     /// Emit every ring event due in `[start, end]`. This is called once during
     /// normal playback and repeatedly while an offline render waits for the
     /// worker; draining while waiting is what keeps the ring from deadlocking.
@@ -1764,6 +1813,7 @@ impl Plugin for SpMidiVst3 {
         self.last_process_time = None;
         self.render_playhead = 0;
         self.render_origin = None;
+        self.host_offline = buffer_config.process_mode == ProcessMode::Offline;
         // A host may activate again without deactivating first. The old worker
         // has to stop before the reset: two workers would both write to the
         // single-producer ring, and the reset clears the ring under it.
@@ -1834,22 +1884,7 @@ impl Plugin for SpMidiVst3 {
 
         // The worker restarts all stacked voices together. Cancel notes from
         // the previous session before consuming events from the new stream.
-        let shared_stream = self.shared.active_stream.load(Ordering::Acquire);
-        let shared_voices = self
-            .shared
-            .voice_count
-            .load(Ordering::Acquire)
-            .clamp(1, MAX_VOICES as u8);
-        if shared_stream != self.active_stream || shared_voices != self.active_voice_count {
-            cancel_voices(
-                context,
-                0,
-                &mut self.active_voices,
-                self.last_output_channel,
-            );
-            self.active_stream = shared_stream;
-            self.active_voice_count = shared_voices;
-        }
+        self.follow_stream(context);
 
         // Publish the transport once per buffer. Standalone mode is treated as
         // free-running so the embedded model still plays without a DAW.
@@ -2026,16 +2061,11 @@ impl Plugin for SpMidiVst3 {
         // real time. Keep the generator's tick timeline, but restart the audible
         // sample timeline at frame 0 so events are spaced across the render
         // instead of being stamped at frame 0 with zero-length notes.
-        let (start, end, end_tick, target_tick, origin_sample, origin_tick) = if offline {
-            let origin = *self.render_origin.get_or_insert_with(|| {
-                let host_start = pos_samples.unwrap_or(self.playhead as i64).max(0) as u64;
-                let stream_anchor = self.shared.anchor_samples.load(Ordering::Acquire);
-                (
-                    self.render_playhead,
-                    playhead_tick(host_start, stream_anchor, rate),
-                )
-            });
-            let (origin_sample, origin_tick) = origin;
+        let (start, end, mut end_tick, target_tick, mut origin_sample, mut origin_tick) = if offline
+        {
+            let host_start = pos_samples.unwrap_or(self.playhead as i64).max(0) as u64;
+            let (origin_sample, origin_tick) =
+                self.render_origin(self.render_playhead, host_start, rate);
             let start = self.render_playhead;
             self.render_playhead = start.saturating_add(samples as u64);
             self.playhead = self.render_playhead;
@@ -2093,10 +2123,41 @@ impl Plugin for SpMidiVst3 {
         // push-based loop, the worker only generates to the tick we ask for and
         // the ring is drained on every wait iteration, so neither side can
         // block the other. Normal playback never takes this path.
+        //
+        // The wait has a limit. The host holds its locks meanwhile, and if the
+        // worker is too slow or has died the audio thread must still return.
         if offline {
-            while self.shared.generated_through.load(Ordering::SeqCst) < end_tick as i64 {
-                if self.shared.stop.load(Ordering::SeqCst) {
-                    return ProcessStatus::KeepAlive;
+            let host_start = pos_samples.unwrap_or(start as i64).max(0) as u64;
+            let limit = if self.host_offline {
+                RENDER_WAIT
+            } else {
+                BURST_WAIT
+            };
+            let deadline = Instant::now() + limit;
+            loop {
+                // The worker may restart its stream while we wait. That moves
+                // the anchor and clears the target, so follow it and ask again.
+                // Waiting for the old target would never end.
+                if self.shared.generation.load(Ordering::SeqCst) != self.render_generation {
+                    self.follow_stream(context);
+                    let (sample, tick) = self.render_origin(start, host_start, rate);
+                    origin_sample = sample as i64;
+                    origin_tick = tick;
+                    end_tick = tick.saturating_add(playhead_tick(end, origin_sample, rate));
+                    let horizon = end.saturating_add(lookahead_samples(
+                        self.sample_rate,
+                        self.params.lookahead.value(),
+                    ));
+                    let target = tick.saturating_add(playhead_tick(horizon, origin_sample, rate));
+                    self.shared
+                        .target_tick
+                        .store(target as i64, Ordering::SeqCst);
+                }
+                if self.shared.generated_through.load(Ordering::SeqCst) >= end_tick as i64
+                    || self.shared.stop.load(Ordering::SeqCst)
+                    || Instant::now() >= deadline
+                {
+                    break;
                 }
                 self.emit_due_events(
                     context,

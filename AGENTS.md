@@ -111,6 +111,7 @@ web/                   the browser page: worker.js runs the model, app.js schedu
 .github/workflows/     plugin.yml (tests, Linux/Windows/macOS bundles, releases on v* tags),
                        web.yml (wasm build, Pages from main)
 vendor/femto-gpt/      minimal femtoGPT fork
+vendor/nice-plug/      nice-plug 0.4.2 with two fixes, see SP-MIDI-PATCHES.md there
 scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, sample-stats.py,
                        build-plugin.sh, bundle-plugin.sh, install-models.sh, train-drums-full.sh,
                        train-melodic.sh, train-transformers.sh, gpu-benchmark.sh,
@@ -136,11 +137,14 @@ cargo test --release --features cuda --target-dir target/cuda   # needs an NVIDI
 cargo fmt -p sp-midi             # format the crate, not vendor/
 ```
 
-The plugin takes nice-plug from crates.io, so it builds anywhere with the
+The plugin uses the patched nice-plug in `vendor/`, so it builds anywhere with the
 Linux packages listed in `.github/workflows/plugin.yml`:
 `cargo test --release --manifest-path plugin/sp-midi-vst3/Cargo.toml`, then
-`scripts/bundle-plugin.sh` for bundles. Nobody can try it in a DAW from a
-cloud session, so say so when plugin behaviour changes.
+`scripts/bundle-plugin.sh` for bundles. `scripts/host-test.sh` runs
+the built plugin in a small VST3 host (`examples/vst3_host/`) that does what
+Reaper does when routing changes; run it after touching `process` or
+`activate`. Nobody can try it in a DAW from a cloud session, so say so when
+plugin behaviour changes.
 
 The wasm crate tests natively (`cargo test --release --manifest-path
 wasm/Cargo.toml`). Building it for the browser needs the
@@ -177,6 +181,9 @@ slower.
   or drop it while active, so `SpMidiVst3::stop_worker` runs in `activate`,
   `deactivate` and `Drop`. Before that, a second activation left two workers
   writing to the ring.
+- `process` in the plugin must never wait without a limit. Reaper computes
+  playback ahead in bursts, which looks like an offline render, and the wait
+  for the generator could last forever if the stream restarted during it.
 - awk and printf follow the locale. Danny's PC uses a decimal comma, so scripts
   that do sums need `export LC_ALL=C`.
 
