@@ -2213,6 +2213,29 @@ mod tests {
         BOS_ID, DURATION_ID_START, NOTE_ID_START, PAD_ID, REST_ID, VELOCITY_ID_START, VOCAB_SIZE,
     };
 
+    /// profile.ttl describes every parameter and nothing else.
+    #[test]
+    fn profile_lists_every_parameter() {
+        let source = include_str!("lib.rs");
+        let mut ids: Vec<&str> = source
+            .lines()
+            .skip_while(|line| !line.starts_with("struct PluginParams"))
+            .take_while(|line| *line != "}")
+            .filter_map(|line| line.trim().strip_prefix("#[id = \""))
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        let profile = include_str!("../profile.ttl");
+        let mut symbols: Vec<&str> = profile
+            .split("trn:symbol \"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        ids.sort_unstable();
+        symbols.sort_unstable();
+        assert_eq!(ids.len(), 21);
+        assert_eq!(ids, symbols);
+    }
+
     /// Dropping the plugin, even without deactivating, stops its worker.
     #[test]
     fn dropping_the_plugin_stops_its_worker() {

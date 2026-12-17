@@ -27,3 +27,4 @@ rustc-ice-*.txt
 
 # wasm-bindgen output, built by CI for the web page
 web/pkg
+web/profile.ttl

@@ -103,7 +103,8 @@ src/
   infill.rs        rule-based infill (Euclidean fills), library only
   metrics.rs       musical metrics
   extract.rs, manifest.rs   corpus preparation and splits
-plugin/sp-midi-vst3/   the VST3/CLAP plugin (nice-plug), embeds four checkpoints from assets/
+plugin/sp-midi-vst3/   the VST3/CLAP plugin (nice-plug), embeds four checkpoints from assets/;
+                       profile.ttl describes it for other tools, see README.agents.md
                        (drums and melodic, transformer and LSTM), picked by Part and Model
 wasm/                  wasm-bindgen wrapper (Generator) for the browser, own Cargo.lock
 web/                   the browser page: worker.js runs the model, app.js schedules, drums.js and
@@ -184,6 +185,9 @@ slower.
 - `process` in the plugin must never wait without a limit. Reaper computes
   playback ahead in bursts, which looks like an offline render, and the wait
   for the generator could last forever if the stream restarted during it.
+- A new or renamed plugin parameter needs a `trn:parameter` entry in
+  `plugin/sp-midi-vst3/profile.ttl`; `profile_lists_every_parameter` fails
+  until it has one.
 - awk and printf follow the locale. Danny's PC uses a decimal comma, so scripts
   that do sums need `export LC_ALL=C`.
 

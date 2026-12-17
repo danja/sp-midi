@@ -353,3 +353,6 @@ suit periodic data. The candle core makes each a contained change in
   more, fewer or missing channels. Both fixed. The slowest call in bursts is
   25 ms, and 54 ms on one core shared with seven busy loops. Not yet
   confirmed in Reaper.
+- 2026-12-17: a trn: profile for the plugin (plugin/sp-midi-vst3/profile.ttl, the
+  downspout pattern), README.agents.md, and the profile served on the GitHub page.
+  A test keeps its parameter list the same as the plugin's.

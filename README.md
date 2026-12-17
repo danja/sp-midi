@@ -172,7 +172,7 @@ The design notes and experiment write-ups are indexed in
 cores in `docs/model-core.md`, density in `docs/density.md`, and the plugin
 runtime in `docs/runtime.md`. The plan with its progress log is
 [improve-plan.md](improve-plan.md), and [commands.md](commands.md) lists what
-to run next. AI assistants should start with [AGENTS.md](AGENTS.md). Docs
+to run next. AI assistants should start with [AGENTS.md](AGENTS.md). Tools that read plugin descriptions should start with [README.agents.md](README.agents.md), which points to the Turtle profile in `plugin/sp-midi-vst3/profile.ttl`. Docs
 follow [docs/danify.md](docs/danify.md).
 
 MIT licensed.

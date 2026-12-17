@@ -1,0 +1,79 @@
+@prefix trn:  <http://purl.org/stuff/transmissions/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+@prefix pu:   <http://purl.org/stuff/plugin-universe/> .
+
+## Profile of the Stochastic Parrot plugin, in the trn: vocabulary used by the
+## downspout plugins (http://purl.org/stuff/transmissions/). The subject is the
+## project's homepage, as plugin-universe asks. A test in src/lib.rs checks
+## that every trn:symbol here is a parameter id of the plugin and the other way
+## round. Published at https://danja.github.io/sp-midi/profile.ttl.
+
+<https://github.com/danja/sp-midi> a trn:PluginProfile ;
+    rdfs:label "Stochastic Parrot" ;
+    rdfs:comment """MIDI generator that plays drum or melodic parts from small neural networks
+trained on the Lakh MIDI Dataset and embedded in the plugin. Part picks drums or melodic, and
+Model picks a transformer or an LSTM, so there are four networks. The drum models were trained
+on 110,000 drum parts, the melodic ones on single instruments from 20,000 songs. Generation runs
+on the CPU in a background thread, ahead of the playhead. It follows the host's tempo and bar
+position, or free-runs at its own tempo. Notes from the host can seed the next phrase. Density
+makes the model itself play busier or sparser, and Voice Stack plays up to four independent
+parts on consecutive channels. Its stereo audio output is a silent compatibility stub.""" ;
+    trn:bundleName "sp-midi.vst3" ;
+    trn:vstClassId "53504D49444930303030303030303030" ;
+    trn:vendor "danja" ;
+    foaf:homepage <https://github.com/danja/sp-midi> ;
+    rdfs:seeAlso <https://danja.github.io/sp-midi/about.html>, <https://danja.github.io/sp-midi/> ;
+    trn:format trn:VST3, trn:CLAP ;
+    trn:role trn:MidiGenerator ;
+    trn:produces trn:Midi, trn:DrumMidi, trn:MelodyMidi ;
+    trn:accepts trn:Midi ;
+    pu:supportedPlatform pu:Linux, pu:Windows, pu:MacOS ;
+    trn:caution """The stereo audio output is silent: connect the MIDI output to an instrument. Drums
+come out on Output Channel 1 by default, not General MIDI channel 10. It does not respond to
+Conductor CCs. Generation uses the CPU; on a slow machine notes can arrive late, and a
+render waits for the generator. The Windows and macOS builds come from CI and have not been
+tried in a host; the Linux build is tested in Reaper.""" ;
+
+    trn:parameter [ rdfs:label "Part" ; trn:symbol "part" ; trn:range "Drums, Melodic" ;
+                    rdfs:comment "Which kind of part to generate. Changing it restarts the parts." ] ;
+    trn:parameter [ rdfs:label "Model" ; trn:symbol "model" ; trn:range "Transformer, LSTM" ;
+                    rdfs:comment "Which network generates. The LSTM holds a groove better, the transformer varies more." ] ;
+    trn:parameter [ rdfs:label "Transport Sync" ; trn:symbol "transport_sync" ; trn:range "Off, On" ;
+                    rdfs:comment "On (default): play while the host plays, at its tempo and bar position. Off: free-run at Tempo." ] ;
+    trn:parameter [ rdfs:label "Tempo" ; trn:symbol "tempo" ; trn:range "40-240 BPM" ;
+                    rdfs:comment "Used only when Transport Sync is off or the host gives no tempo. Default 120." ] ;
+    trn:parameter [ rdfs:label "Temperature" ; trn:symbol "temperature" ; trn:range "0.1-1.5" ;
+                    rdfs:comment "Sampling temperature. Lower is safer and more repetitive, higher more surprising. Default 0.9." ] ;
+    trn:parameter [ rdfs:label "Top K" ; trn:symbol "top_k" ; trn:range "0-167" ;
+                    rdfs:comment "Sample only from this many most likely tokens; 0 is no limit. Default 40." ] ;
+    trn:parameter [ rdfs:label "Top P" ; trn:symbol "top_p" ; trn:range "0-1" ;
+                    rdfs:comment "Nucleus sampling cut-off. Default 0.92." ] ;
+    trn:parameter [ rdfs:label "Repetition Penalty" ; trn:symbol "repetition_penalty" ; trn:range "1-1.5" ;
+                    rdfs:comment "Discourages tokens already used. 1.0 suits drums, which need repetition. Default 1.08." ] ;
+    trn:parameter [ rdfs:label "Seed" ; trn:symbol "seed" ; trn:range "0-9999" ;
+                    rdfs:comment "Random seed. Changing it restarts the parts. Default 42." ] ;
+    trn:parameter [ rdfs:label "Density" ; trn:symbol "density" ; trn:range "-1-1" ;
+                    rdfs:comment "0 (default) plays as the model likes. Above 0 caps note and rest lengths, so it plays busier; below 0 sets a shortest length, so it plays sparser. The model still picks every note." ] ;
+    trn:parameter [ rdfs:label "Voice Stack" ; trn:symbol "voice_stack" ; trn:range "1-4" ;
+                    rdfs:comment "Independent parts played together, each on the next MIDI channel up from Output Channel. Default 2." ] ;
+    trn:parameter [ rdfs:label "Self Feedback" ; trn:symbol "self_feedback" ; trn:range "Off, On" ;
+                    rdfs:comment "On (default): each phrase continues from the last. Off: each starts afresh." ] ;
+    trn:parameter [ rdfs:label "Model Velocity" ; trn:symbol "model_velocity" ; trn:range "Off, On" ;
+                    rdfs:comment "On (default): play the velocities the model picks, scaled by Velocity. Off: every note at Velocity." ] ;
+    trn:parameter [ rdfs:label "Velocity" ; trn:symbol "velocity" ; trn:range "0-1" ;
+                    rdfs:comment "Output velocity, or the scale on the model's velocities. Default 1." ] ;
+    trn:parameter [ rdfs:label "Chunk Size" ; trn:symbol "chunk_size" ; trn:range "16-128" ;
+                    rdfs:comment "Tokens generated per step of the background thread. Default 64." ] ;
+    trn:parameter [ rdfs:label "Lookahead" ; trn:symbol "lookahead" ; trn:range "0.05-1 s" ;
+                    rdfs:comment "How far ahead of the playhead notes are generated. Raise it if notes arrive late. Default 0.35." ] ;
+    trn:parameter [ rdfs:label "MIDI Trigger" ; trn:symbol "midi_trigger" ; trn:range "Off, On" ;
+                    rdfs:comment "On (default): a note from the host seeds the next phrase with that note." ] ;
+    trn:parameter [ rdfs:label "MIDI Thru" ; trn:symbol "midi_thru" ; trn:range "Off, On" ;
+                    rdfs:comment "Pass the host's notes on to the output channel as well. Default off." ] ;
+    trn:parameter [ rdfs:label "Velocity Gate" ; trn:symbol "velocity_gate" ; trn:range "0-127" ;
+                    rdfs:comment "Host notes quieter than this don't trigger. Default 1." ] ;
+    trn:parameter [ rdfs:label "Input Channel" ; trn:symbol "input_channel" ; trn:range "1-16" ;
+                    rdfs:comment "Channel that host notes are read from. Default 1." ] ;
+    trn:parameter [ rdfs:label "Output Channel" ; trn:symbol "output_channel" ; trn:range "1-16" ;
+                    rdfs:comment "Channel of the first voice; stacked voices use the next ones, wrapping after 16. Default 1." ] .

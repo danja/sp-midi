@@ -37,6 +37,7 @@ jobs:
           cargo build --release --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml
           wasm-bindgen --target web --no-typescript --out-dir web/pkg \
             wasm/target/wasm32-unknown-unknown/release/sp_midi_wasm.wasm
+          cp plugin/sp-midi-vst3/profile.ttl web/profile.ttl
           ls -la web web/pkg
       - uses: actions/setup-node@v4
         with:
