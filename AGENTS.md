@@ -186,6 +186,11 @@ slower.
 - `process` in the plugin must never wait without a limit. Reaper computes
   playback ahead in bursts, which looks like an offline render, and the wait
   for the generator could last forever if the stream restarted during it.
+- Stacked voices generate the same number of tokens per chunk, which can be
+  bars apart in time. The note ring is read in order, so a voice far ahead
+  used to hold back the others' notes and they came out late in clumps. The
+  worker now only generates voices behind the target and holds events past
+  the slowest voice until every voice has reached them.
 - A new or renamed plugin parameter needs a `trn:parameter` entry in
   `plugin/sp-midi-vst3/profile.ttl`; `profile_lists_every_parameter` fails
   until it has one.

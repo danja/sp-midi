@@ -135,7 +135,17 @@ the plugin's default of 1.08, but 1.0 follows the input better on every model.
 Input on and plays a groove of hats on eighths, kick and snare. In one short
 run (about 4 bars), 72 of the output notes were on those three drums against
 55 with Follow Input off. That's one run and only shows it's wired up; the
-table above is the measurement. It hasn't been tried in a DAW yet.
+table above is the measurement.
+
+In REAPER (driven through reapy), a groove of ride on eighths, kick and
+rimshot was sent from one track to the plugin on another and the plugin's MIDI
+output recorded. Single runs vary a lot: one LSTM run went from 29% of its
+notes on the input's three drums to 58% with Follow Input on, another played
+mostly the second ride cymbal (59) instead, and the transformer moved from 35%
+to 41% over 28 bars. Those runs also showed a separate fault: with two stacked
+voices, one voice could run bars ahead of the other, and because the note ring
+is read in order the other voice's notes came out late in clumps. That is
+fixed (see AGENTS.md); the REAPER runs above were before the fix.
 
 To rerun:
 

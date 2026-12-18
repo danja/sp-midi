@@ -425,8 +425,8 @@ pub fn main() {
                     std::thread::sleep(Duration::from_millis(3));
                 }
             }
-            // Follow Input on, with a drum groove played in: kick and snare
-            // on alternate beats, hats on eighths. At 120 BPM an eighth is
+            // Follow Input on, with a drum groove played in: kick and rimshot
+            // on alternate beats, ride on eighths. At 120 BPM an eighth is
             // 12,000 samples.
             "follow" | "groove" => {
                 host.set_param("Follow Input", if scenario == "follow" { 1.0 } else { 0.0 });
@@ -439,10 +439,10 @@ pub fn main() {
                             continue;
                         }
                         let eighth = sample / 12_000;
-                        let mut pitches = vec![42];
+                        let mut pitches = vec![51];
                         match eighth % 4 {
                             0 => pitches.push(36),
-                            2 => pitches.push(38),
+                            2 => pitches.push(37),
                             _ => {}
                         }
                         for pitch in pitches {

@@ -365,3 +365,6 @@ suit periodic data. The candle core makes each a contained change in
   anchoring the input helps the LSTMs over 16 bars; penalty 1.0 helps every
   model. Follow Input added to the plugin, off by default, with a host-test
   scenario.
+- 2026-12-18: stacked voices no longer drift apart. A voice that ran bars ahead
+  held back the other voice's notes in the ring; the worker now waits for the
+  slowest voice. The host render scenario sends 842 events against 405.

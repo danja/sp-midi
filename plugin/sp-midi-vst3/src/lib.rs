@@ -788,6 +788,10 @@ fn generation_worker(
     let mut last_control = shared.control.load(Ordering::SeqCst);
     let mut last_transport_revision = shared.transport_revision.load(Ordering::SeqCst);
     let mut input = InputHistory::new();
+    // Events past the slowest voice, kept until every voice has reached them.
+    // The audio thread reads the ring in order and stops at the first event
+    // not yet due, so an event pushed ahead of an earlier one delays it.
+    let mut held: Vec<PendingEvent> = Vec::new();
     let mut codec = model.config().codec();
 
     restart_session(
@@ -864,6 +868,7 @@ fn generation_worker(
             );
             // The new session has a new tick timeline.
             input.clear();
+            held.clear();
         } else if control_changed && !following {
             // A host NoteOn seeds the next chunk but must not throw away notes
             // already queued for the current one.
@@ -965,6 +970,13 @@ fn generation_worker(
         // Each stacked voice gets its own model call and decoder. Their events
         // are converted to the shared tick timeline before being merged.
         for (voice_index, stream) in streams.iter().enumerate() {
+            // A voice already past the target waits for the others. Without
+            // this a voice that rests a lot runs bars ahead of the rest.
+            if stream.global_tick() as i64 > target_tick {
+                next_generated.push(stream.generated.clone());
+                next_prompts.push(stream.prompt.clone());
+                continue;
+            }
             let skip = Cell::new(stream.prompt.len());
             let start_offset = stream.tick_offset.get();
             let raw: RefCell<Vec<MusicEvent>> = RefCell::new(Vec::new());
@@ -1123,10 +1135,19 @@ fn generation_worker(
         }
 
         // Global tick order is what makes the stacked voices line up as a
-        // chord/groove instead of arriving in generation order.
-        pending.sort_by_key(|event| (event.tick, event.voice));
+        // chord/groove instead of arriving in generation order. Only events up
+        // to the slowest voice can be queued: a later chunk of that voice may
+        // still add earlier ones.
+        held.extend(pending);
+        held.sort_by_key(|event| (event.tick, event.voice));
+        let through = streams
+            .iter()
+            .map(|stream| stream.global_tick())
+            .min()
+            .unwrap_or(0);
+        let ready = held.partition_point(|event| event.tick <= through);
         let mut enqueued = true;
-        for event in pending {
+        for event in held.drain(..ready) {
             if shared.stop.load(Ordering::SeqCst)
                 || shared.generation.load(Ordering::SeqCst) != base_generation
             {
