@@ -147,6 +147,22 @@ voices, one voice could run bars ahead of the other, and because the note ring
 is read in order the other voice's notes came out late in clumps. That is
 fixed (see AGENTS.md); the REAPER runs above were before the fix.
 
+After the fix, 24 bars per run, counting from bar 5, share of output notes on
+the input's three drums:
+
+| Model, seed | Follow Input off | Follow Input on |
+|---|---|---|
+| transformer, 42 | 22% | 53% |
+| transformer, 777 | 35% | 19% |
+| LSTM, 42 | 41% | 70% |
+| LSTM, 777 | 24% | 32% |
+
+Three of four runs move toward the input; the other one played cabasa and
+tambourine (69, 54), which the drum models tend to put with a ride pattern.
+Playing the same drums is only part of following a style, and four runs are
+few, so the held-out tables above are the measurement; these show it works in
+a host.
+
 To rerun:
 
 ```sh
