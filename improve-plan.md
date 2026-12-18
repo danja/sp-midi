@@ -368,3 +368,6 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-18: stacked voices no longer drift apart. A voice that ran bars ahead
   held back the other voice's notes in the ring; the worker now waits for the
   slowest voice. The host render scenario sends 842 events against 405.
+- 2026-12-18: nice-plug's VST3 process no longer panics when the host
+  activates the plugin on another thread at the same time (vendor patch). The
+  race host scenario aborted 4 runs in 20 before, 0 in 40 after.

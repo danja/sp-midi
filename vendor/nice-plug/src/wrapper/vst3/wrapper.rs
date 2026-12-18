@@ -1418,7 +1418,13 @@ impl<P: Vst3Plugin> IAudioProcessorTrait for Wrapper<P> {
 
                     // The buffer manager preallocated buffer slices for all the IO and storage for
                     // any axuiliary inputs.
-                    let mut buffer_manager = self.inner.buffer_manager.borrow_mut();
+                    // sp-midi patch: a host that activates the plugin on another thread
+                    // while this runs makes `setActive` hold the buffers to reallocate them.
+                    // `borrow_mut` then panicked, and a panic here aborts the host. Skip the
+                    // block instead, as for the plugin lock below.
+                    let Ok(mut buffer_manager) = self.inner.buffer_manager.try_borrow_mut() else {
+                        return kResultFalse;
+                    };
                     let buffers = unsafe {
                         buffer_manager.create_buffers(block_start, block_len, |buffer_source| {
                             if data.numOutputs > 0

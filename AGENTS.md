@@ -113,7 +113,7 @@ web/                   the browser page: worker.js runs the model, app.js schedu
 .github/workflows/     plugin.yml (tests, Linux/Windows/macOS bundles, releases on v* tags),
                        web.yml (wasm build, Pages from main)
 vendor/femto-gpt/      minimal femtoGPT fork
-vendor/nice-plug/      nice-plug 0.4.2 with two fixes, see SP-MIDI-PATCHES.md there
+vendor/nice-plug/      nice-plug 0.4.2 with three fixes, see SP-MIDI-PATCHES.md there
 scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, sample-stats.py,
                        build-plugin.sh, bundle-plugin.sh, install-models.sh, train-drums-full.sh,
                        train-melodic.sh, train-transformers.sh, gpu-benchmark.sh,
@@ -191,6 +191,10 @@ slower.
   used to hold back the others' notes and they came out late in clumps. The
   worker now only generates voices behind the target and holds events past
   the slowest voice until every voice has reached them.
+- nice-plug's VST3 `process` panicked ("already mutably borrowed") when the
+  host called `setActive` on another thread at the same moment, which aborts
+  the host. The race host scenario hit it about one run in five; it can pass
+  several times in a row, so run it more than once after touching the wrapper.
 - A new or renamed plugin parameter needs a `trn:parameter` entry in
   `plugin/sp-midi-vst3/profile.ttl`; `profile_lists_every_parameter` fails
   until it has one.
