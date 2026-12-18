@@ -77,6 +77,8 @@ stuck on one drum.
 | Tempo | 120 BPM | used when not synced |
 | MIDI Trigger | on | an incoming note seeds the next phrase |
 | MIDI Thru | off | pass incoming notes to the output |
+| Follow Input | off | the last bars played in become the prompt, so the output carries on in their style ([docs/style.md](docs/style.md)) |
+| Follow Bars | 2 | 1-4 bars of input in that prompt |
 | Self Feedback | on | each phrase carries on from the last one |
 | Input Channel | 1 | channel for triggers and thru |
 | Output Channel | 1 | channel for generated notes |

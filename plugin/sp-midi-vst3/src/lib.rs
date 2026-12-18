@@ -19,6 +19,7 @@ use nice_plug_egui::{
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use sp_midi::density::{DensityMode, DensityShaping};
+use sp_midi::follow::{anchored_tail, input_prompt, InputHistory, BAR};
 use sp_midi::nn::embedded::EmbeddedModel;
 use sp_midi::runtime::{
     sample_next_token_shaped, MusicEvent, MusicEventKind, SamplingOptions, StreamingDecoder,
@@ -126,6 +127,9 @@ impl Choice {
 const TICKS_PER_QUARTER: f64 = 96.0;
 const CHUNK_TOKENS_DEFAULT: usize = 64;
 const RING_CAPACITY: usize = 4096;
+const INPUT_CAPACITY: usize = 512;
+/// Incoming notes kept from one process call for Follow Input; more are dropped.
+const INPUT_PER_BLOCK: usize = 128;
 const MAX_VOICES: usize = 4;
 const NO_TRIGGER: u8 = u8::MAX;
 /// Longest a process call waits for the generator when the host has said it is
@@ -212,6 +216,16 @@ struct RingEvent {
     kind: RingEventKind,
 }
 
+/// A note played into the plugin. `velocity` 0 is a note-off.
+#[derive(Clone, Copy, Debug)]
+struct InputEvent {
+    /// The session (`Shared::generation`) whose tick timeline `tick` is on.
+    generation: u64,
+    tick: u64,
+    key: u8,
+    velocity: u8,
+}
+
 /// An event decoded during one inference chunk, before it is ordered and queued.
 #[derive(Clone, Copy, Debug)]
 struct PendingEvent {
@@ -224,21 +238,27 @@ struct PendingEvent {
 /// A single-producer/single-consumer ring with monotonic sequence numbers. The
 /// worker may push while the audio callback peeks or pops; no locks or heap
 /// operations are involved.
-struct Ring {
-    slots: UnsafeCell<[MaybeUninit<RingEvent>; RING_CAPACITY]>,
+struct Ring<T: Copy, const N: usize> {
+    slots: UnsafeCell<[MaybeUninit<T>; N]>,
     head: AtomicU64,
     tail: AtomicU64,
 }
 
 // Safety: only the worker touches `tail` and only the audio callback touches
 // `head`; accesses to the slots are ordered by the head/tail atomics.
-unsafe impl Send for Ring {}
-unsafe impl Sync for Ring {}
+unsafe impl<T: Copy + Send, const N: usize> Send for Ring<T, N> {}
+unsafe impl<T: Copy + Send, const N: usize> Sync for Ring<T, N> {}
 
-impl Ring {
+/// Generated notes, worker to audio thread.
+type EventRing = Ring<RingEvent, RING_CAPACITY>;
+
+/// Notes played into the plugin, audio thread to worker, for Follow Input.
+type InputRing = Ring<InputEvent, INPUT_CAPACITY>;
+
+impl<T: Copy, const N: usize> Ring<T, N> {
     fn new() -> Self {
         Self {
-            slots: UnsafeCell::new([const { MaybeUninit::uninit() }; RING_CAPACITY]),
+            slots: UnsafeCell::new([const { MaybeUninit::uninit() }; N]),
             head: AtomicU64::new(0),
             tail: AtomicU64::new(0),
         }
@@ -254,31 +274,29 @@ impl Ring {
         self.tail.load(Ordering::Acquire) - self.head.load(Ordering::Acquire)
     }
 
-    fn push(&self, event: RingEvent) -> bool {
+    fn push(&self, event: T) -> bool {
         let tail = self.tail.load(Ordering::Relaxed);
-        if tail - self.head.load(Ordering::Acquire) >= RING_CAPACITY as u64 {
+        if tail - self.head.load(Ordering::Acquire) >= N as u64 {
             return false;
         }
         // Safety: the slot at `tail % CAP` is currently unused.
         unsafe {
-            (*self.slots.get())[(tail % RING_CAPACITY as u64) as usize].write(event);
+            (*self.slots.get())[(tail % N as u64) as usize].write(event);
         }
         self.tail.store(tail + 1, Ordering::Release);
         true
     }
 
-    fn peek(&self) -> Option<RingEvent> {
+    fn peek(&self) -> Option<T> {
         let head = self.head.load(Ordering::Relaxed);
         if head == self.tail.load(Ordering::Acquire) {
             return None;
         }
         // Safety: the slot is initialized before `tail` was released.
-        Some(unsafe {
-            (*self.slots.get())[(head % RING_CAPACITY as u64) as usize].assume_init_read()
-        })
+        Some(unsafe { (*self.slots.get())[(head % N as u64) as usize].assume_init_read() })
     }
 
-    fn pop(&self) -> Option<RingEvent> {
+    fn pop(&self) -> Option<T> {
         let event = self.peek()?;
         self.head
             .store(self.head.load(Ordering::Relaxed) + 1, Ordering::Release);
@@ -287,7 +305,15 @@ impl Ring {
 }
 
 struct Shared {
-    ring: Ring,
+    ring: EventRing,
+    /// Notes played in, stamped with the stream tick they were heard at.
+    input: InputRing,
+    /// Stream tick the audio thread has heard input up to, and the session
+    /// (`generation`) those ticks belong to. -1 before the first block.
+    heard_tick: AtomicI64,
+    heard_generation: AtomicU64,
+    /// The last chunk's prompt came from the input (Follow Input).
+    following: AtomicBool,
     /// Samples since activation, published by the audio callback.
     playhead: AtomicU64,
     /// Audio sample corresponding to tick zero of the current stream (-1 unset).
@@ -343,7 +369,11 @@ struct Shared {
 impl Shared {
     fn new() -> Self {
         let shared = Self {
-            ring: Ring::new(),
+            ring: EventRing::new(),
+            input: InputRing::new(),
+            heard_tick: AtomicI64::new(-1),
+            heard_generation: AtomicU64::new(0),
+            following: AtomicBool::new(false),
             playhead: AtomicU64::new(0),
             origin: AtomicI64::new(-1),
             control: AtomicU64::new(0),
@@ -376,6 +406,10 @@ impl Shared {
 
     fn reset(&self) {
         self.ring.clear();
+        self.input.clear();
+        self.heard_tick.store(-1, Ordering::SeqCst);
+        self.heard_generation.store(0, Ordering::SeqCst);
+        self.following.store(false, Ordering::SeqCst);
         self.playhead.store(0, Ordering::SeqCst);
         self.origin.store(-1, Ordering::SeqCst);
         self.control.store(0, Ordering::SeqCst);
@@ -446,6 +480,12 @@ struct PluginParams {
     midi_trigger: BoolParam,
     #[id = "midi_thru"]
     midi_thru: BoolParam,
+    /// Use the last bars played in as the prompt, so the output carries on in
+    /// their style. Off keeps the one-note trigger.
+    #[id = "follow_input"]
+    follow_input: BoolParam,
+    #[id = "follow_bars"]
+    follow_bars: IntParam,
     #[id = "input_channel"]
     input_channel: IntParam,
     #[id = "output_channel"]
@@ -513,6 +553,8 @@ impl Default for PluginParams {
             .with_value_to_string(formatters::v2s_f32_rounded(2)),
             midi_trigger: BoolParam::new("MIDI Trigger", true),
             midi_thru: BoolParam::new("MIDI Thru", false),
+            follow_input: BoolParam::new("Follow Input", false),
+            follow_bars: IntParam::new("Follow Bars", 2, IntRange::Linear { min: 1, max: 4 }),
             input_channel: IntParam::new("Input Channel", 1, IntRange::Linear { min: 1, max: 16 }),
             output_channel: IntParam::new(
                 "Output Channel",
@@ -594,6 +636,9 @@ struct StreamState {
     decoder: RefCell<StreamingDecoder>,
     prompt: Vec<usize>,
     tick_offset: Cell<u64>,
+    /// Tokens this voice has generated since it last restarted, most recent
+    /// last. Follow Input puts the end of it after the input prompt.
+    generated: Vec<usize>,
 }
 
 impl StreamState {
@@ -602,12 +647,14 @@ impl StreamState {
             decoder: RefCell::new(StreamingDecoder::new()),
             prompt: vec![BOS_ID],
             tick_offset: Cell::new(0),
+            generated: Vec::new(),
         }
     }
 
     /// Restart this voice from `<BOS>`, optionally seeding the first note pair.
-    fn restart(&self, seed_note: Option<(u8, u8)>) -> Vec<usize> {
+    fn restart(&mut self, seed_note: Option<(u8, u8)>) -> Vec<usize> {
         self.decoder.replace(StreamingDecoder::new());
+        self.generated.clear();
         self.tick_offset.set(0);
         let mut prompt = vec![BOS_ID];
         if let Some((key, velocity)) = seed_note {
@@ -740,6 +787,8 @@ fn generation_worker(
     let mut next_voice = 0i32;
     let mut last_control = shared.control.load(Ordering::SeqCst);
     let mut last_transport_revision = shared.transport_revision.load(Ordering::SeqCst);
+    let mut input = InputHistory::new();
+    let mut codec = model.config().codec();
 
     restart_session(
         &shared,
@@ -776,6 +825,7 @@ fn generation_worker(
                 Ok(loaded) => {
                     eprintln!("sp-midi: switched to {}", choice.label());
                     model = loaded;
+                    codec = model.config().codec();
                 }
                 Err(error) => eprintln!("sp-midi: could not load {}: {error:#}", choice.label()),
             }
@@ -792,7 +842,10 @@ fn generation_worker(
             last_transport_revision = revision;
         }
 
-        let seed_note = if revision_changed || !params.midi_trigger.value() {
+        // Follow Input replaces the one-note seed once there is input to follow.
+        let follow = params.follow_input.value();
+        let following = follow && !input.is_empty();
+        let seed_note = if revision_changed || following || !params.midi_trigger.value() {
             None
         } else {
             let pitch = shared.trigger_pitch.load(Ordering::SeqCst);
@@ -809,7 +862,9 @@ fn generation_worker(
                 params.lookahead.value(),
                 seed_note,
             );
-        } else if control_changed {
+            // The new session has a new tick timeline.
+            input.clear();
+        } else if control_changed && !following {
             // A host NoteOn seeds the next chunk but must not throw away notes
             // already queued for the current one.
             seed_streams(&mut streams, seed_note);
@@ -836,6 +891,55 @@ fn generation_worker(
             continue;
         }
 
+        // Notes played in since the last chunk. Notes stamped in an earlier
+        // session are on another timeline and are dropped.
+        let session = shared.generation.load(Ordering::SeqCst);
+        while let Some(event) = shared.input.pop() {
+            if !follow || event.generation != session {
+                continue;
+            }
+            if event.velocity > 0 {
+                input.note_on(event.tick, event.key, event.velocity);
+            } else {
+                input.note_off(event.tick, event.key);
+            }
+        }
+        let heard = shared.heard_tick.load(Ordering::Acquire);
+        let mut from_input = false;
+        if follow && heard >= 0 && shared.heard_generation.load(Ordering::Acquire) == session {
+            let heard = heard as u64;
+            let bars = params.follow_bars.value().clamp(1, 4) as u32;
+            input.forget_before(heard.saturating_sub(8 * BAR));
+            if let Ok(codec) = codec.as_ref() {
+                let context = model.config().num_tokens;
+                for stream in streams.iter_mut() {
+                    // The input's last bars, moved on by whole bars to end
+                    // where this voice carries on, then the voice's own recent
+                    // tokens. Without input in the window the voice keeps its
+                    // usual prompt.
+                    let notes = input.window(stream.global_tick(), heard, bars);
+                    let length = BAR * u64::from(bars);
+                    if let Some(prompt) = input_prompt(codec.as_ref(), &notes, length, context) {
+                        let mut tokens = prompt.tokens;
+                        tokens.extend_from_slice(anchored_tail(&stream.generated, context));
+                        stream.prompt = tokens;
+                        from_input = true;
+                    }
+                }
+            }
+        }
+
+        if shared.following.swap(from_input, Ordering::Relaxed) != from_input {
+            eprintln!(
+                "sp-midi: {}",
+                if from_input {
+                    "following the input"
+                } else {
+                    "no input to follow"
+                }
+            );
+        }
+
         let sampling = SamplingOptions {
             temperature: params.temperature.value().clamp(0.1, 1.5),
             top_k: params.top_k.value().max(0) as usize,
@@ -855,6 +959,7 @@ fn generation_worker(
         let base_generation = shared.generation.load(Ordering::SeqCst);
         let mut pending: Vec<PendingEvent> = Vec::new();
         let mut next_prompts: Vec<Vec<usize>> = Vec::with_capacity(streams.len());
+        let mut next_generated: Vec<Vec<usize>> = Vec::with_capacity(streams.len());
         let aborted = Cell::new(false);
 
         // Each stacked voice gets its own model call and decoder. Their events
@@ -990,6 +1095,15 @@ fn generation_worker(
                 });
             }
 
+            next_generated.push(if saw_eos.get() {
+                Vec::new()
+            } else {
+                let mut tokens = stream.generated.clone();
+                tokens.extend_from_slice(&generated[stream.prompt.len().min(generated.len())..]);
+                let keep = tokens.len().saturating_sub(2 * model.config().num_tokens);
+                tokens.drain(..keep);
+                tokens
+            });
             next_prompts.push(if saw_eos.get() || !self_feedback {
                 vec![BOS_ID]
             } else {
@@ -1001,8 +1115,11 @@ fn generation_worker(
         if aborted.get() {
             continue;
         }
-        for (stream, prompt) in streams.iter_mut().zip(next_prompts) {
+        for ((stream, prompt), generated) in
+            streams.iter_mut().zip(next_prompts).zip(next_generated)
+        {
             stream.prompt = prompt;
+            stream.generated = generated;
         }
 
         // Global tick order is what makes the stacked voices line up as a
@@ -1279,7 +1396,14 @@ fn status_strip(ui: &mut egui::Ui, shared: &Shared) {
                 .color(TEXT),
             );
             ui.label(
-                RichText::new(format!("{voices} voices · stream {stream}"))
+                RichText::new(format!(
+                    "{voices} voices · stream {stream}{}",
+                    if shared.following.load(Ordering::Relaxed) {
+                        " · following input"
+                    } else {
+                        ""
+                    }
+                ))
                     .size(10.0)
                     .color(MUTED),
             );
@@ -1380,6 +1504,22 @@ impl NiceEguiApp for SpMidiEditor {
                         "MIDI Thru",
                         "monitor incoming notes to the output",
                         MAGENTA,
+                    );
+                    clock.add_space(5.0);
+                    toggle_card(
+                        clock,
+                        &setter,
+                        &self.params.follow_input,
+                        "Follow Input",
+                        "carry on in the style of the notes played in",
+                        ACCENT,
+                    );
+                    param_row(
+                        clock,
+                        &setter,
+                        &self.params.follow_bars,
+                        "Follow Bars",
+                        "how many of the last bars played make the prompt",
                     );
                     param_row(
                         clock,
@@ -1559,6 +1699,10 @@ pub struct SpMidiVst3 {
     render_generation: u64,
     /// The host has set its offline processing mode.
     host_offline: bool,
+    /// Notes played in during this block, `(timing, key, velocity)`, held
+    /// until the block's tick timeline is known. Velocity 0 is a note-off.
+    input_block: [(u32, u8, u8); INPUT_PER_BLOCK],
+    input_block_len: usize,
     editor_state: Arc<EguiEditorState>,
     repaint_notifier: RepaintNotifier,
     initial_editor: Option<SpMidiEditor>,
@@ -1594,6 +1738,8 @@ impl Default for SpMidiVst3 {
             render_origin: None,
             render_generation: 0,
             host_offline: false,
+            input_block: [(0, 0, 0); INPUT_PER_BLOCK],
+            input_block_len: 0,
             editor_state: EguiEditorState::from_size(MIN_WINDOW_SIZE, INITIAL_ZOOM_FACTOR),
             repaint_notifier: RepaintNotifier::new(),
         }
@@ -1738,6 +1884,44 @@ impl SpMidiVst3 {
 }
 
 impl SpMidiVst3 {
+    fn record_input(&mut self, timing: u32, key: u8, velocity: u8) {
+        if self.input_block_len < INPUT_PER_BLOCK && key <= 127 {
+            self.input_block[self.input_block_len] = (timing, key, velocity);
+            self.input_block_len += 1;
+        }
+    }
+
+    /// Stamp this block's input notes with stream ticks and hand them to the
+    /// worker. If the ring is full the notes are dropped; the audio thread
+    /// never waits for the worker here.
+    fn publish_input(
+        &mut self,
+        start: u64,
+        end_tick: u64,
+        origin_sample: i64,
+        origin_tick: u64,
+        rate: f64,
+    ) {
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        for &(timing, key, velocity) in &self.input_block[..self.input_block_len] {
+            let sample = start.saturating_add(u64::from(timing));
+            let tick = origin_tick.saturating_add(playhead_tick(sample, origin_sample, rate));
+            let _ = self.shared.input.push(InputEvent {
+                generation,
+                tick,
+                key,
+                velocity,
+            });
+        }
+        self.input_block_len = 0;
+        self.shared
+            .heard_generation
+            .store(generation, Ordering::Release);
+        self.shared
+            .heard_tick
+            .store(end_tick as i64, Ordering::Release);
+    }
+
     /// Stop the generator thread, if one is running, and wait for it.
     fn stop_worker(&mut self) {
         if let Some(handle) = self.worker.take() {
@@ -1860,6 +2044,8 @@ impl Plugin for SpMidiVst3 {
         let output_base = channel_number(self.params.output_channel.value());
         let output_channel = Channel::Number(output_base);
         let gate = self.params.velocity_gate.value();
+        let follow_input = self.params.follow_input.value();
+        self.input_block_len = 0;
 
         // Retrieving or changing a channel must not leave notes ringing on the
         // previous channel, so release them before applying the new routing.
@@ -2005,6 +2191,9 @@ impl Plugin for SpMidiVst3 {
                     if from_selected_channel && midi_trigger && vel_i32 >= gate {
                         self.shared.trigger(key_num, velocity);
                     }
+                    if from_selected_channel && follow_input && vel_i32 >= gate {
+                        self.record_input(timing, key_num, vel_i32.clamp(1, 127) as u8);
+                    }
                     if from_selected_channel && midi_thru && velocity > 0.0 {
                         let voice = VoiceID::ID(-1 - i32::from(key_num));
                         let _ = context.try_send_event(NoteEvent::NoteOn {
@@ -2024,6 +2213,9 @@ impl Plugin for SpMidiVst3 {
                     ..
                 } => {
                     let key_num = key.number().unwrap_or(60);
+                    if follow_input && channel_matches(channel, input_channel) {
+                        self.record_input(timing, key_num, 0);
+                    }
                     if channel_matches(channel, input_channel)
                         && self.thru_active[usize::from(key_num)]
                     {
@@ -2110,6 +2302,9 @@ impl Plugin for SpMidiVst3 {
             )
         };
         self.shared.playhead.store(self.playhead, Ordering::Release);
+        if follow_input {
+            self.publish_input(start, end_tick, origin_sample, origin_tick, rate);
+        }
 
         if !sync_active && self.shared.origin.load(Ordering::Acquire) < 0 {
             return ProcessStatus::KeepAlive;
@@ -2232,7 +2427,7 @@ mod tests {
             .collect();
         ids.sort_unstable();
         symbols.sort_unstable();
-        assert_eq!(ids.len(), 21);
+        assert_eq!(ids.len(), 23);
         assert_eq!(ids, symbols);
     }
 
@@ -2270,7 +2465,7 @@ mod tests {
 
     #[test]
     fn ring_preserves_order_and_reports_full() {
-        let ring = Ring::new();
+        let ring = EventRing::new();
         for tick in 0..RING_CAPACITY {
             assert!(ring.push(RingEvent {
                 stream_id: 1,

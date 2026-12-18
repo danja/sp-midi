@@ -64,7 +64,7 @@ An experiment isn't finished until it's measured and recorded.
   reading, including what didn't work. Tick the box in `improve-plan.md` and
   add a line to its progress log.
 - Experiment harnesses live in `examples/` (`infill_eval.rs`,
-  `density_eval.rs`) so they can be rerun.
+  `density_eval.rs`, `style_eval.rs`) so they can be rerun.
 
 ## Writing docs
 
@@ -100,6 +100,7 @@ src/
   train.rs         femtoGPT training, dataset loading, LR schedule, evaluation
   generate.rs      CLI generation (any core, density shaping)
   density.rs       sampling-time density: length cap and logit tilt
+  follow.rs        Follow Input: notes played in, turned into a prompt (docs/style.md)
   infill.rs        rule-based infill (Euclidean fills), library only
   metrics.rs       musical metrics
   extract.rs, manifest.rs   corpus preparation and splits

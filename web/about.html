@@ -164,6 +164,11 @@
     <tr><td>Velocity Gate</td><td>1</td><td>Incoming notes softer than this are ignored as
       triggers.</td></tr>
     <tr><td>MIDI Thru</td><td>off</td><td>Pass incoming notes to the output.</td></tr>
+    <tr><td>Follow Input</td><td>off</td><td>The last bars played in on the input channel
+      become the prompt, kept in front of what the model plays, so it carries on in their
+      style. While there is input it replaces the one-note trigger. A repetition penalty of 1
+      follows the input best.</td></tr>
+    <tr><td>Follow Bars</td><td>2</td><td>How many bars of input, 1-4, make that prompt.</td></tr>
     <tr><td>Self Feedback</td><td>on</td><td>Each chunk carries on from the last one (see
       above).</td></tr>
     <tr><td>Input Channel</td><td>1</td><td>The MIDI channel for triggers and thru.</td></tr>

@@ -5,7 +5,7 @@ set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH" LC_ALL=C
 cd "$(dirname "$0")/../plugin/sp-midi-vst3"
 cargo build --release --lib --example vst3_host
-for scenario in steady burst wide narrow null reactivate race midi render; do
+for scenario in steady burst wide narrow null reactivate race midi render follow; do
   echo "== $scenario"
   timeout 120 target/release/examples/vst3_host target/release/libsp_midi_vst3.so "$scenario"
 done

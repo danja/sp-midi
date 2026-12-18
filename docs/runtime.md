@@ -66,6 +66,8 @@ plugin/sp-midi-vst3/assets/model.bin` (and matching `.json`).
   thread discard every generated event. `MIDI Thru` (off) monitors incoming notes
   to the output with separate voice IDs; `Self Feedback` (on) feeds each
   generated chunk back as the next prompt. `<EOS>` always restarts from `<BOS>`.
+  `Follow Input` (off) uses the last `Follow Bars` bars played in as the prompt
+  instead, see [style.md](style.md).
   `Input Channel` (default 1) filters trigger/thru notes; `Output Channel`
   (default 1) routes generated and thru notes. Host notes with a wildcard channel
   are accepted.

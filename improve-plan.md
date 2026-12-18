@@ -260,6 +260,10 @@ suit periodic data. The candle core makes each a contained change in
 - [x] Browser version (`wasm/`, `web/`): both plugin models in WebAssembly,
       synthesized kit, Web MIDI out, MIDI download, Pages from main.
 - [ ] Plugin worker to use `session::Voice` instead of its own loop.
+- [x] Follow Input (`docs/style.md`, `src/follow.rs`): the last bars played
+      in become the prompt, kept in front of each chunk. Measured with
+      `examples/style_eval.rs`: the one-note trigger follows the input's style
+      at AUC 0.59-0.63, real input bars at 0.79-0.92. Not yet tried in a DAW.
 
 ## Order of work
 
@@ -356,3 +360,8 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-17: a trn: profile for the plugin (plugin/sp-midi-vst3/profile.ttl, the
   downspout pattern), README.agents.md, and the profile served on the GitHub page.
   A test keeps its parameter list the same as the plugin's.
+- 2026-12-18: style following measured (examples/style_eval.rs, docs/style.md).
+  One input bar lifts the AUC from about 0.62 (one-note trigger) to 0.79-0.90;
+  anchoring the input helps the LSTMs over 16 bars; penalty 1.0 helps every
+  model. Follow Input added to the plugin, off by default, with a host-test
+  scenario.

@@ -4,7 +4,8 @@
 //!
 //! cargo run --release --example vst3_host -- MODULE.so SCENARIO
 //!
-//! Scenarios: steady, burst, wide, narrow, null, reactivate, race, midi, render.
+//! Scenarios: steady, burst, wide, narrow, null, reactivate, race, midi, render,
+//! follow, groove (the follow input with Follow Input off).
 //! Exits 0 when it survives, 2 when a process call takes over 5 seconds.
 
 use std::ffi::{c_char, c_int, c_void, CString};
@@ -22,6 +23,8 @@ extern "C" {
 }
 
 const RATE: f64 = 48_000.0;
+/// Note-ons out, by pitch.
+static PITCHES: [AtomicU64; 128] = [const { AtomicU64::new(0) }; 128];
 const BLOCK: usize = 512;
 
 /// A fixed list of input notes, or a counter of output notes.
@@ -40,8 +43,12 @@ impl IEventListTrait for Events {
         *e = self.input[index as usize];
         kResultOk
     }
-    unsafe fn addEvent(&self, _e: *mut Event) -> tresult {
+    unsafe fn addEvent(&self, e: *mut Event) -> tresult {
         self.received.fetch_add(1, Ordering::Relaxed);
+        if (*e).r#type == Event_::EventTypes_::kNoteOnEvent as u16 {
+            let pitch = (*e).__field0.noteOn.pitch.clamp(0, 127) as usize;
+            PITCHES[pitch].fetch_add(1, Ordering::Relaxed);
+        }
         kResultOk
     }
 }
@@ -55,7 +62,62 @@ fn events(input: Vec<Event>) -> (ComWrapper<Events>, ComPtr<IEventList>) {
     (wrapper, pointer)
 }
 
+/// One parameter's new value, at the start of a block.
+struct Queue {
+    id: ParamID,
+    value: f64,
+}
+impl Class for Queue {
+    type Interfaces = (IParamValueQueue,);
+}
+impl IParamValueQueueTrait for Queue {
+    unsafe fn getParameterId(&self) -> ParamID {
+        self.id
+    }
+    unsafe fn getPointCount(&self) -> int32 {
+        1
+    }
+    unsafe fn getPoint(
+        &self,
+        _index: int32,
+        offset: *mut int32,
+        value: *mut ParamValue,
+    ) -> tresult {
+        *offset = 0;
+        *value = self.value;
+        kResultOk
+    }
+    unsafe fn addPoint(&self, _offset: int32, _value: ParamValue, _index: *mut int32) -> tresult {
+        kResultFalse
+    }
+}
+
+/// Parameter changes for one process call.
+struct Changes {
+    queues: Vec<ComPtr<IParamValueQueue>>,
+}
+impl Class for Changes {
+    type Interfaces = (IParameterChanges,);
+}
+impl IParameterChangesTrait for Changes {
+    unsafe fn getParameterCount(&self) -> int32 {
+        self.queues.len() as int32
+    }
+    unsafe fn getParameterData(&self, index: int32) -> *mut IParamValueQueue {
+        self.queues[index as usize].as_ptr()
+    }
+    unsafe fn addParameterData(
+        &self,
+        _id: *const ParamID,
+        _index: *mut int32,
+    ) -> *mut IParamValueQueue {
+        null_mut()
+    }
+}
+
 struct Host {
+    /// Parameter changes to send with the next block.
+    params: Vec<(ParamID, f64)>,
     component: ComPtr<IComponent>,
     processor: ComPtr<IAudioProcessor>,
     started: Instant,
@@ -120,6 +182,7 @@ impl Host {
             in_call,
             position: 0,
             notes: 0,
+            params: Vec::new(),
             slowest: Duration::ZERO,
         }
     }
@@ -139,6 +202,28 @@ impl Host {
     unsafe fn deactivate(&self) {
         self.processor.setProcessing(0);
         self.component.setActive(0);
+    }
+
+    /// Set a parameter by its name. Like a host's automation, the change goes
+    /// in with the next process call.
+    unsafe fn set_param(&mut self, title: &str, normalized: f64) {
+        let controller = self.component.cast::<IEditController>().unwrap();
+        for index in 0..controller.getParameterCount() {
+            let mut info: ParameterInfo = std::mem::zeroed();
+            controller.getParameterInfo(index, &mut info);
+            let name: String = info
+                .title
+                .iter()
+                .take_while(|c| **c != 0)
+                .map(|c| char::from_u32(u32::from(*c as u16)).unwrap_or('?'))
+                .collect();
+            if name == title {
+                self.params.push((info.id, normalized));
+                println!("{title} set to {normalized}");
+                return;
+            }
+        }
+        panic!("no parameter called {title}");
     }
 
     /// Ask for a channel count the way a host does when a track widens.
@@ -195,6 +280,19 @@ impl Host {
         data.inputEvents = in_events.as_ptr();
         data.outputEvents = out_events.as_ptr();
         data.processContext = &mut context;
+        let changes = ComWrapper::new(Changes {
+            queues: self
+                .params
+                .drain(..)
+                .map(|(id, value)| {
+                    ComWrapper::new(Queue { id, value })
+                        .to_com_ptr::<IParamValueQueue>()
+                        .unwrap()
+                })
+                .collect(),
+        });
+        let changes = changes.to_com_ptr::<IParameterChanges>().unwrap();
+        data.inputParameterChanges = changes.as_ptr();
         let start = Instant::now();
         self.in_call.store(
             self.started.elapsed().as_millis() as u64 + 1,
@@ -206,6 +304,20 @@ impl Host {
         self.notes += output_events.received.load(Ordering::Relaxed);
         self.position += BLOCK as i64;
     }
+}
+
+fn note_off(pitch: i16, offset: i32) -> Event {
+    let mut event: Event = unsafe { std::mem::zeroed() };
+    event.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
+    event.sampleOffset = offset;
+    event.__field0.noteOff = NoteOffEvent {
+        channel: 0,
+        pitch,
+        velocity: 0.0,
+        noteId: -1,
+        tuning: 0.0,
+    };
+    event
 }
 
 fn note(pitch: i16) -> Event {
@@ -313,6 +425,38 @@ pub fn main() {
                     std::thread::sleep(Duration::from_millis(3));
                 }
             }
+            // Follow Input on, with a drum groove played in: kick and snare
+            // on alternate beats, hats on eighths. At 120 BPM an eighth is
+            // 12,000 samples.
+            "follow" | "groove" => {
+                host.set_param("Follow Input", if scenario == "follow" { 1.0 } else { 0.0 });
+                for _ in 0..800 {
+                    let start = host.position;
+                    let mut played = Vec::new();
+                    for offset in 0..BLOCK as i64 {
+                        let sample = start + offset;
+                        if sample % 12_000 != 0 {
+                            continue;
+                        }
+                        let eighth = sample / 12_000;
+                        let mut pitches = vec![42];
+                        match eighth % 4 {
+                            0 => pitches.push(36),
+                            2 => pitches.push(38),
+                            _ => {}
+                        }
+                        for pitch in pitches {
+                            let mut on = note(pitch);
+                            on.sampleOffset = offset as i32;
+                            played.push(on);
+                            played
+                                .push(note_off(pitch, (offset as i32 + 200).min(BLOCK as i32 - 1)));
+                        }
+                    }
+                    host.block(2, 2, false, played);
+                    std::thread::sleep(block_time);
+                }
+            }
             // A render the host announces, as fast as it will go.
             "render" => {
                 host.deactivate();
@@ -323,6 +467,19 @@ pub fn main() {
             }
             other => panic!("unknown scenario {other}"),
         }
+        let mut pitches: Vec<(u64, usize)> = PITCHES
+            .iter()
+            .enumerate()
+            .map(|(pitch, count)| (count.load(Ordering::Relaxed), pitch))
+            .filter(|(count, _)| *count > 0)
+            .collect();
+        pitches.sort_by(|a, b| b.cmp(a));
+        let top: Vec<String> = pitches
+            .iter()
+            .take(6)
+            .map(|(count, pitch)| format!("{pitch}x{count}"))
+            .collect();
+        println!("pitches out: {}", top.join(" "));
         println!(
             "ok: {} events out, slowest call {:?}",
             host.notes, host.slowest

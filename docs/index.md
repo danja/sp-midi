@@ -9,4 +9,5 @@
 * [Model Cores](model-core.md)
 * [Density Control](density.md)
 * [Rule-based Infill](infill.md)
+* [Following the Input's Style](style.md)
 * [Writing Style (danify)](danify.md)

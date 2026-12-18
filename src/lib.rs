@@ -3,6 +3,7 @@
 pub mod codec;
 pub mod density;
 pub mod extract;
+pub mod follow;
 pub mod generate;
 pub mod infill;
 pub mod manifest;
