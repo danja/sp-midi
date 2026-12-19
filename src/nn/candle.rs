@@ -12,15 +12,14 @@
 
 use anyhow::{ensure, Context, Result};
 use candle_core::{DType, Device, Module, Tensor, D};
-use candle_nn::{
-    loss::cross_entropy, ops::softmax, rotary_emb::rope, Init, Linear, VarBuilder, VarMap,
-};
+use candle_nn::{loss::cross_entropy, ops::softmax, Init, Linear, VarBuilder, VarMap};
 use std::fs;
 use std::path::Path;
 
 use super::candle_train::{self, CandleTrainable};
+use super::time_rope::{self, TickTracker};
 use super::{config_path, Core, IncrementalModel, LanguageModel};
-use crate::codec::{Codec, StreamDecoder};
+use crate::codec::Codec;
 use crate::model::ModelConfig;
 use crate::train::{EvaluateOptions, TrainOptions};
 
@@ -42,15 +41,10 @@ const PHASE_PERIODS: [u64; 7] = [24, 48, 96, 192, 384, 768, 1536];
 /// every `<BOS>`/`<EOS>`). Feature `i` describes where the stream stands once
 /// token `i` has been read, which is where the next token will act.
 pub fn token_ticks(codec: &dyn Codec, tokens: impl IntoIterator<Item = usize>) -> Vec<u64> {
-    let mut decoder = codec.stream_decoder();
-    let mut scratch = Vec::new();
+    let mut tracker = TickTracker::new(codec.spec().build().expect("codec rebuilds"));
     tokens
         .into_iter()
-        .map(|token| {
-            decoder.push(token, &mut scratch);
-            scratch.clear();
-            decoder.tick()
-        })
+        .map(|token| tracker.push(token))
         .collect()
 }
 
@@ -98,6 +92,51 @@ impl LayerNorm {
     }
 }
 
+/// Rotary positions from plain tensor ops; pairs are `(i, i + half)`, as in
+/// candle's fused `rotary_emb::rope`. That kernel has no backward pass, so with
+/// it queries and keys never trained (attention stayed at its random start).
+/// `cos` and `sin` are `(time, half)` or, per stream, `(batch, time, half)`.
+fn rope(x: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
+    let half = x.dim(D::Minus1)? / 2;
+    let (cos, sin) = match cos.rank() {
+        2 => (
+            cos.unsqueeze(0)?.unsqueeze(0)?,
+            sin.unsqueeze(0)?.unsqueeze(0)?,
+        ),
+        _ => (cos.unsqueeze(1)?, sin.unsqueeze(1)?),
+    };
+    let a = x.narrow(D::Minus1, 0, half)?;
+    let b = x.narrow(D::Minus1, half, half)?;
+    let rotated_a = (a.broadcast_mul(&cos)? - b.broadcast_mul(&sin)?)?;
+    let rotated_b = (a.broadcast_mul(&sin)? + b.broadcast_mul(&cos)?)?;
+    Ok(Tensor::cat(&[rotated_a, rotated_b], D::Minus1)?)
+}
+
+/// Rotation tables of the time heads from each token's song time,
+/// `(batch, time, half)`.
+fn time_tables(
+    ticks: &[u64],
+    batch: usize,
+    half: usize,
+    device: &Device,
+) -> Result<(Tensor, Tensor)> {
+    let periods = time_rope::periods(half);
+    let mut cos = Vec::with_capacity(ticks.len() * half);
+    let mut sin = Vec::with_capacity(ticks.len() * half);
+    for &tick in ticks {
+        for &period in &periods {
+            let (s, c) = time_rope::angle(tick, period).sin_cos();
+            sin.push(s);
+            cos.push(c);
+        }
+    }
+    let shape = (batch, ticks.len() / batch, half);
+    Ok((
+        Tensor::from_vec(cos, shape, device)?,
+        Tensor::from_vec(sin, shape, device)?,
+    ))
+}
+
 fn linear(input: usize, output: usize, stdev: f64, vb: VarBuilder) -> Result<Linear> {
     let weight = vb.get_with_hints((output, input), "weight", Init::Randn { mean: 0.0, stdev })?;
     Ok(Linear::new(weight, None))
@@ -141,9 +180,9 @@ pub struct CandleGpt {
     ln_f: LayerNorm,
     /// Projects phase features into the embedding when enabled.
     phase: Option<Linear>,
-    /// Tracks song time while streaming (phase features need it).
+    /// Song time while streaming (phase features and time heads need it).
     codec: Box<dyn Codec>,
-    decoder: Box<dyn StreamDecoder>,
+    ticks: TickTracker,
     cos: Tensor,
     sin: Tensor,
     cache: Vec<LayerCache>,
@@ -214,8 +253,14 @@ impl CandleGpt {
         } else {
             None
         };
+        ensure!(
+            config.time_heads <= config.num_heads,
+            "time heads ({}) can't exceed heads ({})",
+            config.time_heads,
+            config.num_heads
+        );
         let codec = config.codec()?;
-        let decoder = codec.stream_decoder();
+        let ticks = TickTracker::new(config.codec()?);
         let (cos, sin) = rope_tables(config.head_size, &device)?;
 
         Ok(Self {
@@ -228,7 +273,7 @@ impl CandleGpt {
             ln_f,
             phase,
             codec,
-            decoder,
+            ticks,
             cos,
             sin,
             position: 0,
@@ -296,6 +341,33 @@ impl CandleGpt {
 
         let cos = self.cos.narrow(0, start, time)?;
         let sin = self.sin.narrow(0, start, time)?;
+        let time_heads = self.config.time_heads;
+        let tables = if time_heads > 0 {
+            ensure!(
+                ticks.len() == batch * time,
+                "time heads need a tick per token"
+            );
+            Some(time_tables(ticks, batch, head / 2, &self.device)?)
+        } else {
+            None
+        };
+        // Time heads first, rotated by song time; the rest by position.
+        let rotate = |x: Tensor| -> Result<Tensor> {
+            match &tables {
+                None => rope(&x, &cos, &sin),
+                Some(_) if time_heads == heads => {
+                    let (tc, ts) = tables.as_ref().unwrap();
+                    rope(&x, tc, ts)
+                }
+                Some((tc, ts)) => Ok(Tensor::cat(
+                    &[
+                        rope(&x.narrow(1, 0, time_heads)?, tc, ts)?,
+                        rope(&x.narrow(1, time_heads, heads - time_heads)?, &cos, &sin)?,
+                    ],
+                    1,
+                )?),
+            }
+        };
         // A causal mask is only needed when several new tokens attend to each
         // other, which only happens with an empty cache.
         let mask = if time > 1 {
@@ -325,8 +397,8 @@ impl CandleGpt {
                     .transpose(1, 2)?
                     .contiguous()?)
             };
-            let q = rope(&split(0)?, &cos, &sin)?;
-            let mut k = rope(&split(1)?, &cos, &sin)?;
+            let q = rotate(split(0)?)?;
+            let mut k = rotate(split(1)?)?;
             let mut v = split(2)?;
             if use_cache {
                 if let Some((past_k, past_v)) = &self.cache[layer] {
@@ -410,7 +482,7 @@ impl IncrementalModel for CandleGpt {
         self.position = 0;
         self.history.clear();
         self.tick_history.clear();
-        self.decoder = self.codec.stream_decoder();
+        self.ticks.reset();
     }
 
     fn push(&mut self, token: usize) -> Result<Vec<f32>> {
@@ -429,9 +501,7 @@ impl IncrementalModel for CandleGpt {
                 self.tick_history = tick_history;
             }
         }
-        let mut scratch = Vec::new();
-        self.decoder.push(token, &mut scratch);
-        let tick = self.decoder.tick();
+        let tick = self.ticks.push(token);
         let ids = self.ids(&[token], 1)?;
         let logits = self.forward(&ids, &[tick], self.position, true)?;
         self.position += 1;
@@ -535,6 +605,97 @@ mod tests {
     fn cache_matches_full_recompute() {
         let mut model = CandleGpt::new(&tiny()).unwrap();
         let tokens = [0, 5, 9, 140, 3, 17, 42, 42, 7];
+        for end in 1..=tokens.len() {
+            let full = model.next_logits(&tokens[..end]).unwrap();
+            model.reset();
+            let mut step = Vec::new();
+            for &t in &tokens[..end] {
+                step = model.push(t).unwrap();
+            }
+            assert!(close(&full, &step), "mismatch after {end} tokens");
+        }
+    }
+
+    #[test]
+    fn rope_matches_candles_kernel_for_shared_and_per_stream_tables() {
+        let device = Device::Cpu;
+        let x = Tensor::randn(0f32, 1.0, (2, 3, 5, 8), &device).unwrap();
+        let (cos, sin) = rope_tables(8, &device).unwrap();
+        let (cos, sin) = (cos.narrow(0, 7, 5).unwrap(), sin.narrow(0, 7, 5).unwrap());
+        let ours = rope(&x, &cos, &sin)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
+            .unwrap();
+        let theirs = candle_nn::rotary_emb::rope(&x, &cos, &sin)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
+            .unwrap();
+        assert!(close(&ours, &theirs));
+        let (tc, ts) =
+            time_tables(&[0, 24, 96, 384, 400, 3, 9, 27, 81, 243], 2, 4, &device).unwrap();
+        let ours = rope(&x, &tc, &ts)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
+            .unwrap();
+        let theirs = candle_nn::rotary_emb::rope(&x, &tc, &ts)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
+            .unwrap();
+        assert!(close(&ours, &theirs));
+    }
+
+    /// Queries and keys only train if gradients pass through the rotation.
+    #[test]
+    fn every_part_of_attention_gets_a_gradient() {
+        for time_heads in [0, 1] {
+            let config = ModelConfig {
+                time_heads,
+                ..tiny()
+            };
+            let mut model = CandleGpt::new(&config).unwrap();
+            let tokens: Vec<u16> = [0, 10, 132, 150, 3, 145, 20, 133, 150].repeat(4);
+            let ticks = token_ticks(model.codec.as_ref(), tokens.iter().map(|&t| t as usize));
+            let mut rng = StdRng::seed_from_u64(3);
+            let (x, t, y) = sample_windows(&tokens, &ticks, 2, config.num_tokens, &mut rng);
+            let loss = model.loss(&x, &t, &y, 2).unwrap();
+            let grads = loss.backward().unwrap();
+            let inner = config.num_heads * config.head_size;
+            let data = model.varmap.data().lock().unwrap();
+            for layer in 0..config.num_layers {
+                let weight = data.get(&format!("h{layer}.qkv.weight")).unwrap();
+                let grad = grads.get(weight.as_tensor()).expect("qkv has a gradient");
+                for (part, name) in ["query", "key", "value"].iter().enumerate() {
+                    let size = grad
+                        .narrow(0, part * inner, inner)
+                        .unwrap()
+                        .abs()
+                        .unwrap()
+                        .sum_all()
+                        .unwrap()
+                        .to_scalar::<f32>()
+                        .unwrap();
+                    assert!(size > 1e-6, "layer {layer} {name}: gradient {size}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn time_heads_cache_matches_full_recompute() {
+        let config = ModelConfig {
+            time_heads: 1,
+            ..tiny()
+        };
+        let mut model = CandleGpt::new(&config).unwrap();
+        let tokens = [0, 10, 132, 150, 3, 145, 20, 133, 150, 10];
         for end in 1..=tokens.len() {
             let full = model.next_logits(&tokens[..end]).unwrap();
             model.reset();

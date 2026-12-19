@@ -141,6 +141,10 @@ enum Command {
         /// token (needs --core candle).
         #[arg(long)]
         phase: bool,
+        /// Attention heads rotated by song time instead of token position
+        /// (needs --core candle).
+        #[arg(long, default_value_t = 0)]
+        time_heads: usize,
         /// LSTM units per layer (--core lstm); 0 means 2 × --embedding.
         #[arg(long, default_value_t = 0)]
         hidden: usize,
@@ -365,6 +369,7 @@ fn main() -> Result<()> {
             core,
             activation,
             phase,
+            time_heads,
             hidden,
             tokens_dir,
             checkpoint,
@@ -406,6 +411,7 @@ fn main() -> Result<()> {
                 core,
                 activation,
                 phase_features: phase,
+                time_heads,
                 hidden_size: hidden,
                 ..config
             };

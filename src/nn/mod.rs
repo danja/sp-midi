@@ -19,6 +19,7 @@ pub mod femto;
 #[cfg(feature = "candle")]
 pub mod lstm;
 pub mod lstm_cpu;
+pub mod time_rope;
 pub mod transformer_cpu;
 
 use anyhow::{Context, Result};

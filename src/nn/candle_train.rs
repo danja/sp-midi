@@ -53,7 +53,7 @@ fn state_path(checkpoint: &Path) -> PathBuf {
 /// Song time of every token, or nothing for a model that doesn't use it: at
 /// 8 bytes a token it would be most of the memory on a large corpus.
 fn dataset_ticks(config: &ModelConfig, dataset: &[u16]) -> Result<Vec<u64>> {
-    if !config.phase_features {
+    if !config.phase_features && config.time_heads == 0 {
         return Ok(Vec::new());
     }
     Ok(token_ticks(

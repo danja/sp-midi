@@ -14,6 +14,7 @@ use safetensors::SafeTensors;
 use std::path::Path;
 
 use super::lstm_cpu::{add_matvec, tensor};
+use super::time_rope::{self, TickTracker};
 use super::{Activation, Core, IncrementalModel, LanguageModel};
 use crate::model::ModelConfig;
 
@@ -72,6 +73,9 @@ pub struct TransformerCpu {
     frequencies: Vec<f32>,
     /// Tokens read since the last reset.
     position: usize,
+    /// Song time, for the time heads (the first `time_heads` heads).
+    ticks: TickTracker,
+    periods: Vec<u64>,
     x: Vec<f32>,
     normed: Vec<f32>,
     projected: Vec<f32>,
@@ -92,6 +96,17 @@ fn rotate(head: &mut [f32], position: usize, frequencies: &[f32]) {
     let (a, b) = head.split_at_mut(frequencies.len());
     for (i, frequency) in frequencies.iter().enumerate() {
         let (sin, cos) = (position as f32 * frequency).sin_cos();
+        let (x, y) = (a[i], b[i]);
+        a[i] = x * cos - y * sin;
+        b[i] = x * sin + y * cos;
+    }
+}
+
+/// Rotate one time head's vector to song time `tick`.
+fn rotate_time(head: &mut [f32], tick: u64, periods: &[u64]) {
+    let (a, b) = head.split_at_mut(periods.len());
+    for (i, &period) in periods.iter().enumerate() {
+        let (sin, cos) = time_rope::angle(tick, period).sin_cos();
         let (x, y) = (a[i], b[i]);
         a[i] = x * cos - y * sin;
         b[i] = x * sin + y * cos;
@@ -159,6 +174,8 @@ impl TransformerCpu {
                 .map(|i| 1.0 / ROPE_BASE.powf(2.0 * i as f32 / config.head_size as f32))
                 .collect(),
             position: 0,
+            ticks: TickTracker::new(config.codec()?),
+            periods: time_rope::periods(half),
             x: vec![0.0; embed],
             normed: vec![0.0; embed],
             projected: vec![0.0; 3 * inner],
@@ -180,6 +197,8 @@ impl TransformerCpu {
         let token = token.min(self.config.vocab_size - 1);
         let slot = self.position % context;
         let cached = (self.position + 1).min(context);
+        let tick = self.ticks.push(token);
+        let time_dims = self.config.time_heads * head;
 
         self.x
             .copy_from_slice(&self.wte[token * embed..(token + 1) * embed]);
@@ -190,8 +209,13 @@ impl TransformerCpu {
             let (queries, rest) = self.projected.split_at_mut(inner);
             let (keys, values) = rest.split_at_mut(inner);
             for h in (0..inner).step_by(head) {
-                rotate(&mut queries[h..h + head], self.position, &self.frequencies);
-                rotate(&mut keys[h..h + head], self.position, &self.frequencies);
+                if h < time_dims {
+                    rotate_time(&mut queries[h..h + head], tick, &self.periods);
+                    rotate_time(&mut keys[h..h + head], tick, &self.periods);
+                } else {
+                    rotate(&mut queries[h..h + head], self.position, &self.frequencies);
+                    rotate(&mut keys[h..h + head], self.position, &self.frequencies);
+                }
             }
             block.keys[slot * inner..(slot + 1) * inner].copy_from_slice(keys);
             block.values[slot * inner..(slot + 1) * inner].copy_from_slice(values);
@@ -250,7 +274,7 @@ impl LanguageModel for TransformerCpu {
     /// Over the last `num_tokens` tokens, as in training.
     fn next_logits(&mut self, tokens: &[usize]) -> Result<Vec<f32>> {
         ensure!(!tokens.is_empty(), "no tokens");
-        self.position = 0;
+        self.reset();
         let start = tokens.len().saturating_sub(self.config.num_tokens);
         for &token in &tokens[start..tokens.len() - 1] {
             self.step(token);
@@ -262,6 +286,7 @@ impl LanguageModel for TransformerCpu {
 impl IncrementalModel for TransformerCpu {
     fn reset(&mut self) {
         self.position = 0;
+        self.ticks.reset();
     }
 
     fn push(&mut self, token: usize) -> Result<Vec<f32>> {
@@ -275,7 +300,24 @@ mod tests {
     use crate::codec::CodecSpec;
     use crate::nn::candle::CandleGpt;
 
+    /// A groove long enough to pass the context, so song time moves.
+    fn groove(config: &ModelConfig) -> Vec<usize> {
+        let notes: Vec<crate::midi::Note> = (0..24u32)
+            .map(|i| crate::midi::Note {
+                onset: i * 48,
+                pitch: [36, 42, 38, 42][i as usize % 4],
+                duration: 24,
+                velocity: 90,
+            })
+            .collect();
+        config.codec().unwrap().encode(&notes)
+    }
+
     fn check_against_candle(activation: Activation) {
+        check_against_candle_with(activation, 0);
+    }
+
+    fn check_against_candle_with(activation: Activation, time_heads: usize) {
         let config = ModelConfig {
             embedding_degree: 16,
             num_tokens: 12,
@@ -284,11 +326,14 @@ mod tests {
             head_size: 8,
             core: Core::Candle,
             activation,
+            time_heads,
             ..ModelConfig::for_codec(CodecSpec::default()).unwrap()
         };
+        let tokens = groove(&config);
+        assert!(tokens.len() > 40);
         let mut reference = CandleGpt::new(&config).unwrap();
         let dir = std::env::temp_dir().join(format!(
-            "sp-midi-transformer-cpu-{activation:?}-{}",
+            "sp-midi-transformer-cpu-{activation:?}-{time_heads}-{}",
             std::process::id()
         ));
         let path = dir.join("model.safetensors");
@@ -299,8 +344,7 @@ mod tests {
         for _ in 0..2 {
             reference.reset();
             cpu.reset();
-            for i in 0..40 {
-                let token = (i * 37 + i / 5) % config.vocab_size;
+            for (i, &token) in tokens.iter().enumerate() {
                 let a = reference.push(token).unwrap();
                 let b = cpu.push(token).unwrap();
                 let worst = a
@@ -351,6 +395,12 @@ mod tests {
     #[test]
     fn matches_the_candle_transformer() {
         check_against_candle(Activation::Gelu);
+    }
+
+    #[test]
+    fn matches_the_candle_transformer_with_time_heads() {
+        check_against_candle_with(Activation::Gelu, 1);
+        check_against_candle_with(Activation::Gelu, 2);
     }
 
     #[test]

@@ -45,6 +45,11 @@ pub struct ModelConfig {
     /// periods) to every token's input. Candle core only.
     #[serde(default)]
     pub phase_features: bool,
+    /// Attention heads whose rotary positions follow song time instead of
+    /// token position (`nn::time_rope`). Transformer cores only; 0 is plain
+    /// RoPE, as before the field existed.
+    #[serde(default)]
+    pub time_heads: usize,
     /// LSTM units per layer (LSTM core only); 0 means 2 × `embedding_degree`.
     #[serde(default)]
     pub hidden_size: usize,
@@ -75,6 +80,7 @@ impl ModelConfig {
             core: crate::nn::Core::Femto,
             activation: crate::nn::Activation::Gelu,
             phase_features: false,
+            time_heads: 0,
             hidden_size: 0,
         })
     }
@@ -89,6 +95,12 @@ impl ModelConfig {
         }
         if self.core == crate::nn::Core::Femto && self.phase_features {
             bail!("phase features need --core candle");
+        }
+        if self.time_heads > 0 && self.core != crate::nn::Core::Candle {
+            bail!("time heads need --core candle");
+        }
+        if self.time_heads > self.num_heads {
+            bail!("--time-heads can't be more than --heads");
         }
         if self.config_version != CONFIG_VERSION {
             bail!("unsupported config version {}", self.config_version);
