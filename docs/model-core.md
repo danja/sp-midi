@@ -601,3 +601,91 @@ freely and the LSTM holds a groove harder, which may be a useful pair.
 
 The plugin and the browser version now use the full Lakh transformer, seed 43,
 for drums.
+
+## Attention that trains, and time heads (19 December 2026)
+
+candle_nn's `rotary_emb::rope` runs a fused kernel with no backward pass
+(`apply_op3_no_bwd`), the same trap as its LayerNorm. Every candle transformer
+before this date trained with the gradient stopped at the rotation, so the
+query and key weights never moved from their random start. In the plugin's
+drum transformer their spread is 0.015 in every layer (0.02 at the start, less
+weight decay), against 0.09-0.13 for the values. Attention was a fixed random
+mix of the tokens before. All the transformer results above have this bug,
+including the sliding cache problem, which mostly goes away once attention
+trains. `rope` in `src/nn/candle.rs` is now plain tensor ops with the same
+forward pass, so old checkpoints play exactly as before. The test
+`every_part_of_attention_gets_a_gradient` fails with the old kernel.
+
+`--time-heads N` is the first change aimed at periodicity in time rather than
+in feature values (`src/nn/time_rope.rs`). The first N heads rotate their
+queries and keys by song time instead of token position, with pairs turning
+once every 16th, 8th, beat, half bar, bar, 2, 4 and 8 bars. Their attention
+scores then depend on how far apart two events are in time, so "the same place
+one bar ago" looks the same to the head however many notes came between. The
+phase features tried before only added song time to the input. Song time is
+tracked as if after a `<BOS>`, so a window replayed from the middle of a
+stream still advances (before, phase models replayed with every tick at 0).
+The plain-Rust transformer supports it, at no measurable cost per token.
+
+`scripts/train-gpu-attention.sh` retrains the full Lakh drum transformers with
+the fix, 60,000 steps at batch 64 as before. Loss is by position on the 888
+clean held-out streams with at least 1025 tokens (`examples/window_eval.rs`,
+which now runs streams in parallel and takes `--streams` and `--length`).
+"Slides" is the cache running on past the context; "rebuild R" is
+`nn::Refreshed` keeping the last R tokens, which the plugin uses.
+
+| drum model, full Lakh, context 64 | cache | 1-64 | 65-128 | 129-512 | 513-1024 |
+|---|---|---|---|---|---|
+| transformer 0.21M, attention not trained | slides | 1.270 | 1.836 | 3.154 | 3.153 |
+| | rebuild 32 | 1.270 | 0.873 | 0.818 | 0.828 |
+| transformer 0.21M | slides | 1.046 | 0.667 | 0.613 | 0.619 |
+| | rebuild 32 | 1.046 | 0.678 | 0.640 | 0.650 |
+| | rebuild 48 | 1.046 | 0.658 | 0.612 | 0.620 |
+| transformer 0.21M, 2 of 4 heads on time | slides | 1.010 | 0.603 | **0.555** | 0.562 |
+| | rebuild 32 | 1.010 | 0.632 | 0.598 | 0.611 |
+| | rebuild 48 | 1.010 | 0.604 | 0.563 | 0.572 |
+| transformer 1.2M, attention not trained | rebuild 32 | 1.094 | 0.733 | 0.692 | 0.702 |
+| LSTM 0.21M (in the plugin) | runs on | 1.055 | 0.717 | 0.681 | 0.707 |
+| LSTM 0.21M, context 128 | runs on | 1.045 | 0.660 | 0.588 | 0.600 |
+
+The fix alone takes the small transformer from 0.818 to 0.640, past the LSTM
+of the same size and the old 1.2M transformer. Time heads take it to 0.598,
+or 0.555 with the cache sliding, past the LSTM with twice the context. One
+seed each; the two seeds of this shape differed by 0.001 before. With
+attention trained, a sliding cache is better than rebuilding from 32 tokens,
+the opposite of before.
+
+Output at the plugin's default sampling and at the drum setting (temperature
+0.8, penalty 1.0), 128 samples (`examples/plugin_eval.rs`):
+
+| drum model | sampling | notes/abar | poly | rep1 | rep4 | stuck | pitches |
+|---|---|---|---|---|---|---|---|
+| transformer, attention not trained | default | 16.4 | 1.76 | 0.50 | 0.36 | 1% | 12 |
+| | drums | 14.3 | 1.98 | 0.73 | 0.62 | 5% | 5 |
+| transformer | default | 12.3 | 1.62 | 0.69 | 0.56 | 6% | 6 |
+| | drums | 7.7 | 1.44 | 0.96 | 0.95 | 45% | 3 |
+| transformer, time heads | default | 13.2 | 1.64 | 0.76 | 0.59 | 3% | 7 |
+| | drums | 12.6 | 1.68 | 0.93 | 0.87 | 23% | 4 |
+| LSTM (in the plugin) | default | 12.5 | 1.75 | 0.71 | 0.61 | 9% | 6 |
+| | drums | 9.8 | 1.72 | 0.90 | 0.85 | 23% | 4 |
+| data | | 13.6 | 1.63 | 0.65 | 0.58 | 1% | 8 |
+
+As with the LSTMs on full Lakh, better prediction brings more repetition. At
+the default sampling both fixed transformers are about as close to the data as
+the plugin's LSTM, and the one with time heads gets stuck least. At the drum
+setting the one without time heads locks up in nearly half its samples.
+
+Style, as in [style.md](style.md): AUC over 200 held-out songs, two seeds, 8
+bars out.
+
+| drum transformer | p1, penalty 1.08 | p8-anchor, 1.08 | p1, penalty 1.0 | p8-anchor, 1.0 |
+|---|---|---|---|---|
+| attention not trained | 0.818 | 0.836 | 0.848 | 0.862 |
+| attention trained | 0.852 | 0.851 | 0.888 | 0.891 |
+| with time heads | 0.848 | 0.846 | 0.893 | 0.897 |
+
+Training attention follows the input's style better by about 0.04, more than
+the seeds differ (0.01-0.02). Time heads make no difference here.
+
+Still running: the 1.2M shape with and without time heads at contexts 64, 256
+and 512, then the same on the 20,000-file melodic set.

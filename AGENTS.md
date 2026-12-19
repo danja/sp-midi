@@ -95,7 +95,8 @@ src/
                    inference of the LSTM and the candle transformer, no candle),
                    candle_train.rs (training loop shared by the candle cores),
                    device.rs (CPU or CUDA for training),
-                   embedded.rs (the cores the plugin can embed, loaded from bytes)
+                   embedded.rs (the cores the plugin can embed, loaded from bytes),
+                   time_rope.rs (rotary positions on song time, --time-heads)
   model.rs         ModelConfig (+ codec/core/activation/phase), femtoGPT checkpoints
   train.rs         femtoGPT training, dataset loading, LR schedule, evaluation
   generate.rs      CLI generation (any core, density shaping)
@@ -117,7 +118,7 @@ vendor/nice-plug/      nice-plug 0.4.2 with three fixes, see SP-MIDI-PATCHES.md 
 scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, sample-stats.py,
                        build-plugin.sh, bundle-plugin.sh, install-models.sh, train-drums-full.sh,
                        train-melodic.sh, train-transformers.sh, gpu-benchmark.sh,
-                       train-gpu-drums.sh
+                       train-gpu-drums.sh, train-gpu-attention.sh
 examples/              experiment harnesses
 docs/                  design notes and experiment write-ups
 improve-plan.md        the phased plan with checkboxes and a progress log
@@ -169,6 +170,10 @@ slower.
 - Grammar gaps show up as degenerate samples (`<BOS> <BOS> ...`, endless
   one-bar rests). When samples look odd, check what the grammar allows and
   whether the encoder can ever write that sequence.
+- candle_nn's `rotary_emb::rope` has no backward pass either, so until
+  2026-12-19 no transformer's queries or keys trained. Check any fused candle
+  op with `every_part_of_attention_gets_a_gradient` in mind: a parameter
+  that still has its starting spread after training is a sign.
 - The default repetition penalty (1.08) suppresses the repetition grooves
   need. Use 1.0 for drums.
 - The plugin checkpoints in `plugin/sp-midi-vst3/assets/` must match the

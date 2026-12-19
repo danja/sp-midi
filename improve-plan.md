@@ -196,6 +196,15 @@ suit periodic data. The candle core makes each a contained change in
       6-45 times faster, the LSTM only at batch 64 and up (`docs/training.md`).
 - [x] Drum transformers on full Lakh on the card (`scripts/train-gpu-drums.sh`):
       11% lower loss, output closer to the data (`docs/model-core.md`).
+- [x] Queries and keys never trained: candle's fused rope kernel has no
+      backward pass. Fixed; the small drum transformer's loss on tokens
+      129-512 goes from 0.818 to 0.640 (`docs/model-core.md`).
+- [x] Time heads (`--time-heads`, rotary positions on song time): 0.640 to
+      0.598, past the context-128 LSTM, and fewer stuck samples.
+- [ ] Contexts 256 and 512 with trained attention, with and without time
+      heads (`scripts/train-gpu-attention.sh`, running), drums and melodic.
+- [ ] Plugin: keep the model state across chunks, so a long context doesn't
+      cost a full replay for every 64 tokens.
 - [ ] Use the card further: longer contexts, a learning rate tuned for batch
       64, and a full Lakh melodic corpus.
 - [x] Drum LSTMs (112 units) on full Lakh: 12% lower loss on music not in
@@ -371,3 +380,7 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-18: nice-plug's VST3 process no longer panics when the host
   activates the plugin on another thread at the same time (vendor patch). The
   race host scenario aborted 4 runs in 20 before, 0 in 40 after.
+- 2026-12-19: candle transformers' queries and keys had never trained (fused
+  rope kernel without a backward pass). Fixed, and `--time-heads` added.
+  Small drum transformer on full Lakh: loss on tokens 129-512 0.818 to 0.640,
+  0.598 with time heads; style AUC (p1, penalty 1.0) 0.848 to 0.888.

@@ -6,13 +6,17 @@
 # what is left of STEPS, and rerunning a script resumes it.
 
 # A copy, so that later builds don't touch running or resumed jobs.
+# TRAIN_BINARY names the copy (default sp-midi-train or sp-midi-train-cuda in
+# $D); give a new name when a fix must reach the next runs.
 prepare_binary() {
   if [[ "${DEVICE:-cpu}" == cuda ]]; then
     cargo build --release --quiet --features cuda --target-dir target/cuda
-    [[ -x "$D/sp-midi-train-cuda" ]] || cp target/cuda/release/sp-midi "$D/sp-midi-train-cuda"
+    [[ -x "$D/${TRAIN_BINARY:-sp-midi-train-cuda}" ]] ||
+      cp target/cuda/release/sp-midi "$D/${TRAIN_BINARY:-sp-midi-train-cuda}"
   else
     cargo build --release --quiet
-    [[ -x "$D/sp-midi-train" ]] || cp target/release/sp-midi "$D/sp-midi-train"
+    [[ -x "$D/${TRAIN_BINARY:-sp-midi-train}" ]] ||
+      cp target/release/sp-midi "$D/${TRAIN_BINARY:-sp-midi-train}"
   fi
 }
 
@@ -24,8 +28,8 @@ run() { # name seed extra-flags...
     echo "$name already at $done steps"
     return
   fi
-  local binary="$D/sp-midi-train"
-  [[ "${DEVICE:-cpu}" == cuda ]] && binary="$D/sp-midi-train-cuda"
+  local binary="$D/${TRAIN_BINARY:-sp-midi-train}"
+  [[ "${DEVICE:-cpu}" == cuda ]] && binary="$D/${TRAIN_BINARY:-sp-midi-train-cuda}"
   RAYON_NUM_THREADS=1 nice -n 19 "$binary" train --core "${CORE:-lstm}" "$@" \
     --device "${DEVICE:-cpu}" \
     --seed "$seed" --tokens-dir "$D/train-tokens" --checkpoint "$D/$name/model.safetensors" \
