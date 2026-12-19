@@ -21,6 +21,7 @@ use crate::model::ModelConfig;
 const ROPE_BASE: f32 = 10_000.0;
 const NORM_EPSILON: f32 = 1e-5;
 
+#[derive(Clone)]
 struct LayerNorm {
     weight: Vec<f32>,
     bias: Vec<f32>,
@@ -45,6 +46,7 @@ impl LayerNorm {
     }
 }
 
+#[derive(Clone)]
 struct Block {
     ln1: LayerNorm,
     /// `(3·inner, embed)` row-major: queries, keys, values.
@@ -185,6 +187,30 @@ impl TransformerCpu {
             logits: vec![0.0; config.vocab_size],
             config,
         })
+    }
+
+    /// Another model with the same weights and a fresh state, for a voice
+    /// that keeps its own state (`embedded::Carry`).
+    pub fn fresh_copy(&self) -> Result<Self> {
+        let mut copy = Self {
+            config: self.config.clone(),
+            wte: self.wte.clone(),
+            blocks: self.blocks.clone(),
+            ln_f: self.ln_f.clone(),
+            frequencies: self.frequencies.clone(),
+            position: 0,
+            ticks: TickTracker::new(self.config.codec()?),
+            periods: self.periods.clone(),
+            x: self.x.clone(),
+            normed: self.normed.clone(),
+            projected: self.projected.clone(),
+            attended: self.attended.clone(),
+            weights: self.weights.clone(),
+            hidden: self.hidden.clone(),
+            logits: self.logits.clone(),
+        };
+        copy.reset();
+        Ok(copy)
     }
 
     /// Feed one token and return the next-token logits, without allocating.

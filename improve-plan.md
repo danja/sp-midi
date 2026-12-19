@@ -145,8 +145,8 @@ candle and write a small inference-only forward pass with a KV cache by hand.
 - [x] Plugin: embed an `LstmCpu` checkpoint (`from_bytes`, no candle)
       next to femtoGPT, with a Model menu to switch (`nn::embedded`). Not yet
       compiled against nice-plug.
-- [ ] Plugin LSTM: keep the state across chunks instead of re-feeding the
-      prompt.
+- [x] Plugin LSTM: keep the state across chunks instead of re-feeding the
+      prompt (Keep State, 2026-12-19).
 - [ ] Switch the default core once it matches or beats femtoGPT; keep femtoGPT
       behind a feature flag for one release.
 
@@ -203,8 +203,10 @@ suit periodic data. The candle core makes each a contained change in
       0.598, past the context-128 LSTM, and fewer stuck samples.
 - [ ] Contexts 256 and 512 with trained attention, with and without time
       heads (`scripts/train-gpu-attention.sh`, running), drums and melodic.
-- [ ] Plugin: keep the model state across chunks, so a long context doesn't
-      cost a full replay for every 64 tokens.
+- [x] Plugin: keep the model state across chunks (Keep State, off by
+      default; `nn::embedded::Carry`), so a long context doesn't cost a full
+      replay for every 64 tokens. Same output within noise except the drum
+      LSTM, which repeats less (`docs/model-core.md`).
 - [ ] Use the card further: longer contexts, a learning rate tuned for batch
       64, and a full Lakh melodic corpus.
 - [x] Drum LSTMs (112 units) on full Lakh: 12% lower loss on music not in
@@ -384,3 +386,6 @@ suit periodic data. The candle core makes each a contained change in
   rope kernel without a backward pass). Fixed, and `--time-heads` added.
   Small drum transformer on full Lakh: loss on tokens 129-512 0.818 to 0.640,
   0.598 with time heads; style AUC (p1, penalty 1.0) 0.848 to 0.888.
+- 2026-12-19: Keep State: each voice can carry its model state between chunks
+  instead of replaying the context. 35% less generation time at context 64,
+  same output within noise except the drum LSTM (bar repetition 0.71 to 0.59).

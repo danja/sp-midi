@@ -20,7 +20,7 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 use sp_midi::density::{DensityMode, DensityShaping};
 use sp_midi::follow::{anchored_tail, input_prompt, InputHistory, BAR};
-use sp_midi::nn::embedded::EmbeddedModel;
+use sp_midi::nn::embedded::{Carry, EmbeddedModel};
 use sp_midi::runtime::{
     sample_next_token_shaped, MusicEvent, MusicEventKind, SamplingOptions, StreamingDecoder,
 };
@@ -494,6 +494,11 @@ struct PluginParams {
     voice_stack: IntParam,
     #[id = "self_feedback"]
     self_feedback: BoolParam,
+    /// Keep each voice's model state from chunk to chunk instead of
+    /// replaying the context (`sp_midi::nn::embedded::Carry`). Off replays,
+    /// as before.
+    #[id = "keep_state"]
+    keep_state: BoolParam,
     #[id = "velocity"]
     velocity: FloatParam,
     /// Play the velocities the model picks, scaled by `velocity`. Off sends
@@ -570,6 +575,7 @@ impl Default for PluginParams {
                 },
             ),
             self_feedback: BoolParam::new("Self Feedback", true),
+            keep_state: BoolParam::new("Keep State", false),
             model_velocity: BoolParam::new("Model Velocity", true),
             velocity: FloatParam::new("Velocity", 1.0, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_value_to_string(formatters::v2s_f32_rounded(2)),
@@ -639,6 +645,8 @@ struct StreamState {
     /// Tokens this voice has generated since it last restarted, most recent
     /// last. Follow Input puts the end of it after the input prompt.
     generated: Vec<usize>,
+    /// This voice's model state between chunks, when Keep State is on.
+    carry: RefCell<Carry>,
 }
 
 impl StreamState {
@@ -648,6 +656,7 @@ impl StreamState {
             prompt: vec![BOS_ID],
             tick_offset: Cell::new(0),
             generated: Vec::new(),
+            carry: RefCell::new(Carry::default()),
         }
     }
 
@@ -655,6 +664,7 @@ impl StreamState {
     fn restart(&mut self, seed_note: Option<(u8, u8)>) -> Vec<usize> {
         self.decoder.replace(StreamingDecoder::new());
         self.generated.clear();
+        self.carry.get_mut().clear();
         self.tick_offset.set(0);
         let mut prompt = vec![BOS_ID];
         if let Some((key, velocity)) = seed_note {
@@ -961,6 +971,7 @@ fn generation_worker(
         let velocity = params.velocity.value().clamp(0.0, 1.0);
         let model_velocity = params.model_velocity.value();
         let self_feedback = params.self_feedback.value();
+        let keep_state = params.keep_state.value();
         let base_generation = shared.generation.load(Ordering::SeqCst);
         let mut pending: Vec<PendingEvent> = Vec::new();
         let mut next_prompts: Vec<Vec<usize>> = Vec::with_capacity(streams.len());
@@ -993,49 +1004,56 @@ fn generation_worker(
             // those tokens belong to the previous chunk and must not be
             // decoded twice. The sampler sees the raw logits only for new
             // tokens, so its repetition state starts from the prompt.
-            let generated = match model.infer_with_sampler(
-                &mut rng,
-                &stream.prompt,
-                chunk_size,
-                |token| {
-                    if aborted.get()
-                        || shared.stop.load(Ordering::SeqCst)
-                        || shared.generation.load(Ordering::SeqCst) != base_generation
-                    {
-                        aborted.set(true);
-                        return;
+            let callback = |token| {
+                if aborted.get()
+                    || shared.stop.load(Ordering::SeqCst)
+                    || shared.generation.load(Ordering::SeqCst) != base_generation
+                {
+                    aborted.set(true);
+                    return;
+                }
+                if skip.get() > 0 {
+                    skip.set(skip.get() - 1);
+                    return;
+                }
+                let mut events = Vec::new();
+                stream.decoder.borrow_mut().push(token, &mut events);
+                for event in events {
+                    if matches!(event.kind, MusicEventKind::Restart) {
+                        saw_eos.set(true);
                     }
-                    if skip.get() > 0 {
-                        skip.set(skip.get() - 1);
-                        return;
-                    }
-                    let mut events = Vec::new();
-                    stream.decoder.borrow_mut().push(token, &mut events);
-                    for event in events {
-                        if matches!(event.kind, MusicEventKind::Restart) {
-                            saw_eos.set(true);
-                        }
-                        raw.borrow_mut().push(event);
-                    }
-                },
-                |rng, logits| {
-                    if aborted.get()
-                        || shared.stop.load(Ordering::SeqCst)
-                        || shared.generation.load(Ordering::SeqCst) != base_generation
-                    {
-                        aborted.set(true);
-                        return EOS_ID;
-                    }
-                    let token = sample_next_token_shaped(
-                        rng, logits, last_token, &counts, sampling, shaping,
-                    );
-                    last_token = token;
-                    if token < VOCAB_SIZE {
-                        counts[token] = counts[token].saturating_add(1);
-                    }
-                    token
-                },
-            ) {
+                    raw.borrow_mut().push(event);
+                }
+            };
+            let sampler = |rng: &mut StdRng, logits: &[f32]| {
+                if aborted.get()
+                    || shared.stop.load(Ordering::SeqCst)
+                    || shared.generation.load(Ordering::SeqCst) != base_generation
+                {
+                    aborted.set(true);
+                    return EOS_ID;
+                }
+                let token =
+                    sample_next_token_shaped(rng, logits, last_token, &counts, sampling, shaping);
+                last_token = token;
+                if token < VOCAB_SIZE {
+                    counts[token] = counts[token].saturating_add(1);
+                }
+                token
+            };
+            let result = if keep_state {
+                stream.carry.borrow_mut().infer_with_sampler(
+                    &mut model,
+                    &mut rng,
+                    &stream.prompt,
+                    chunk_size,
+                    callback,
+                    sampler,
+                )
+            } else {
+                model.infer_with_sampler(&mut rng, &stream.prompt, chunk_size, callback, sampler)
+            };
+            let generated = match result {
                 Ok(tokens) => tokens,
                 Err(error) => {
                     eprintln!("sp-midi: generation failed: {error}");
@@ -1646,6 +1664,15 @@ impl NiceEguiApp for SpMidiEditor {
                         "Self Feedback",
                         "generated tokens seed the next chunk",
                         ACCENT,
+                    );
+                    play.add_space(5.0);
+                    toggle_card(
+                        play,
+                        &setter,
+                        &self.params.keep_state,
+                        "Keep State",
+                        "carry the model's state between chunks instead of replaying",
+                        MAGENTA,
                     );
                     play.add_space(5.0);
                     toggle_card(
@@ -2448,7 +2475,7 @@ mod tests {
             .collect();
         ids.sort_unstable();
         symbols.sort_unstable();
-        assert_eq!(ids.len(), 23);
+        assert_eq!(ids.len(), 24);
         assert_eq!(ids, symbols);
     }
 

@@ -171,6 +171,9 @@
     <tr><td>Follow Bars</td><td>2</td><td>How many bars of input, 1-4, make that prompt.</td></tr>
     <tr><td>Self Feedback</td><td>on</td><td>Each chunk carries on from the last one (see
       above).</td></tr>
+    <tr><td>Keep State</td><td>off</td><td>Each part keeps the model's state from one chunk
+      to the next instead of replaying the model's context every chunk. It's less work, and
+      the drum LSTM repeats bars a little less.</td></tr>
     <tr><td>Input Channel</td><td>1</td><td>The MIDI channel for triggers and thru.</td></tr>
     <tr><td>Output Channel</td><td>1</td><td>The channel for generated notes. General MIDI
       drum kits usually expect 10.</td></tr>

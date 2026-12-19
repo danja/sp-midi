@@ -59,6 +59,8 @@ tried in a host; the Linux build is tested in Reaper.""" ;
                     rdfs:comment "Independent parts played together, each on the next MIDI channel up from Output Channel. Default 2." ] ;
     trn:parameter [ rdfs:label "Self Feedback" ; trn:symbol "self_feedback" ; trn:range "Off, On" ;
                     rdfs:comment "On (default): each phrase continues from the last. Off: each starts afresh." ] ;
+    trn:parameter [ rdfs:label "Keep State" ; trn:symbol "keep_state" ; trn:range "Off, On" ;
+                    rdfs:comment "Carry each voice's model state from one chunk to the next instead of replaying the model's context every chunk. Less work per chunk; the drum LSTM repeats bars a little less. Default off." ] ;
     trn:parameter [ rdfs:label "Model Velocity" ; trn:symbol "model_velocity" ; trn:range "Off, On" ;
                     rdfs:comment "On (default): play the velocities the model picks, scaled by Velocity. Off: every note at Velocity." ] ;
     trn:parameter [ rdfs:label "Velocity" ; trn:symbol "velocity" ; trn:range "0-1" ;

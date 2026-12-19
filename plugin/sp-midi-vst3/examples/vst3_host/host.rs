@@ -457,6 +457,25 @@ pub fn main() {
                     std::thread::sleep(block_time);
                 }
             }
+            // Keep State on: each voice carries its model state, in real
+            // time and then in a render. KEEP_OFF=1 runs it with Keep State
+            // off and SEED=N sets the seed, to compare note counts.
+            "keep" => {
+                host.set_param("Keep State", if std::env::var("KEEP_OFF").is_ok() { 0.0 } else { 1.0 });
+                if let Ok(seed) = std::env::var("SEED") {
+                    host.set_param("Seed", seed.parse::<f64>().unwrap() / 9999.0);
+                }
+                for _ in 0..400 {
+                    host.block(2, 2, false, vec![]);
+                    std::thread::sleep(block_time);
+                }
+                host.deactivate();
+                host.activate(2);
+                for _ in 0..800 {
+                    host.block(2, 2, false, vec![]);
+                }
+                assert!(host.notes > 0, "no notes with Keep State on");
+            }
             // A render the host announces, as fast as it will go.
             "render" => {
                 host.deactivate();

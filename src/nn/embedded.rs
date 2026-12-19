@@ -90,6 +90,118 @@ impl EmbeddedModel {
     }
 }
 
+impl EmbeddedModel {
+    /// Another model with the same weights and a fresh state. femtoGPT has
+    /// no state to keep, so it has no copy.
+    fn fresh_copy(&self) -> Result<Option<Self>> {
+        Ok(match self {
+            Self::Femto(..) => None,
+            Self::Lstm(model) => {
+                let mut copy = model.clone();
+                copy.reset();
+                Some(Self::Lstm(copy))
+            }
+            Self::Transformer(model) => Some(Self::Transformer(Box::new(Refreshed::keeping(
+                model.model.fresh_copy()?,
+                model.keep(),
+            )))),
+        })
+    }
+}
+
+/// One voice's model state, kept from one chunk to the next.
+///
+/// The plugin starts every chunk from a fresh state and replays the last
+/// `num_tokens` tokens, which costs a whole context of work per chunk. With a
+/// `Carry`, a voice has its own copy of the model, and when the prompt is just
+/// that replay of the voice's own last tokens, generation carries on from the
+/// state instead. Any other prompt (a new phrase, Follow Input, a seed note)
+/// replays as before. An LSTM's state then runs on past the context and a
+/// transformer's cache is rebuilt by `Refreshed`, as in a long stream.
+#[derive(Default)]
+pub struct Carry {
+    state: Option<CarryState>,
+}
+
+struct CarryState {
+    model: EmbeddedModel,
+    /// What the last call returned: its prompt and the new tokens.
+    fed: Vec<usize>,
+    /// Logits after the last of them.
+    logits: Vec<f32>,
+}
+
+impl Carry {
+    /// Forget the state, for a new model or a restarted voice.
+    pub fn clear(&mut self) {
+        self.state = None;
+    }
+
+    /// `EmbeddedModel::infer_with_sampler`, the same callback and result,
+    /// carrying the state on when `prompt` is the last `num_tokens` tokens
+    /// (or all, if fewer) of what the previous call returned. `model` is only
+    /// read: the voice's copy is made from it on first use.
+    pub fn infer_with_sampler<R, F, S>(
+        &mut self,
+        model: &mut EmbeddedModel,
+        rng: &mut R,
+        prompt: &[usize],
+        count: usize,
+        callback: F,
+        mut sampler: S,
+    ) -> Result<Vec<usize>>
+    where
+        R: Rng,
+        F: Fn(usize),
+        S: FnMut(&mut R, &[f32]) -> usize,
+    {
+        anyhow::ensure!(!prompt.is_empty(), "empty prompt");
+        if self.state.is_none() {
+            match model.fresh_copy()? {
+                Some(copy) => {
+                    self.state = Some(CarryState {
+                        model: copy,
+                        fed: Vec::new(),
+                        logits: Vec::new(),
+                    })
+                }
+                None => return model.infer_with_sampler(rng, prompt, count, callback, sampler),
+            }
+        }
+        let state = self.state.as_mut().expect("state made above");
+        let context = state.model.config().num_tokens;
+        let carries = !state.logits.is_empty()
+            && prompt.len() == state.fed.len().min(context)
+            && state.fed.ends_with(prompt);
+        let incremental: &mut dyn IncrementalModel = match &mut state.model {
+            EmbeddedModel::Lstm(model) => model,
+            EmbeddedModel::Transformer(model) => model.as_mut(),
+            EmbeddedModel::Femto(..) => unreachable!("femtoGPT has no copy"),
+        };
+        let mut logits = std::mem::take(&mut state.logits);
+        if carries {
+            prompt.iter().for_each(|&token| callback(token));
+        } else {
+            incremental.reset();
+            for &token in prompt {
+                callback(token);
+                logits = incremental.push(token)?;
+            }
+        }
+        let mut tokens = prompt.to_vec();
+        tokens.reserve(count);
+        for _ in 0..count {
+            let token = sampler(rng, &logits);
+            tokens.push(token);
+            callback(token);
+            logits = incremental.push(token)?;
+        }
+        state.fed.clone_from(&tokens);
+        state.logits = logits;
+        Ok(tokens)
+    }
+}
+
 /// Generation for any `IncrementalModel`, with femtoGPT's callback and return
 /// conventions. The state starts from zero and the whole prompt is fed in,
 /// so a prompt longer than the training context still works for a recurrent
@@ -177,6 +289,57 @@ mod tests {
                 seen, tokens,
                 "callback sees the prompt, then each new token"
             );
+        }
+    }
+
+    fn greedy(logits: &[f32]) -> usize {
+        logits
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(id, _)| id)
+            .unwrap()
+    }
+
+    const TRANSFORMER: &[u8] =
+        include_bytes!("../../plugin/sp-midi-vst3/assets/transformer.safetensors");
+    const TRANSFORMER_CONFIG: &str =
+        include_str!("../../plugin/sp-midi-vst3/assets/transformer.json");
+
+    /// Chunks that carry the state on give what one long run gives.
+    #[test]
+    fn carried_chunks_match_one_long_run() {
+        for (weights, config) in [(LSTM, LSTM_CONFIG), (TRANSFORMER, TRANSFORMER_CONFIG)] {
+            let mut model = EmbeddedModel::from_bytes(weights, config).unwrap();
+            let context = model.config().num_tokens;
+            let mut rng = StdRng::seed_from_u64(1);
+            let long = model
+                .infer_with_sampler(&mut rng, &[BOS_ID], 3 * context, |_| {}, |_, l| greedy(l))
+                .unwrap();
+            let mut carry = Carry::default();
+            let mut prompt = vec![BOS_ID];
+            let mut joined = vec![BOS_ID];
+            let replays = std::cell::Cell::new(0);
+            for _ in 0..6 {
+                let out = carry
+                    .infer_with_sampler(
+                        &mut model,
+                        &mut rng,
+                        &prompt,
+                        context / 2,
+                        |_| replays.set(replays.get() + 1),
+                        |_, l| greedy(l),
+                    )
+                    .unwrap();
+                joined.extend_from_slice(&out[prompt.len()..]);
+                prompt = out[out.len().saturating_sub(context)..].to_vec();
+            }
+            assert_eq!(joined, long, "{}", model.label());
+            // A different prompt replays from a fresh state.
+            let fresh = carry
+                .infer_with_sampler(&mut model, &mut rng, &[BOS_ID], 8, |_| {}, |_, l| greedy(l))
+                .unwrap();
+            assert_eq!(fresh[..], long[..9]);
         }
     }
 

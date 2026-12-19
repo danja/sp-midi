@@ -689,3 +689,33 @@ the seeds differ (0.01-0.02). Time heads make no difference here.
 
 Still running: the 1.2M shape with and without time heads at contexts 64, 256
 and 512, then the same on the 20,000-file melodic set.
+
+### Keeping the state between chunks
+
+The plugin starts every 64-token chunk from a fresh model state and replays the
+last `num_tokens` tokens first, so each chunk costs a whole context of extra
+work. At context 512 that would be 9 times the work of the new tokens.
+`nn::embedded::Carry` gives a voice its own copy of the model and, when the
+prompt is just the replay of that voice's last tokens, carries on from the
+state instead. Any other prompt (a new phrase, Follow Input, a seed note)
+replays as before. The plugin's Keep State switch (off by default) and
+`plugin_eval --keep-state` turn it on. A test checks that carried chunks give
+the same tokens as one long run.
+
+`plugin_eval`, 128 samples each, plugin default sampling, replaying against
+carrying the state:
+
+| model | notes/abar | poly | rep1 | rep4 | stuck |
+|---|---|---|---|---|---|
+| drum LSTM (plugin) | 12.5 / 12.9 | 1.75 / 1.80 | 0.71 / 0.59 | 0.61 / 0.46 | 9% / 7% |
+| drum transformer (plugin) | 14.4 / 15.4 | 1.66 / 1.70 | 0.51 / 0.51 | 0.35 / 0.37 | 4% / 2% |
+| melodic LSTM (plugin) | 8.9 / 8.7 | 2.34 / 2.35 | 0.17 / 0.16 | 0.08 / 0.07 | 0% / 1% |
+| melodic transformer (plugin) | 11.8 / 12.5 | 2.40 / 2.41 | 0.07 / 0.06 | 0.02 / 0.02 | 1% / 1% |
+| drum transformer with time heads | 13.2 / 13.6 | 1.64 / 1.65 | 0.76 / 0.73 | 0.59 / 0.58 | 3% / 4% |
+
+Most differences are within sampling noise (about 0.05 in repetition). The
+drum LSTM is the exception: with its state running on it repeats bars less
+(0.59 against 0.71, the data has 0.65). The whole comparison took 11 s carried
+against 17 s replayed at context 64. In the test host (`keep` scenario, seven
+seeds) the plugin sent 2,923 notes with Keep State on and 2,962 with it off,
+each seed going either way. Not yet tried in a DAW.

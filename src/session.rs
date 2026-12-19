@@ -11,7 +11,7 @@ use rand::Rng;
 use std::cell::{Cell, RefCell};
 
 use crate::density::DensityShaping;
-use crate::nn::embedded::EmbeddedModel;
+use crate::nn::embedded::{Carry, EmbeddedModel};
 use crate::runtime::{
     sample_next_token_shaped, MusicEvent, MusicEventKind, SamplingOptions, StreamingDecoder,
 };
@@ -21,6 +21,8 @@ pub struct Voice {
     decoder: StreamingDecoder,
     prompt: Vec<usize>,
     tick_offset: u64,
+    /// The model state carried between chunks, when `keep_state` is on.
+    carry: Option<Carry>,
 }
 
 impl Default for Voice {
@@ -35,7 +37,16 @@ impl Voice {
             decoder: StreamingDecoder::new(),
             prompt: vec![BOS_ID],
             tick_offset: 0,
+            carry: None,
         }
+    }
+
+    /// Keep the model's state from one chunk to the next instead of
+    /// replaying the context every chunk (`embedded::Carry`). Off by default.
+    /// The voice keeps its own copy of the model, so use it with one model.
+    pub fn keep_state(mut self, on: bool) -> Self {
+        self.carry = on.then(Carry::default);
+        self
     }
 
     /// Where the next generated event can start, on the shared timeline.
@@ -77,27 +88,28 @@ impl Voice {
 
         // The callback sees the prompt first; those tokens were decoded with
         // the previous chunk.
-        let generated = model.infer_with_sampler(
-            rng,
-            &self.prompt,
-            count,
-            |token| {
-                if skip.get() > 0 {
-                    skip.set(skip.get() - 1);
-                    return;
-                }
-                decoder.borrow_mut().push(token, &mut raw.borrow_mut());
-            },
-            |rng, logits| {
-                let token =
-                    sample_next_token_shaped(rng, logits, last_token, &counts, sampling, shaping);
-                last_token = token;
-                if token < VOCAB_SIZE {
-                    counts[token] = counts[token].saturating_add(1);
-                }
-                token
-            },
-        );
+        let callback = |token| {
+            if skip.get() > 0 {
+                skip.set(skip.get() - 1);
+                return;
+            }
+            decoder.borrow_mut().push(token, &mut raw.borrow_mut());
+        };
+        let sampler = |rng: &mut R, logits: &[f32]| {
+            let token =
+                sample_next_token_shaped(rng, logits, last_token, &counts, sampling, shaping);
+            last_token = token;
+            if token < VOCAB_SIZE {
+                counts[token] = counts[token].saturating_add(1);
+            }
+            token
+        };
+        let generated = match &mut self.carry {
+            Some(carry) => {
+                carry.infer_with_sampler(model, rng, &self.prompt, count, callback, sampler)
+            }
+            None => model.infer_with_sampler(rng, &self.prompt, count, callback, sampler),
+        };
         self.decoder = decoder.into_inner();
         let generated = generated?;
 

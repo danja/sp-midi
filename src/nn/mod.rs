@@ -158,6 +158,11 @@ impl<M: IncrementalModel> Refreshed<M> {
         Self::keeping(model, keep)
     }
 
+    /// How many tokens a rebuild keeps.
+    pub fn keep(&self) -> usize {
+        self.keep
+    }
+
     /// `keep` must be below the model's context; it is clamped to it.
     pub fn keeping(model: M, keep: usize) -> Self {
         let keep = keep.min(model.config().num_tokens.saturating_sub(1));

@@ -4,7 +4,7 @@
 //! its samples can behave differently from the plugin's.
 //!
 //!   cargo run --release --example plugin_eval -- [--reference DIR] CHECKPOINT... \
-//!     [--samples N] [--count T]
+//!     [--samples N] [--count T] [--keep-state]
 //!
 //! Takes LSTM checkpoints (`.safetensors` with a `.json` next to it) or
 //! stripped femtoGPT ones (`.bin`). Each is run at the plugin's default
@@ -14,6 +14,8 @@
 //! and "key" the share of notes in its best-fitting major scale (7 of 12 notes;
 //! only meaningful for melodic models). `--reference` adds a row for the
 //! opening tokens of each stream in a token directory, cut to the same length.
+//! `--keep-state` carries each voice's model state from chunk to chunk
+//! (`embedded::Carry`) instead of replaying the context every chunk.
 
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -113,10 +115,11 @@ fn sample(
     seed: u64,
     count: usize,
     sampling: SamplingOptions,
+    keep_state: bool,
 ) -> anyhow::Result<Vec<Note>> {
     let mut model = EmbeddedModel::from_bytes(weights, config)?;
     let mut rng = StdRng::seed_from_u64(seed);
-    let mut voice = Voice::new();
+    let mut voice = Voice::new().keep_state(keep_state);
     let shaping = DensityShaping::new(0.0, DensityMode::Cap).opening_with_note();
     let mut events = Vec::new();
     for _ in 0..count.div_ceil(CHUNK) {
@@ -129,12 +132,14 @@ fn main() -> anyhow::Result<()> {
     let (mut samples, mut count) = (64u64, 896usize);
     let mut checkpoints = Vec::new();
     let mut reference_dir = None;
+    let mut keep_state = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--samples" => samples = args.next().unwrap_or_default().parse()?,
             "--reference" => reference_dir = args.next(),
             "--count" => count = args.next().unwrap_or_default().parse()?,
+            "--keep-state" => keep_state = true,
             _ => checkpoints.push(arg),
         }
     }
@@ -157,7 +162,7 @@ fn main() -> anyhow::Result<()> {
             };
             let streams = (1..=samples)
                 .into_par_iter()
-                .map(|seed| sample(&weights, &config, seed, count, sampling))
+                .map(|seed| sample(&weights, &config, seed, count, sampling, keep_state))
                 .collect::<anyhow::Result<Vec<_>>>()?;
             report(checkpoint, label, &streams);
         }

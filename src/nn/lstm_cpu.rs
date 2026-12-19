@@ -24,6 +24,7 @@ pub fn hidden_units(config: &ModelConfig) -> usize {
     }
 }
 
+#[derive(Clone)]
 struct Layer {
     input: usize,
     /// `(4·hidden, input)` row-major, gates i, f, g, o.
@@ -36,6 +37,7 @@ struct Layer {
     c: Vec<f32>,
 }
 
+#[derive(Clone)]
 pub struct LstmCpu {
     config: ModelConfig,
     hidden: usize,
