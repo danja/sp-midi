@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Drum transformers on all of Lakh after the attention fix (queries and keys
-# train), with and without time heads, at contexts 64, 256 and 512. Batch 64,
-# 60,000 steps, one run at a time on the card. Needs the CUDA toolkit
+# train), with and without time heads, at contexts 64, 256 and 512. 60,000
+# steps of 4,096 tokens (batch 64 at context 64, 16 at 256, 8 at 512), so only
+# the context changes. One run at a time on the card. Needs the CUDA toolkit
 # (docs/training.md) and data/drums-full. Rerun to resume. docs/model-core.md
 # has the results.
 set -euo pipefail
@@ -20,7 +21,7 @@ run tf64x4-attn 42 $small --context 64
 run tf64x4-attn-t2 42 $small --context 64 --time-heads 2
 run tf128x6-attn 42 $big --context 64
 run tf128x6-attn-t4 42 $big --context 64 --time-heads 4
-run tf128x6-attn-c256 42 $big --context 256
-run tf128x6-attn-c256-t4 42 $big --context 256 --time-heads 4
-BATCH=32 run tf128x6-attn-c512 42 $big --context 512
-BATCH=32 run tf128x6-attn-c512-t4 42 $big --context 512 --time-heads 4
+BATCH=16 run tf128x6-attn-c256 42 $big --context 256
+BATCH=16 run tf128x6-attn-c256-t4 42 $big --context 256 --time-heads 4
+BATCH=8 run tf128x6-attn-c512 42 $big --context 512
+BATCH=8 run tf128x6-attn-c512-t4 42 $big --context 512 --time-heads 4

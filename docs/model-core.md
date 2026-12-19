@@ -687,8 +687,60 @@ bars out.
 Training attention follows the input's style better by about 0.04, more than
 the seeds differ (0.01-0.02). Time heads make no difference here.
 
-Still running: the 1.2M shape with and without time heads at contexts 64, 256
-and 512, then the same on the 20,000-file melodic set.
+The 1.2M shape (128 dim, 6 layers, 8 heads), same data and steps:
+
+| drum model, full Lakh, context 64 | cache | 1-64 | 65-128 | 129-512 | 513-1024 |
+|---|---|---|---|---|---|
+| transformer 1.2M | slides | 0.977 | 0.607 | 0.560 | 0.565 |
+| | rebuild 32 | 0.977 | 0.623 | 0.591 | 0.602 |
+| transformer 1.2M, 4 of 8 heads on time | slides | 0.960 | 0.566 | **0.520** | 0.528 |
+| | rebuild 32 | 0.960 | 0.597 | 0.569 | 0.582 |
+
+| drum model | sampling | notes/abar | poly | rep1 | rep4 | stuck | pitches | style p1, penalty 1.0 |
+|---|---|---|---|---|---|---|---|---|
+| transformer 1.2M | default | 13.8 | 1.65 | 0.77 | 0.63 | 5% | 6 | 0.902 |
+| | drums | 12.6 | 1.65 | 0.92 | 0.87 | 19% | 4 | |
+| transformer 1.2M, time heads | default | 13.2 | 1.66 | 0.77 | 0.62 | 2% | 7 | 0.907 |
+| | drums | 12.1 | 1.62 | 0.93 | 0.86 | 20% | 3 | |
+
+Time heads help the bigger model too (0.591 to 0.569), but the 0.21M model
+with time heads already predicts about as well as the 1.2M one without, at an
+eighth of the cost per token. What the 1.2M models play measures about the
+same as the small one with time heads, and they follow the input's style
+better by 0.01-0.015, inside the gap between seeds.
+
+Melodic parts, 20,000-file set, the plugin's shape with 2 of 4 heads on time,
+trained the same way (60,000 steps at batch 64 on the card). The plugin's
+melodic models had 100,000 steps at batch 8 on the CPU, about an eighth of
+the tokens, so this compares the training as well as the fix. Loss on the 888
+clean melodic streams with at least 1025 tokens:
+
+| melodic model | cache | 1-64 | 65-128 | 129-512 | 513-1024 |
+|---|---|---|---|---|---|
+| transformer (in the plugin), attention not trained | rebuild 32 | 1.426 | 1.280 | 1.271 | 1.273 |
+| transformer, time heads | slides | 1.156 | 0.945 | **0.953** | 0.957 |
+| | rebuild 32 | 1.156 | 0.976 | 0.973 | 0.976 |
+| LSTM (in the plugin) | runs on | 1.257 | 1.108 | 1.096 | 1.095 |
+| LSTM, context 128 | runs on | 1.244 | 1.076 | 1.060 | 1.059 |
+
+| melodic model | sampling | notes/abar | poly | rep1 | stuck | pitches | key |
+|---|---|---|---|---|---|---|---|
+| transformer (in the plugin) | default | 11.8 | 2.40 | 0.07 | 1% | 30 | 0.86 |
+| | steady | 19.4 | 3.09 | 0.47 | 27% | 15 | 1.00 |
+| transformer, time heads | default | 12.5 | 2.62 | 0.13 | 0% | 26 | 0.88 |
+| | steady | 16.6 | 2.98 | 0.65 | 6% | 10 | 1.00 |
+| LSTM (in the plugin) | default | 8.9 | 2.34 | 0.17 | 0% | 20 | 0.89 |
+| data | | 7.3 | 1.34 | 0.08 | 1% | 15 | 0.97 |
+
+Loss drops by a quarter, far past both LSTMs, and at the steady setting it
+locks onto one note in 6% of samples instead of 27%. But what it plays at the
+default sampling is no closer to real parts: still too dense and too many
+chords (2.62 notes at once against 1.34), and only a little more in key. That
+looks like a sampling problem more than a model one, and is the next thing to
+look at for melodic parts.
+
+Contexts 256 and 512 (1.2M, time heads, batch 16 and 8 so the tokens per step
+stay the same) and the 1.2M melodic model with time heads are running.
 
 ### Keeping the state between chunks
 

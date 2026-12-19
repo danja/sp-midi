@@ -1,6 +1,7 @@
 # Sourced by the training scripts. Set D (data directory), STEPS, and CORE if it
 # isn't lstm. BATCH (default 8) is the batch size. DEVICE=cuda trains on the
 # NVIDIA card, with a build that has the cuda feature (docs/training.md).
+# RUNS limits a script to the runs named in it.
 #
 # `train --steps` counts steps from the checkpoint on, so `run` passes only
 # what is left of STEPS, and rerunning a script resumes it.
@@ -23,6 +24,10 @@ prepare_binary() {
 run() { # name seed extra-flags...
   local name=$1 seed=$2 done=0 state="$D/$1/model.train.json"
   shift 2
+  # RUNS, if set, is a space-separated list of the run names to do.
+  if [[ -n "${RUNS:-}" && " $RUNS " != *" $name "* ]]; then
+    return
+  fi
   [[ -f "$state" ]] && done=$(grep -o '[0-9]\+' "$state")
   if (( done >= STEPS )); then
     echo "$name already at $done steps"
