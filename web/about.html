@@ -76,9 +76,11 @@
   <h2>The models</h2>
 
   <p>There are four networks: a transformer and an LSTM for drums, and one of each for
-  melodic parts. Each has about 210,000 parameters, small enough to run faster than real
-  time on a phone. Each was trained to predict the next token from the 64 before it, which
-  is about a bar of drums.</p>
+  melodic parts. The LSTMs have about 210,000 parameters and the transformers about 1.2
+  million. Each was trained to predict the next token from the ones before it: 64 tokens,
+  about a bar of drums, for three of them, and 256, several bars, for the drum
+  transformer. Some of the transformers' attention heads see where each note falls in the
+  bar and the phrase, which helps them keep time.</p>
 
   <p>The drum models learned from all 109,484 drum parts in the dataset, with the drum
   tracks of each song merged into one, and about 2% of the parts kept back for testing. The melodic models learned from 79,278
@@ -88,8 +90,8 @@
 
   <p>The two kinds of network remember differently. A transformer looks back over the
   recent tokens directly each time it predicts the next one. An LSTM carries a small memory
-  forward from token to token. In practice the LSTMs here hold a groove harder and the
-  transformers vary more. Both are worth trying.</p>
+  forward from token to token. The drum transformer holds on to a groove hardest and
+  follows what it's given most closely; the drum LSTM varies more. Both are worth trying.</p>
 
   <h2>How playing works</h2>
 
@@ -171,9 +173,10 @@
     <tr><td>Follow Bars</td><td>2</td><td>How many bars of input, 1-4, make that prompt.</td></tr>
     <tr><td>Self Feedback</td><td>on</td><td>Each chunk carries on from the last one (see
       above).</td></tr>
-    <tr><td>Keep State</td><td>off</td><td>Each part keeps the model's state from one chunk
-      to the next instead of replaying the model's context every chunk. It's less work, and
-      the drum LSTM repeats bars a little less.</td></tr>
+    <tr><td>Keep State</td><td>on</td><td>Each part keeps the model's state from one chunk
+      to the next instead of replaying the model's context every chunk. It's less work, a
+      third as much with the drum transformer, and the drum LSTM repeats bars a little
+      less. The browser page always does this.</td></tr>
     <tr><td>Input Channel</td><td>1</td><td>The MIDI channel for triggers and thru.</td></tr>
     <tr><td>Output Channel</td><td>1</td><td>The channel for generated notes. General MIDI
       drum kits usually expect 10.</td></tr>

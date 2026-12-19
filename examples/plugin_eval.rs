@@ -9,7 +9,8 @@
 //! Takes LSTM checkpoints (`.safetensors` with a `.json` next to it) or
 //! stripped femtoGPT ones (`.bin`). Each is run at the plugin's default
 //! sampling and at the settings that suit drums. Density metrics are medians
-//! over samples; "stuck" is the share of samples where one drum makes up 90%
+//! over samples; "empty" is the share of bars with no note in them. "stuck" is
+//! the share of samples where one drum makes up 90%
 //! or more of the notes. "pitches" is how many different ones a sample uses,
 //! and "key" the share of notes in its best-fitting major scale (7 of 12 notes;
 //! only meaningful for melodic models). `--reference` adds a row for the
@@ -76,8 +77,9 @@ fn report(name: &str, label: &str, streams: &[Vec<Note>]) {
     let stuck = streams.iter().filter(|notes| is_stuck(notes)).count();
     let name = &name[name.len().saturating_sub(44)..];
     println!(
-        "{name:44} {label:14} {:6.1} {:5.2} {:5.2} {:5.2} {:5.0}% {:7.0} {:5.2}",
+        "{name:44} {label:14} {:6.1} {:5.0}% {:5.2} {:5.2} {:5.2} {:5.0}% {:7.0} {:5.2}",
         of(|m| m.notes_per_active_bar),
+        100.0 * of(|m| m.empty_bar_share),
         of(|m| m.polyphony),
         of(|m| m.repeat_1),
         of(|m| m.repeat_4),
@@ -144,8 +146,17 @@ fn main() -> anyhow::Result<()> {
         }
     }
     println!(
-        "{:44} {:14} {:>6} {:>5} {:>5} {:>5} {:>6} {:>7} {:>5}",
-        "checkpoint", "sampling", "n/abar", "poly", "rep1", "rep4", "stuck", "pitches", "key"
+        "{:44} {:14} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6} {:>7} {:>5}",
+        "checkpoint",
+        "sampling",
+        "n/abar",
+        "empty",
+        "poly",
+        "rep1",
+        "rep4",
+        "stuck",
+        "pitches",
+        "key"
     );
     for checkpoint in &checkpoints {
         let path = Path::new(checkpoint);

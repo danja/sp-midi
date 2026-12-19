@@ -795,6 +795,44 @@ falls as context grows.) A 64-token chunk of drums is about a bar and a half,
 State it costs a sixth as much. Each stacked voice adds the same again, and
 Danny's Reaper machine is slower than this one.
 
+### In the plugin
+
+The plugin and the browser version now use the 1.2M drum transformer with time
+heads at context 256, and the 1.2M melodic transformer with time heads at
+context 64. The LSTMs stay as they were. Context 256 rather than 512 for drums,
+because 512 gets stuck on one drum more often (13% against 5%) for little
+better loss. Each checkpoint is 4.8 MB instead of 0.84 MB, and the browser
+version embeds both.
+
+The melodic 1.2M model, `plugin_eval`, 128 samples:
+
+| melodic model | sampling | notes/abar | poly | rep1 | stuck | pitches | key |
+|---|---|---|---|---|---|---|---|
+| transformer 0.21M (was in the plugin) | default | 11.8 | 2.40 | 0.07 | 1% | 30 | 0.86 |
+| transformer 0.21M, time heads | default | 12.5 | 2.62 | 0.13 | 0% | 26 | 0.88 |
+| transformer 1.2M, time heads | default | 8.2 | 2.07 | 0.15 | 0% | 25 | 0.86 |
+| | steady | 9.1 | 2.36 | 0.70 | 13% | 7 | 1.00 |
+| data | | 7.3 | 1.34 | 0.08 | 1% | 15 | 0.97 |
+
+The bigger melodic model is the first to come close to real parts' density,
+though it still plays more chords than they do.
+
+In the test host every scenario passes. Over the seven seeds of the `keep`
+scenario the plugin sent 2,335 events with Keep State on and about the same
+off (2,923 with the old models, a difference of content, not speed: in a
+render the notes arrive evenly). With Keep State off the slowest `process`
+call in an announced render rose from about 30 ms to 264 ms, still far inside
+the 10 s limit. Not yet tried in a DAW.
+
+Keep State is now on by default in the plugin, and always on in the browser.
+The browser page no longer compiles the models into its wasm module (4.1 MB
+down to 0.8 MB); `worker.js` fetches each from `web/models/` when it is first
+chosen, which `scripts/build-web.sh` fills from the plugin's assets. In
+headless Chromium on this PC, with both transformers playing, the drum part
+generated at 72-158 times real time and the melodic one at 658 times; in Node
+a 96-token chunk takes 110 ms (drums, about 4 bars) and 80 ms (melodic).
+Phones will be slower; not tried on one.
+
 ### Keeping the state between chunks
 
 The plugin starts every 64-token chunk from a fresh model state and replays the

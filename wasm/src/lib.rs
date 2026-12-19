@@ -1,5 +1,9 @@
-//! sp-midi in the browser: the plugin's embedded models, sampler and decoder
-//! behind a small wasm-bindgen API. `web/` is the page that uses it.
+//! sp-midi in the browser: the plugin's models, sampler and decoder behind a
+//! small wasm-bindgen API. `web/` is the page that uses it.
+//!
+//! The models aren't compiled in: the page fetches the one it needs from
+//! `web/models/` (copied from the plugin's assets by `scripts/build-web.sh`)
+//! and passes the bytes to `Generator.fromBytes`.
 //!
 //! `Generator::generate` returns events as a flat `Uint32Array`, four numbers
 //! per event: tick (96 per quarter note), 1 for note on or 0 for note off,
@@ -13,28 +17,9 @@ use sp_midi::runtime::{MusicEvent, MusicEventKind, SamplingOptions};
 use sp_midi::session::Voice;
 use wasm_bindgen::prelude::*;
 
-/// A checkpoint and its config from the plugin's assets.
-macro_rules! asset {
-    ($name:literal) => {
-        (
-            $name,
-            include_bytes!(concat!(
-                "../../plugin/sp-midi-vst3/assets/",
-                $name,
-                ".safetensors"
-            )) as &[u8],
-            include_str!(concat!("../../plugin/sp-midi-vst3/assets/", $name, ".json")),
-        )
-    };
-}
-
-/// Name, weights and config. The first two play drums.
-const MODELS: [(&str, &[u8], &str); 4] = [
-    asset!("lstm"),
-    asset!("transformer"),
-    asset!("melodic-lstm"),
-    asset!("melodic-transformer"),
-];
+/// The plugin's models, as `web/models/<name>.safetensors` and `.json`. The
+/// first two play drums.
+const MODELS: [&str; 4] = ["lstm", "transformer", "melodic-lstm", "melodic-transformer"];
 
 fn js_error(error: anyhow::Error) -> JsError {
     JsError::new(&format!("{error:#}"))
@@ -46,10 +31,16 @@ pub fn ticks_per_quarter() -> u32 {
     sp_midi::tokens::TICKS_PER_QUARTER
 }
 
-/// The names `Generator::new` accepts.
+/// The names of the plugin's models, which `web/models/` holds.
 #[wasm_bindgen(js_name = modelNames)]
 pub fn model_names() -> Vec<String> {
-    MODELS.iter().map(|(name, ..)| (*name).into()).collect()
+    MODELS.iter().map(|name| (*name).into()).collect()
+}
+
+/// A voice that carries the model's state between chunks (the plugin's Keep
+/// State), so a chunk doesn't replay the whole context first.
+fn voice() -> Voice {
+    Voice::new().keep_state(true)
 }
 
 #[wasm_bindgen]
@@ -61,23 +52,13 @@ pub struct Generator {
 
 #[wasm_bindgen]
 impl Generator {
-    /// One of the embedded models, by a name from `modelNames`.
-    #[wasm_bindgen(constructor)]
-    pub fn new(model: &str, seed: u32) -> Result<Generator, JsError> {
-        let (_, weights, config) = MODELS
-            .iter()
-            .find(|(name, ..)| *name == model)
-            .ok_or_else(|| JsError::new(&format!("unknown model {model:?}")))?;
-        Self::from_bytes(weights, config, seed)
-    }
-
     /// Any femtoGPT, LSTM or candle transformer checkpoint: its weights file and `model.json`.
     #[wasm_bindgen(js_name = fromBytes)]
     pub fn from_bytes(weights: &[u8], config_json: &str, seed: u32) -> Result<Generator, JsError> {
         let model = EmbeddedModel::from_bytes(weights, config_json).map_err(js_error)?;
         Ok(Self {
             model,
-            voice: Voice::new(),
+            voice: voice(),
             rng: StdRng::seed_from_u64(u64::from(seed)),
         })
     }
@@ -95,7 +76,7 @@ impl Generator {
 
     /// Start again at tick zero with a new seed.
     pub fn reset(&mut self, seed: u32) {
-        self.voice = Voice::new();
+        self.voice = voice();
         self.rng = StdRng::seed_from_u64(u64::from(seed));
     }
 
@@ -165,8 +146,15 @@ mod tests {
 
     #[test]
     fn every_model_generates_events() {
+        let assets = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../plugin/sp-midi-vst3/assets/"
+        );
         for name in model_names() {
-            let mut generator = Generator::new(&name, 7).unwrap_or_else(|_| panic!("{name}"));
+            let weights = std::fs::read(format!("{assets}{name}.safetensors")).unwrap();
+            let config = std::fs::read_to_string(format!("{assets}{name}.json")).unwrap();
+            let mut generator =
+                Generator::from_bytes(&weights, &config, 7).unwrap_or_else(|_| panic!("{name}"));
             let mut events = Vec::new();
             for _ in 0..4 {
                 events.extend(generator.generate(64, 0.8, 40, 0.92, 1.0, 0.0).unwrap());

@@ -575,7 +575,7 @@ impl Default for PluginParams {
                 },
             ),
             self_feedback: BoolParam::new("Self Feedback", true),
-            keep_state: BoolParam::new("Keep State", false),
+            keep_state: BoolParam::new("Keep State", true),
             model_velocity: BoolParam::new("Model Velocity", true),
             velocity: FloatParam::new("Velocity", 1.0, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_value_to_string(formatters::v2s_f32_rounded(2)),

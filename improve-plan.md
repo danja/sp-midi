@@ -399,3 +399,10 @@ suit periodic data. The candle core makes each a contained change in
   to 0.96; bar repetition 0.90 against 0.65 in the data. With Keep State a
   context 512 chunk takes 63 ms instead of 390 ms. 1.2M melodic with time
   heads 0.909 against 0.973 for the small one.
+- 2026-12-19: plugin and browser now use the 1.2M drum transformer with time
+  heads at context 256 and the 1.2M melodic one with time heads (melodic
+  notes per active bar 11.8 to 8.2, data 7.3). LSTMs unchanged.
+- 2026-12-19: Keep State on by default; the browser always keeps state and
+  fetches models from `web/models/` on demand instead of embedding all four
+  (wasm 4.1 MB to 0.8 MB). Both transformers play in headless Chromium at 72
+  times real time or more.

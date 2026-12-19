@@ -109,7 +109,7 @@ plugin/sp-midi-vst3/   the VST3/CLAP plugin (nice-plug), embeds four checkpoints
                        profile.ttl describes it for other tools, see README.agents.md
                        (drums and melodic, transformer and LSTM), picked by Part and Model
 wasm/                  wasm-bindgen wrapper (Generator) for the browser, own Cargo.lock
-web/                   the browser page: worker.js runs the model, app.js schedules, drums.js and
+web/                   the browser page: worker.js fetches models/ and runs them, app.js schedules, drums.js and
                        synth.js make the sounds
 .github/workflows/     plugin.yml (tests, Linux/Windows/macOS bundles, releases on v* tags),
                        web.yml (wasm build, Pages from main)
@@ -118,7 +118,7 @@ vendor/nice-plug/      nice-plug 0.4.2 with three fixes, see SP-MIDI-PATCHES.md 
 scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, sample-stats.py,
                        build-plugin.sh, bundle-plugin.sh, install-models.sh, train-drums-full.sh,
                        train-melodic.sh, train-transformers.sh, gpu-benchmark.sh,
-                       train-gpu-drums.sh, train-gpu-attention.sh
+                       train-gpu-drums.sh, train-gpu-attention.sh, build-web.sh
 examples/              experiment harnesses
 docs/                  design notes and experiment write-ups
 improve-plan.md        the phased plan with checkboxes and a progress log

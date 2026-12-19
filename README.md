@@ -53,9 +53,10 @@ when rendering offline.
 Part chooses between drums and melodic parts, and Model between a transformer
 and an LSTM, so there are four networks. The two drum models were trained on all
 110,000 drum parts in the Lakh MIDI Dataset, and the melodic ones on parts from
-20,000 songs.
-The two drum models play about as densely as real drum parts. The LSTM holds a
-groove better, and the transformer varies more. The melodic ones were trained on single instruments and can
+20,000 songs. The transformers have about 1.2 million parameters and the LSTMs
+about 210,000. The drum transformer looks back over 256 tokens, several bars,
+so it picks up and keeps the groove it is given; it repeats bars more than real
+drum parts do. The drum LSTM varies a little more. The melodic ones were trained on single instruments and can
 come up with anything from a bass line to chords. Switching restarts the
 parts.
 
@@ -64,10 +65,9 @@ two of them can be in different keys. For drums and a melody together, put the
 plugin on two tracks. They share the DAW's tempo and bars but don't listen to
 each other.
 
-The default Temperature (0.9) and Repetition Penalty (1.08) suit all four. With
-the drum transformer, Temperature 0.8 and Repetition Penalty 1.0 give a steadier
-groove. The drum LSTM repeats enough already: at those settings it often gets
-stuck on one drum.
+The default Temperature (0.9) and Repetition Penalty (1.08) suit all four. Both
+drum models repeat enough already: at Temperature 0.8 and Repetition Penalty
+1.0 they often get stuck on one drum.
 
 | Control | Default | What it does |
 |---|---|---|
@@ -80,7 +80,7 @@ stuck on one drum.
 | Follow Input | off | the last bars played in become the prompt, so the output carries on in their style ([docs/style.md](docs/style.md)) |
 | Follow Bars | 2 | 1-4 bars of input in that prompt |
 | Self Feedback | on | each phrase carries on from the last one |
-| Keep State | off | carry the model's state between chunks instead of replaying the context: less work, and the drum LSTM repeats a little less |
+| Keep State | on | carry the model's state between chunks instead of replaying the context: less work (a third as much with the drum transformer), and the drum LSTM repeats a little less |
 | Input Channel | 1 | channel for triggers and thru |
 | Output Channel | 1 | channel for generated notes |
 | Voice Stack | 2 | 1-4 independent parts on consecutive channels |
@@ -113,10 +113,12 @@ never waits on the model. The worker generates only as far ahead as the
 audio thread asks for, which is what keeps offline renders in step.
 
 The two kinds of model differ in how they remember. The transformer looks
-back over up to 64 tokens for each new one, and the LSTM carries a small state
-from token to token. Both take well under a millisecond a token. At the same
-size the LSTMs have lower held-out loss, but the drum parts come out about
-equally close to real ones (`docs/model-core.md`).
+back over up to 256 tokens (drums) or 64 (melodic) for each new one, and the
+LSTM carries a small state from token to token. The LSTMs take about 0.06 ms a
+token and the transformers about 0.7 ms on a desktop PC. With Keep State off,
+every 64-token chunk first replays the whole context, which for the drum
+transformer costs about 190 ms a chunk per voice on that PC, against 55 ms with
+it on, the default (`docs/model-core.md`).
 
 ## In the browser
 
@@ -131,11 +133,14 @@ other JavaScript too. The Web workflow builds it on every push and publishes
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130
-cargo build --release --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml
-wasm-bindgen --target web --no-typescript --out-dir web/pkg \
-  wasm/target/wasm32-unknown-unknown/release/sp_midi_wasm.wasm
+bash scripts/build-web.sh               # wasm into web/pkg, models into web/models
 python3 -m http.server -d web 8000      # then open http://localhost:8000
 ```
+
+The page fetches each model from `web/models/` when it is first chosen, so it
+only downloads what it plays: 0.84 MB for an LSTM, 4.8 MB for a transformer.
+The browser always carries each part's model state between chunks (the
+plugin's Keep State).
 
 ## Training your own models
 

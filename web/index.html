@@ -88,7 +88,8 @@
   </div>
 
   <p class="note">There are four models: a transformer and an LSTM for drums, and one of each
-  for melody. They are about the same size, so they are worth comparing. The drum models learned
+  for melody. The transformers are bigger and the drum one looks further back, so it holds
+  a groove harder; the drum LSTM varies more. The drum models learned
   from all 110,000 drum parts in the Lakh MIDI Dataset, the melody ones from 20,000 songs. The melody models were trained on single instrument parts, which can be
   anything from a bass line to chords. A melody doesn't hear the drums: the two only share
   the tempo and the bar line. Density 0 is the model's own density; above 0 it plays more

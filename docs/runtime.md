@@ -68,7 +68,7 @@ plugin/sp-midi-vst3/assets/model.bin` (and matching `.json`).
   generated chunk back as the next prompt. `<EOS>` always restarts from `<BOS>`.
   `Follow Input` (off) uses the last `Follow Bars` bars played in as the prompt
   instead, see [style.md](style.md).
-  `Keep State` (off) gives each voice its own copy of the model and carries its
+  `Keep State` (on) gives each voice its own copy of the model and carries its
   state from one chunk to the next when the prompt is just the replay of that
   voice's last tokens, instead of starting from zero and replaying the context
   (`nn::embedded::Carry`). See [model-core.md](model-core.md).
