@@ -739,8 +739,61 @@ chords (2.62 notes at once against 1.34), and only a little more in key. That
 looks like a sampling problem more than a model one, and is the next thing to
 look at for melodic parts.
 
-Contexts 256 and 512 (1.2M, time heads, batch 16 and 8 so the tokens per step
-stay the same) and the 1.2M melodic model with time heads are running.
+The 1.2M melodic model with time heads (same training) gets 0.882 slides and
+0.909 rebuild 32 on tokens 129-512, against 0.973 for the small one: a
+smaller gain than more context gives drums, below.
+
+### Longer context
+
+The 1.2M drum shape with 4 of 8 heads on time, at context 256 (batch 16) and
+512 (batch 8), so every run sees the same tokens per step; 60,000 steps each,
+63 ms and 110 ms a step on the card. A cache that rebuilds keeps half or three
+quarters of the context.
+
+| drum model, time heads | cache | 1-64 | 65-128 | 129-512 | 513-1024 |
+|---|---|---|---|---|---|
+| 1.2M, context 64 | rebuild 32 | 0.960 | 0.597 | 0.569 | 0.582 |
+| 1.2M, context 256 | slides | 0.942 | 0.479 | 0.338 | 0.330 |
+| | rebuild 192 | 0.942 | 0.479 | **0.332** | 0.323 |
+| 1.2M, context 512 | slides | 0.963 | 0.481 | 0.320 | 0.328 |
+| | rebuild 384 | 0.963 | 0.481 | **0.320** | **0.293** |
+
+| drum model | sampling | notes/abar | poly | rep1 | rep4 | stuck | pitches | style p1 | style p8 |
+|---|---|---|---|---|---|---|---|---|---|
+| 1.2M, context 64 | default | 13.2 | 1.66 | 0.77 | 0.62 | 2% | 7 | 0.907 | 0.891 |
+| 1.2M, context 256 | default | 13.6 | 1.70 | 0.90 | 0.90 | 5% | 5 | 0.951 | 0.960 |
+| | drums | 12.6 | 1.60 | 0.96 | 0.96 | 23% | 3 | | |
+| 1.2M, context 512 | default | 12.4 | 1.60 | 0.91 | 0.92 | 13% | 4 | 0.945 | 0.966 |
+| | drums | 11.6 | 1.62 | 0.97 | 0.97 | 34% | 3 | | |
+| data | | 13.6 | 1.63 | 0.65 | 0.58 | 1% | | | |
+
+This is the biggest gain so far. Context 64 is about a bar of drums, so the
+model never saw a part repeat; at 256 it sees several bars, and the loss
+past the first 128 tokens falls by 40%. Context 512 adds a little more,
+mostly late in a stream. Output follows the input's style clearly better
+(p8 AUC 0.89 to 0.96, the gap between seeds is under 0.01). The cost is that
+it repeats bars much more than real parts do (0.90 against 0.65 a bar apart),
+and at context 512 it gets stuck on one drum more often. Sampling with a
+little repetition penalty, or a higher temperature, may pull that back; not
+tried yet.
+
+Time per 64-token chunk on this PC (`examples/embedded_latency.rs`), the
+plugin's way (replay the context, then generate) and with Keep State:
+
+| model | context | per token from `<BOS>` | chunk, replayed | chunk, Keep State |
+|---|---|---|---|---|
+| drum transformer in the plugin, 0.21M | 64 | 115 µs | 11.7 ms | 7.8 ms |
+| 0.21M, time heads | 64 | 153 µs | 12.6 ms | 8.2 ms |
+| 1.2M, time heads | 64 | 718 µs | 73 ms | 49 ms |
+| 1.2M, time heads | 256 | 624 µs | 187 ms | 55 ms |
+| 1.2M, time heads | 512 | 426 µs | 390 ms | 63 ms |
+
+(Per token from `<BOS>` covers 256 tokens, which is less than one context
+for the long models, so they never rebuild their cache in it; that is why it
+falls as context grows.) A 64-token chunk of drums is about a bar and a half,
+3 s at 120 bpm, so even the replayed context 512 chunk fits, but with Keep
+State it costs a sixth as much. Each stacked voice adds the same again, and
+Danny's Reaper machine is slower than this one.
 
 ### Keeping the state between chunks
 

@@ -201,8 +201,13 @@ suit periodic data. The candle core makes each a contained change in
       129-512 goes from 0.818 to 0.640 (`docs/model-core.md`).
 - [x] Time heads (`--time-heads`, rotary positions on song time): 0.640 to
       0.598, past the context-128 LSTM, and fewer stuck samples.
-- [ ] Contexts 256 and 512 with trained attention, with and without time
-      heads (`scripts/train-gpu-attention.sh`, running), drums and melodic.
+- [x] Contexts 256 and 512 for drums, 1.2M with time heads: loss on tokens
+      129-512 0.569 to 0.332 and 0.320, style p8 AUC 0.89 to 0.96, but bars
+      repeat more than in real parts (0.90 against 0.65).
+- [ ] The same without time heads, and melodic at context 256
+      (`RUNS=` in `scripts/train-gpu-attention.sh`).
+- [ ] Sampling for the long-context drum models, to bring bar repetition
+      back towards the data's.
 - [x] Plugin: keep the model state across chunks (Keep State, off by
       default; `nn::embedded::Carry`), so a long context doesn't cost a full
       replay for every 64 tokens. Same output within noise except the drum
@@ -389,3 +394,8 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-19: Keep State: each voice can carry its model state between chunks
   instead of replaying the context. 35% less generation time at context 64,
   same output within noise except the drum LSTM (bar repetition 0.71 to 0.59).
+- 2026-12-19: longer context for drums (1.2M, time heads): loss on tokens
+  129-512 0.569 at context 64, 0.332 at 256, 0.320 at 512; style p8 AUC 0.89
+  to 0.96; bar repetition 0.90 against 0.65 in the data. With Keep State a
+  context 512 chunk takes 63 ms instead of 390 ms. 1.2M melodic with time
+  heads 0.909 against 0.973 for the small one.
