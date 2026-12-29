@@ -174,6 +174,13 @@ impl Codec for PerformanceCodec {
             pending: None,
         })
     }
+
+    fn time_shift(&self, token: usize) -> Option<u32> {
+        let shifts = &self.layout.shifts;
+        shifts
+            .contains(&token)
+            .then(|| (token - shifts.start + 1) as u32 * self.spec.grid_ticks)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

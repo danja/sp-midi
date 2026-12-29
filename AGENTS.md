@@ -92,6 +92,8 @@ src/
   augment.rs       transposed and stretched copies at extraction (--variants)
   runtime.rs       shared with the plugin: grammar mask, sampler, streaming decoder
   session.rs       one generated part chunk by chunk on a tick timeline (used by wasm/)
+  play.rs          what live playing needs from a token format: sampler, decoder, prompts
+                   (plugin and session.rs)
   nn/              model cores: femto.rs (vendored femtoGPT), candle.rs (RoPE, KV cache),
                    lstm.rs (training), lstm_cpu.rs and transformer_cpu.rs (plain-Rust
                    inference of the LSTM and the candle transformer, no candle),
@@ -107,9 +109,9 @@ src/
   infill.rs        rule-based infill (Euclidean fills), library only
   metrics.rs       musical metrics
   extract.rs, manifest.rs   corpus preparation and splits
-plugin/sp-midi-vst3/   the VST3/CLAP plugin (nice-plug), embeds four checkpoints from assets/;
+plugin/sp-midi-vst3/   the VST3/CLAP plugin (nice-plug), embeds six checkpoints from assets/;
                        profile.ttl describes it for other tools, see README.agents.md
-                       (drums and melodic, transformer and LSTM), picked by Part and Model
+                       (drums, melodic and piano, transformer and LSTM), picked by Part and Model
 wasm/                  wasm-bindgen wrapper (Generator) for the browser, own Cargo.lock
 web/                   the browser page: worker.js fetches models/ and runs them, app.js schedules, drums.js and
                        synth.js make the sounds
@@ -203,6 +205,9 @@ slower.
   host called `setActive` on another thread at the same moment, which aborts
   the host. The race host scenario hit it about one run in five; it can pass
   several times in a row, so run it more than once after touching the wrapper.
+- The piano transformer can repeat its longest time shift for minutes. `play.rs`
+  stops at three in a row; `sp-midi generate` doesn't. Look at empty bars in
+  4,096-token samples, since 896 tokens can hide it.
 - A new or renamed plugin parameter needs a `trn:parameter` entry in
   `plugin/sp-midi-vst3/profile.ttl`; `profile_lists_every_parameter` fails
   until it has one.

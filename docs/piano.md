@@ -2,9 +2,7 @@
 
 [MAESTRO v3](https://g.co/magenta/maestro-dataset) is 1,276 recordings of piano
 competition performances, about 199 hours, captured as MIDI from the piano
-itself. The aim is a Piano part in the plugin. So far there is a token format and
-prepared data. No full model has been trained yet, and the plugin has no Piano
-part.
+itself. The plugin's Piano part plays a transformer and an LSTM trained on it.
 
 ## What the event format loses
 
@@ -67,17 +65,97 @@ An 800-step run of a small transformer in the performance format only checked
 that training, generation and MIDI output work. The first note came after more
 than two seconds of silence, as the recordings start with one too.
 
+## The trained models
+
+`bash scripts/train-maestro.sh` trained both on an NVIDIA card on 2026-12-29,
+60,000 steps each and one seed each. The transformer (1.2M parameters, context
+256, 4 time heads, batch 16) took about 65 minutes and the LSTM (2 layers of 192,
+context 128, batch 64) about two hours. Loss is per token over 400 random batches
+of 16 windows. The standard error is 0.003, which covers the choice of windows but
+not the training seed.
+
+| model | file | validation | test |
+|---|---|---|---|
+| transformer | 4.9 MB | 2.088 | 2.013 |
+| LSTM | 2.3 MB | 2.323 | 2.264 |
+
+Training loss had nearly levelled off for both, at 1.96 and 2.23 over the last
+5,000 steps.
+
+## Falling silent
+
+The first samples from the transformer often stopped playing. At Temperature 0.9
+and Repetition Penalty 1.0, 60% of the bars in the median 4,096-token sample were
+empty. The model was repeating `T96`, up to 208 times in a row, which is more than
+three minutes. Each long shift makes another one likelier. In the validation
+recordings only 424 of 638,788 gaps (0.07%) take four shifts or more, and the
+longest takes 22.
+
+`src/play.rs` now allows three shifts in a row at most, so a gap stays under 3 s at
+120 BPM. This is in the sampler the plugin uses. `sp-midi generate` doesn't have
+the limit and can still fall silent.
+
+## Samples next to the recordings
+
+Medians from `examples/plugin_eval.rs` with `--keep-state` and the limit in place.
+"Key" is the share of notes in the best-fitting major scale, and "sounding" the
+notes sounding on average. The recordings are the first tokens of each validation
+file, cut to the same length.
+
+896 tokens, 32 samples:
+
+| model | temperature, penalty | notes per bar | key | sounding | note length |
+|---|---|---|---|---|---|
+| recordings | | 14.2 | 0.90 | 3.79 | 564 ms |
+| transformer | 0.9, 1.08 | 20.7 | 0.80 | 3.47 | 310 ms |
+| transformer | 0.8, 1.0 | 11.7 | 0.94 | 3.45 | 673 ms |
+| transformer | 0.9, 1.0 | 17.8 | 0.94 | 3.36 | 407 ms |
+| transformer | 1.0, 1.0 | 13.9 | 0.87 | 3.57 | 594 ms |
+| LSTM | 0.9, 1.08 | 14.8 | 0.81 | 4.08 | 561 ms |
+| LSTM | 0.8, 1.0 | 11.8 | 0.90 | 4.03 | 731 ms |
+| LSTM | 0.9, 1.0 | 11.7 | 0.85 | 3.98 | 712 ms |
+| LSTM | 1.0, 1.0 | 17.4 | 0.85 | 4.13 | 538 ms |
+
+4,096 tokens, 16 samples for the transformer and 32 for the LSTM:
+
+| model | temperature, penalty | notes per bar | empty bars | key | sounding | note length |
+|---|---|---|---|---|---|---|
+| recordings | | 16.1 | 0% | 0.84 | 4.40 | 520 ms |
+| transformer | 0.9, 1.08 | 17.4 | 0% | 0.68 | 3.40 | 383 ms |
+| transformer | 0.9, 1.0 | 18.1 | 2% | 0.83 | 3.23 | 375 ms |
+| transformer | 1.0, 1.0 | 15.1 | 3% | 0.80 | 3.42 | 393 ms |
+| LSTM | 0.9, 1.08 | 16.7 | 0% | 0.70 | 3.59 | 436 ms |
+| LSTM | 0.8, 1.0 | 11.5 | 4% | 0.77 | 3.82 | 654 ms |
+| LSTM | 0.9, 1.0 | 13.6 | 2% | 0.75 | 3.82 | 530 ms |
+| LSTM | 1.0, 1.0 | 19.8 | 0% | 0.73 | 3.50 | 362 ms |
+
+The plugin's default Repetition Penalty of 1.08 is wrong for piano: it pushes the
+model off the notes it has already used, so it drifts out of key. At 1.0 the
+transformer stays in key as well as the recordings do over the longer samples.
+The LSTM wanders more. Both sound fewer notes at once than the recordings over
+the long samples. Notes per bar and note length move
+around between settings without a pattern, so small differences there are
+probably noise; the sampling wasn't repeated with a second set of seeds. None of
+this measures phrasing or form.
+
+## In the plugin
+
+Part has a Piano choice, for both Models. Use Voice Stack 1 and Repetition Penalty
+1.0. The part doesn't follow the host's bars, as there are none in the data, and
+plays at the recorded speed when the host is at 120 BPM. The browser version
+doesn't have it.
+
+`src/play.rs` holds what live playing needs from a token format, so the plugin and
+`src/session.rs` no longer depend on the event format. The drum and melodic models
+give the same output as before. If a key is struck again while its last
+note is still held, the plugin now ends the old note first, for every part.
+
+It has been run in the test host (`scripts/host-test.sh`) but not in a DAW.
+
 ## Next
 
-`bash scripts/train-maestro.sh` trains the 1.2M transformer (context 256, time
-heads) and an LSTM on the GPU. After that comes a run that starts from Lakh
-melodic parts written in the performance format, to see if the head start
-lasts.
-
-The plugin and `src/session.rs` still use the event format's decoder, sampler
-and Density directly, so they need to go through the `Codec` interface before a
-piano model can play. The part won't follow the host's bars, and plays at the
-recorded speed when the host is at 120 BPM.
+A run that starts from Lakh melodic parts written in the performance format, to see
+if the head start lasts.
 
 ## Licence
 

@@ -1,0 +1,23 @@
+{
+  "config_version": 1,
+  "vocab_version": 1,
+  "vocab_size": 285,
+  "embedding_degree": 128,
+  "num_tokens": 256,
+  "num_layers": 6,
+  "num_heads": 8,
+  "head_size": 16,
+  "dropout": 0.0,
+  "seed": 42,
+  "codec": {
+    "kind": "performance",
+    "grid_ticks": 2,
+    "max_shift": 96,
+    "velocity_bins": 32
+  },
+  "core": "candle",
+  "activation": "gelu",
+  "phase_features": false,
+  "time_heads": 4,
+  "hidden_size": 0
+}

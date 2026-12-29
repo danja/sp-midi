@@ -19,14 +19,11 @@ use nice_plug_egui::{
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use sp_midi::density::{DensityMode, DensityShaping};
-use sp_midi::follow::{anchored_tail, input_prompt, InputHistory, BAR};
+use sp_midi::follow::{input_prompt, InputHistory, BAR};
 use sp_midi::nn::embedded::{Carry, EmbeddedModel};
-use sp_midi::runtime::{
-    sample_next_token_shaped, MusicEvent, MusicEventKind, SamplingOptions, StreamingDecoder,
-};
-use sp_midi::tokens::{
-    BOS_ID, DURATION_ID_START, DURATION_TICKS, EOS_ID, NOTE_ID_START, VELOCITY_ID_START, VOCAB_SIZE,
-};
+use sp_midi::play::{PlayDecoder, PlayFormat};
+use sp_midi::runtime::{MusicEvent, MusicEventKind, SamplingOptions};
+use sp_midi::tokens::{BOS_ID, EOS_ID, VOCAB_SIZE};
 use std::cell::UnsafeCell;
 use std::cell::{Cell, RefCell};
 use std::mem::MaybeUninit;
@@ -58,6 +55,10 @@ enum PartChoice {
     #[id = "melodic"]
     #[name = "Melodic"]
     Melodic,
+    /// Trained on MAESTRO, so these weights are CC BY-NC-SA 4.0 (README.md).
+    #[id = "piano"]
+    #[name = "Piano"]
+    Piano,
 }
 
 /// Which kind of model generates.
@@ -72,12 +73,13 @@ enum ModelChoice {
 }
 
 impl PartChoice {
-    const ALL: [PartChoice; 2] = [PartChoice::Drums, PartChoice::Melodic];
+    const ALL: [PartChoice; 3] = [PartChoice::Drums, PartChoice::Melodic, PartChoice::Piano];
 
     fn label(self) -> &'static str {
         match self {
             PartChoice::Drums => "Drums",
             PartChoice::Melodic => "Melodic",
+            PartChoice::Piano => "Piano",
         }
     }
 }
@@ -93,8 +95,8 @@ impl ModelChoice {
     }
 }
 
-/// Part and model together pick one embedded checkpoint. All of them use the
-/// event vocabulary, so the decoder and sampler are the same for each.
+/// Part and model together pick one embedded checkpoint. Its config names the
+/// token format, which `PlayFormat` handles.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 struct Choice {
     part: PartChoice,
@@ -119,8 +121,16 @@ impl Choice {
             (PartChoice::Drums, ModelChoice::Transformer) => asset!("transformer"),
             (PartChoice::Melodic, ModelChoice::Lstm) => asset!("melodic-lstm"),
             (PartChoice::Melodic, ModelChoice::Transformer) => asset!("melodic-transformer"),
+            (PartChoice::Piano, ModelChoice::Lstm) => asset!("piano-lstm"),
+            (PartChoice::Piano, ModelChoice::Transformer) => asset!("piano-transformer"),
         };
         EmbeddedModel::from_bytes(weights, config)
+    }
+
+    fn load_with_format(self) -> anyhow::Result<(EmbeddedModel, PlayFormat)> {
+        let model = self.load()?;
+        let format = PlayFormat::new(&model.config().codec)?;
+        Ok((model, format))
     }
 }
 
@@ -617,13 +627,6 @@ fn lookahead_samples(sample_rate: f32, lookahead_s: f32) -> u64 {
     (f64::from(lookahead_s.clamp(0.05, 1.0)) * f64::from(sample_rate)).round() as u64
 }
 
-/// Map an incoming note's velocity to one of the middle duration buckets. This
-/// gives the minimal harness a musically useful `N<key> D<bucket>` prompt seed
-/// without letting velocity-127 notes become four-beat drones.
-fn duration_index_from_velocity(velocity: u8) -> usize {
-    (1 + usize::from(velocity) * 10 / 127).min(DURATION_TICKS.len() - 1)
-}
-
 /// Stacked voices are laid out on consecutive MIDI channels from the base
 /// `Output Channel`, wrapping at 16. Returns a 0-based channel number.
 fn voice_channel_number(base: u8, voice: u8) -> u8 {
@@ -639,7 +642,7 @@ fn voice_channel_number(base: u8, voice: u8) -> u8 {
 /// Decoder and prompt for one stacked voice. All voices share a single global
 /// tick timeline, so their events can be merged into one ordered ring.
 struct StreamState {
-    decoder: RefCell<StreamingDecoder>,
+    decoder: RefCell<PlayDecoder>,
     prompt: Vec<usize>,
     tick_offset: Cell<u64>,
     /// Tokens this voice has generated since it last restarted, most recent
@@ -650,9 +653,9 @@ struct StreamState {
 }
 
 impl StreamState {
-    fn new() -> Self {
+    fn new(format: &PlayFormat) -> Self {
         Self {
-            decoder: RefCell::new(StreamingDecoder::new()),
+            decoder: RefCell::new(format.decoder()),
             prompt: vec![BOS_ID],
             tick_offset: Cell::new(0),
             generated: Vec::new(),
@@ -661,18 +664,15 @@ impl StreamState {
     }
 
     /// Restart this voice from `<BOS>`, optionally seeding the first note pair.
-    fn restart(&mut self, seed_note: Option<(u8, u8)>) -> Vec<usize> {
-        self.decoder.replace(StreamingDecoder::new());
+    fn restart(&mut self, format: &PlayFormat, seed_note: Option<(u8, u8)>) -> Vec<usize> {
+        self.decoder.replace(format.decoder());
         self.generated.clear();
         self.carry.get_mut().clear();
         self.tick_offset.set(0);
-        let mut prompt = vec![BOS_ID];
-        if let Some((key, velocity)) = seed_note {
-            prompt.push(NOTE_ID_START + usize::from(key.min(127)));
-            prompt.push(VELOCITY_ID_START + sp_midi::tokens::quantize_velocity(velocity));
-            prompt.push(DURATION_ID_START + duration_index_from_velocity(velocity));
+        match seed_note {
+            Some((key, velocity)) => format.seed(key, velocity),
+            None => vec![BOS_ID],
         }
-        prompt
     }
 
     fn global_tick(&self) -> u64 {
@@ -686,10 +686,10 @@ impl StreamState {
 /// Keeping the ID means notes already in the ring are still valid; setting the
 /// offset to the previous end tick means the seeded chunk continues the same
 /// timeline instead of overlapping it.
-fn seed_streams(streams: &mut [StreamState], seed_note: Option<(u8, u8)>) {
+fn seed_streams(format: &PlayFormat, streams: &mut [StreamState], seed_note: Option<(u8, u8)>) {
     for (index, stream) in streams.iter_mut().enumerate() {
         let continue_from = stream.global_tick();
-        stream.prompt = stream.restart(if index == 0 { seed_note } else { None });
+        stream.prompt = stream.restart(format, if index == 0 { seed_note } else { None });
         stream.tick_offset.set(continue_from);
     }
 }
@@ -699,6 +699,7 @@ fn seed_streams(streams: &mut [StreamState], seed_note: Option<(u8, u8)>) {
 #[allow(clippy::too_many_arguments)]
 fn restart_session(
     shared: &Shared,
+    format: &PlayFormat,
     streams: &mut [StreamState],
     stream_id: &mut u32,
     next_voice: &mut i32,
@@ -740,7 +741,32 @@ fn restart_session(
         // Only the first voice is seeded by a host note; the others stay
         // independent so the stack sounds like layers, not copies.
         let seed = if index == 0 { seed_note } else { None };
-        stream.prompt = stream.restart(seed);
+        stream.prompt = stream.restart(format, seed);
+    }
+}
+
+/// End a note when its key is struck again in the same voice. Notes can be longer
+/// than the gap to the next one, and the old note's later off would otherwise
+/// cut the new note short. `events` holds each voice's notes in the order they
+/// were made, and every off that is still to come: a voice only adds notes after
+/// the tick up to which events have been queued.
+fn release_struck_keys(events: &mut [PendingEvent]) {
+    // Index of the latest off for each voice and key.
+    let mut offs = [[None::<usize>; 128]; MAX_VOICES];
+    for index in 0..events.len() {
+        let voice = usize::from(events[index].voice).min(MAX_VOICES - 1);
+        match events[index].kind {
+            RingEventKind::NoteOn { key, .. } => {
+                let tick = events[index].tick;
+                if let Some(off) = offs[voice][usize::from(key & 127)].take() {
+                    events[off].tick = events[off].tick.min(tick);
+                }
+            }
+            RingEventKind::NoteOff { key, .. } => {
+                offs[voice][usize::from(key & 127)] = Some(index);
+            }
+            RingEventKind::Restart => {}
+        }
     }
 }
 
@@ -775,8 +801,8 @@ fn generation_worker(
     repaint: RepaintNotifier,
 ) {
     let mut choice = Choice::of(&params);
-    let mut model = match choice.load() {
-        Ok(model) => model,
+    let (mut model, mut format) = match choice.load_with_format() {
+        Ok(loaded) => loaded,
         Err(error) => {
             eprintln!("sp-midi: could not load embedded checkpoint: {error:#}");
             return;
@@ -792,7 +818,9 @@ fn generation_worker(
     let mut seed = params.seed.value() as u64;
     let mut rng = StdRng::seed_from_u64(seed);
     let voice_count = params.voice_stack.value().clamp(1, MAX_VOICES as i32) as usize;
-    let mut streams: Vec<StreamState> = (0..voice_count).map(|_| StreamState::new()).collect();
+    let mut streams: Vec<StreamState> = (0..voice_count)
+        .map(|_| StreamState::new(&format))
+        .collect();
     let mut stream_id = 0u32;
     let mut next_voice = 0i32;
     let mut last_control = shared.control.load(Ordering::SeqCst);
@@ -802,10 +830,10 @@ fn generation_worker(
     // The audio thread reads the ring in order and stops at the first event
     // not yet due, so an event pushed ahead of an earlier one delays it.
     let mut held: Vec<PendingEvent> = Vec::new();
-    let mut codec = model.config().codec();
 
     restart_session(
         &shared,
+        &format,
         &mut streams,
         &mut stream_id,
         &mut next_voice,
@@ -825,7 +853,9 @@ fn generation_worker(
         let requested_voices = params.voice_stack.value().clamp(1, MAX_VOICES as i32) as usize;
         let voices_changed = requested_voices != streams.len();
         if voices_changed {
-            streams = (0..requested_voices).map(|_| StreamState::new()).collect();
+            streams = (0..requested_voices)
+                .map(|_| StreamState::new(&format))
+                .collect();
         }
 
         // Switching models restarts the streams: the new model's state has
@@ -835,11 +865,10 @@ fn generation_worker(
         let model_changed = requested_model != choice;
         if model_changed {
             choice = requested_model;
-            match choice.load() {
+            match choice.load_with_format() {
                 Ok(loaded) => {
                     eprintln!("sp-midi: switched to {}", choice.label());
-                    model = loaded;
-                    codec = model.config().codec();
+                    (model, format) = loaded;
                 }
                 Err(error) => eprintln!("sp-midi: could not load {}: {error:#}", choice.label()),
             }
@@ -869,6 +898,7 @@ fn generation_worker(
         if seed_changed || voices_changed || revision_changed || model_changed {
             restart_session(
                 &shared,
+                &format,
                 &mut streams,
                 &mut stream_id,
                 &mut next_voice,
@@ -882,7 +912,7 @@ fn generation_worker(
         } else if control_changed && !following {
             // A host NoteOn seeds the next chunk but must not throw away notes
             // already queued for the current one.
-            seed_streams(&mut streams, seed_note);
+            seed_streams(&format, &mut streams, seed_note);
         }
 
         // A stopped DAW transport pauses generation. Standalone and hosts
@@ -925,21 +955,18 @@ fn generation_worker(
             let heard = heard as u64;
             let bars = params.follow_bars.value().clamp(1, 4) as u32;
             input.forget_before(heard.saturating_sub(8 * BAR));
-            if let Ok(codec) = codec.as_ref() {
-                let context = model.config().num_tokens;
-                for stream in streams.iter_mut() {
-                    // The input's last bars, moved on by whole bars to end
-                    // where this voice carries on, then the voice's own recent
-                    // tokens. Without input in the window the voice keeps its
-                    // usual prompt.
-                    let notes = input.window(stream.global_tick(), heard, bars);
-                    let length = BAR * u64::from(bars);
-                    if let Some(prompt) = input_prompt(codec.as_ref(), &notes, length, context) {
-                        let mut tokens = prompt.tokens;
-                        tokens.extend_from_slice(anchored_tail(&stream.generated, context));
-                        stream.prompt = tokens;
-                        from_input = true;
-                    }
+            let context = model.config().num_tokens;
+            for stream in streams.iter_mut() {
+                // The input's last bars, moved on by whole bars to end where
+                // this voice carries on, then the voice's own recent tokens.
+                // Without input in the window the voice keeps its usual prompt.
+                let notes = input.window(stream.global_tick(), heard, bars);
+                let length = BAR * u64::from(bars);
+                if let Some(prompt) = input_prompt(format.codec(), &notes, length, context) {
+                    let mut tokens = prompt.tokens;
+                    tokens.extend_from_slice(format.anchored_tail(&stream.generated, context));
+                    stream.prompt = tokens;
+                    from_input = true;
                 }
             }
         }
@@ -992,13 +1019,7 @@ fn generation_worker(
             let start_offset = stream.tick_offset.get();
             let raw: RefCell<Vec<MusicEvent>> = RefCell::new(Vec::new());
             let saw_eos = Cell::new(false);
-            let mut counts = [0u32; VOCAB_SIZE];
-            for &token in &stream.prompt {
-                if token < VOCAB_SIZE {
-                    counts[token] = counts[token].saturating_add(1);
-                }
-            }
-            let mut last_token = stream.prompt.last().copied().unwrap_or(BOS_ID);
+            let mut tokens = format.sampler(&stream.prompt, sampling, shaping);
 
             // `infer_with_sampler` replays the prompt through its callback;
             // those tokens belong to the previous chunk and must not be
@@ -1033,13 +1054,7 @@ fn generation_worker(
                     aborted.set(true);
                     return EOS_ID;
                 }
-                let token =
-                    sample_next_token_shaped(rng, logits, last_token, &counts, sampling, shaping);
-                last_token = token;
-                if token < VOCAB_SIZE {
-                    counts[token] = counts[token].saturating_add(1);
-                }
-                token
+                tokens.next(rng, logits)
             };
             let result = if keep_state {
                 stream.carry.borrow_mut().infer_with_sampler(
@@ -1157,6 +1172,7 @@ fn generation_worker(
         // to the slowest voice can be queued: a later chunk of that voice may
         // still add earlier ones.
         held.extend(pending);
+        release_struck_keys(&mut held);
         held.sort_by_key(|event| (event.tick, event.voice));
         let through = streams
             .iter()
@@ -1593,6 +1609,9 @@ impl NiceEguiApp for SpMidiEditor {
                                 PartChoice::Drums => "GM drum notes, for a drum kit",
                                 PartChoice::Melodic => {
                                     "one instrument's line or chords; try Voice Stack 1"
+                                }
+                                PartChoice::Piano => {
+                                    "free-time classical piano; use Voice Stack 1, Repetition Penalty 1.0"
                                 }
                             },
                         ),
@@ -2536,10 +2555,50 @@ mod tests {
     }
 
     #[test]
-    fn velocity_selects_a_middle_duration_bucket() {
-        assert_eq!(duration_index_from_velocity(0), 1);
-        assert_eq!(duration_index_from_velocity(64), 6);
-        assert_eq!(duration_index_from_velocity(127), 11);
+    fn striking_a_held_key_ends_the_old_note_first() {
+        let event = |tick, voice, on, key, id| PendingEvent {
+            stream_id: 1,
+            tick,
+            voice,
+            kind: if on {
+                RingEventKind::NoteOn {
+                    key,
+                    velocity: 0.5,
+                    voice: id,
+                }
+            } else {
+                RingEventKind::NoteOff { key, voice: id }
+            },
+        };
+        let mut events = vec![
+            event(400, 0, false, 60, 1), // left over from an earlier chunk
+            event(300, 1, false, 60, 2), // another voice
+            event(200, 0, true, 60, 3),
+            event(250, 0, false, 60, 3),
+            event(210, 0, true, 64, 4),
+            event(900, 0, false, 64, 4),
+        ];
+        release_struck_keys(&mut events);
+        events.sort_by_key(|event| (event.tick, event.voice));
+        let order: Vec<(u64, i32)> = events
+            .iter()
+            .map(|event| match event.kind {
+                RingEventKind::NoteOn { voice, .. } => (event.tick, voice),
+                RingEventKind::NoteOff { voice, .. } => (event.tick, -voice),
+                RingEventKind::Restart => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (200, -1),
+                (200, 3),
+                (210, 4),
+                (250, -3),
+                (300, -2),
+                (900, -4)
+            ]
+        );
     }
 
     #[test]
@@ -2569,7 +2628,8 @@ mod tests {
         assert_eq!(shared.generated_through.load(Ordering::SeqCst), 42);
         assert_eq!(shared.origin.load(Ordering::SeqCst), 99);
 
-        let mut streams = vec![StreamState::new()];
+        let format = PlayFormat::new(&Default::default()).unwrap();
+        let mut streams = vec![StreamState::new(&format)];
         let mut events = Vec::new();
         streams[0]
             .decoder
@@ -2584,7 +2644,7 @@ mod tests {
             .borrow_mut()
             .push(DURATION_ID_START + 3, &mut events);
         let before = streams[0].global_tick();
-        seed_streams(&mut streams, Some((60, 100)));
+        seed_streams(&format, &mut streams, Some((60, 100)));
         assert_eq!(streams[0].global_tick(), before);
         assert_eq!(streams[0].prompt[1], NOTE_ID_START + 60);
     }

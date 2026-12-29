@@ -5,7 +5,7 @@
 
 use crate::codec::Codec;
 use crate::midi::Note;
-use crate::tokens::{BOS_ID, NOTE_ID_START, SAME_ID, TICKS_PER_QUARTER, VELOCITY_ID_START};
+use crate::tokens::{BOS_ID, SAME_ID, TICKS_PER_QUARTER, VELOCITY_ID_START};
 
 /// Ticks in a 4/4 bar.
 pub const BAR: u64 = TICKS_PER_QUARTER as u64 * 4;
@@ -133,6 +133,7 @@ pub fn input_prompt(
     length: u64,
     max_tokens: usize,
 ) -> Option<InputPrompt> {
+    let lowest = codec.vocab().id("N0")?;
     let mut from = 0;
     while from < notes.len() {
         let kept = &notes[from..];
@@ -144,7 +145,7 @@ pub fn input_prompt(
             velocity: 64,
         });
         let tokens = codec.encode(&with_end);
-        let sentinel = tokens.iter().rposition(|&t| t == NOTE_ID_START)?;
+        let sentinel = tokens.iter().rposition(|&t| t == lowest)?;
         let tokens = tokens[..sentinel].to_vec();
         if tokens.len() <= max_tokens.max(4) {
             let mut decoder = codec.stream_decoder();
@@ -183,6 +184,29 @@ mod tests {
     use super::*;
     use crate::codec::EventCodec;
     use crate::codec::{notes_from_events, MusicEventKind};
+    use crate::tokens::NOTE_ID_START;
+
+    /// Overlapping notes survive, and the prompt ends at the end of the window.
+    #[test]
+    fn prompts_work_in_the_performance_format() {
+        use crate::codec::{PerformanceCodec, PerformanceSpec};
+        let codec = PerformanceCodec::new(PerformanceSpec::piano()).unwrap();
+        let note = |onset, pitch, duration| Note {
+            onset,
+            pitch,
+            duration,
+            velocity: 80,
+        };
+        let notes = [note(0, 48, 384), note(96, 60, 96), note(300, 64, 48)];
+        let prompt = input_prompt(&codec, &notes, BAR, 256).unwrap();
+        assert_eq!(prompt.ends, BAR);
+        let back: Vec<_> = codec
+            .decode(&prompt.tokens)
+            .iter()
+            .map(|n| (n.onset, n.pitch, n.duration))
+            .collect();
+        assert_eq!(back, [(0, 48, 384), (96, 60, 96), (300, 64, 48)]);
+    }
 
     fn decode(codec: &dyn Codec, tokens: &[usize]) -> Vec<Note> {
         let mut decoder = codec.stream_decoder();

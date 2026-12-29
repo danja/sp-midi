@@ -258,10 +258,10 @@ suit periodic data. The candle core makes each a contained change in
 
 - [x] `performance` codec: time shifts, overlapping notes, 32 velocities.
 - [x] `extract --sustain` and `--variants`, `scripts/prepare-maestro.sh`.
-- [ ] Train a transformer and an LSTM (`scripts/train-maestro.sh`, needs the GPU).
+- [x] Train a transformer and an LSTM (`scripts/train-maestro.sh`, needs the GPU).
 - [ ] The same transformer started from Lakh melodic parts in this format.
-- [ ] Plugin and `session.rs` through the `Codec` interface, then a Piano part.
-- [ ] Piano checkpoints in the repo as `piano-*`, CC BY-NC-SA 4.0 (README).
+- [x] Plugin and `session.rs` through the `Codec` interface, then a Piano part.
+- [x] Piano checkpoints in the repo as `piano-*`, CC BY-NC-SA 4.0 (README).
 
 ## Phase 5: plugin
 
@@ -418,3 +418,7 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-29: MAESTRO prepared for a piano part, with a `performance` codec. In
   the event format 0.87 notes sound at once on its validation files, in the new
   one 4.74, against 4.97 in the source with the pedal. No model trained yet.
+- 2026-12-29 (later): piano transformer and LSTM trained for 60,000 steps, test
+  loss 2.013 and 2.264 a token, and a Piano part in the plugin. The transformer
+  fell silent for minutes (60% empty bars in long samples), so live sampling now
+  allows three time shifts in a row (2%). Piano wants Repetition Penalty 1.0.

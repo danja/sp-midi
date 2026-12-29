@@ -13,14 +13,15 @@ cargo test --release
 cargo build --release                      # includes the new candle core
 ```
 
-## 2. Try the four models in Reaper
+## 2. Try the models in Reaper
 
 ```sh
 INSTALL=1 scripts/build-plugin.sh
 ```
 
 Put the plugin on a track with a drum kit (Part on Drums) and on another with a
-synth (Part on Melodic, Voice Stack 1). On each, compare Transformer with LSTM.
+synth (Part on Melodic, Voice Stack 1), and on a third with a piano (Part on Piano,
+Voice Stack 1, Repetition Penalty 1.0). On each, compare Transformer with LSTM.
 Things worth reporting: which sounds better, whether switching Part or Model
 while playing ever hangs or leaves a note on, and whether closing and reopening
 the editor is safe.
@@ -42,7 +43,8 @@ bash scripts/train-drums-full.sh
 bash scripts/install-models.sh lstm=data/drums-full/lstm112-c64
 ```
 
-The names are `lstm`, `transformer`, `melodic-lstm` and `melodic-transformer`.
+The names are `lstm`, `transformer`, `melodic-lstm`, `melodic-transformer`,
+`piano-lstm` and `piano-transformer`.
 Then build again as in step 2.
 
 ## 5. Set up GPU training (optional)

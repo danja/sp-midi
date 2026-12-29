@@ -1,7 +1,8 @@
 # sp-midi for agents
 
-sp-midi builds Stochastic Parrot, a VST3 and CLAP plugin that generates drum or
-melodic MIDI parts from small neural networks trained on the Lakh MIDI Dataset.
+sp-midi builds Stochastic Parrot, a VST3 and CLAP plugin that generates drum,
+melodic or piano MIDI parts from small neural networks trained on the Lakh MIDI
+Dataset and, for piano, MAESTRO. The piano models are CC BY-NC-SA 4.0.
 This file is the entry point for tools that read plugin descriptions. For
 working on the code, read `AGENTS.md` instead.
 
@@ -17,7 +18,7 @@ with `<link rel="alternate" type="text/turtle">`.
 
 | Plugin | Role | Profile |
 |--------|------|---------|
-| [Stochastic Parrot](https://github.com/danja/sp-midi) | MIDI generator: drum or melodic parts from an embedded transformer or LSTM, synced to the host transport or free-running, seeded by incoming notes | [profile.ttl](plugin/sp-midi-vst3/profile.ttl) |
+| [Stochastic Parrot](https://github.com/danja/sp-midi) | MIDI generator: drum, melodic or piano parts from an embedded transformer or LSTM, synced to the host transport or free-running, seeded by incoming notes | [profile.ttl](plugin/sp-midi-vst3/profile.ttl) |
 
 In short:
 
@@ -27,7 +28,7 @@ In short:
 - It doesn't need the host transport (it free-runs without one), and it
   doesn't read Conductor CCs.
 - It goes before a drum instrument such as downspout's DrumKit, or a synth when
-  Part is Melodic. Its audio output is silent.
+  Part is Melodic or Piano. Its audio output is silent.
 - All 21 parameters are listed with their symbols, ranges and defaults. The
   symbols are the plugin's parameter ids, and a test in
   `plugin/sp-midi-vst3/src/lib.rs` keeps the two lists the same.

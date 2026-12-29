@@ -12,6 +12,7 @@ pub mod metrics;
 pub mod midi;
 pub mod model;
 pub mod nn;
+pub mod play;
 pub mod runtime;
 pub mod session;
 pub mod tokens;

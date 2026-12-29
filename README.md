@@ -44,34 +44,41 @@ The standalone app runs without a DAW:
 ## Using it
 
 In Reaper, add Stochastic Parrot (vendor danja) to a track's FX chain and put
-a drum instrument after it, or a synth if you set Part to Melodic. The plugin
+a drum instrument after it, or a synth if you set Part to Melodic or Piano. The plugin
 sends MIDI on Output Channel 1 by default; set it to 10 if your kit expects
 General MIDI drums there. With Transport Sync on (the default) it
 plays when the DAW plays and follows its tempo and bar position. It also works
 when rendering offline.
 
-Part chooses between drums and melodic parts, and Model between a transformer
-and an LSTM, so there are four networks. The two drum models were trained on all
+Part chooses between drums, melodic parts and piano, and Model between a transformer
+and an LSTM, so there are six networks. The two drum models were trained on all
 110,000 drum parts in the Lakh MIDI Dataset, and the melodic ones on parts from
 20,000 songs. The transformers have about 1.2 million parameters and the LSTMs
-about 210,000. The drum transformer looks back over 256 tokens, several bars,
+about 210,000, or 570,000 for piano. The drum transformer looks back over 256 tokens, several bars,
 so it picks up and keeps the groove it is given; it repeats bars more than real
 drum parts do. The drum LSTM varies a little more. The melodic ones were trained on single instruments and can
 come up with anything from a bass line to chords. Switching restarts the
 parts.
+
+Piano was trained on recordings of classical piano competitions, with their free
+timing, chords and pedal. It doesn't follow the DAW's bars, and plays at the
+recorded speed at 120 BPM. Set Voice Stack to 1 and Repetition Penalty to 1.0 for
+it: at the default 1.08 it drifts out of key ([docs/piano.md](docs/piano.md)). The
+piano models aren't for commercial use, see Licence below.
 
 For melodic parts, set Voice Stack to 1. Each voice is made up separately, so
 two of them can be in different keys. For drums and a melody together, put the
 plugin on two tracks. They share the DAW's tempo and bars but don't listen to
 each other.
 
-The default Temperature (0.9) and Repetition Penalty (1.08) suit all four. Both
+The default Temperature (0.9) and Repetition Penalty (1.08) suit the drum and
+melodic models. Both
 drum models repeat enough already: at Temperature 0.8 and Repetition Penalty
 1.0 they often get stuck on one drum.
 
 | Control | Default | What it does |
 |---|---|---|
-| Part | Drums | Drums or Melodic |
+| Part | Drums | Drums, Melodic or Piano |
 | Model | Transformer | Transformer or LSTM |
 | Transport Sync | on | follow the DAW's tempo, play state and bar position |
 | Tempo | 120 BPM | used when not synced |
@@ -113,7 +120,7 @@ never waits on the model. The worker generates only as far ahead as the
 audio thread asks for, which is what keeps offline renders in step.
 
 The two kinds of model differ in how they remember. The transformer looks
-back over up to 256 tokens (drums) or 64 (melodic) for each new one, and the
+back over up to 256 tokens (drums and piano) or 64 (melodic) for each new one, and the
 LSTM carries a small state from token to token. The LSTMs take about 0.06 ms a
 token and the transformers about 0.7 ms on a desktop PC. With Keep State off,
 every 64-token chunk first replays the whole context, which for the drum
@@ -122,7 +129,7 @@ it on, the default (`docs/model-core.md`).
 
 ## In the browser
 
-`web/` is a page that runs the same four models in WebAssembly, in a worker
+`web/` is a page that runs the drum and melodic models in WebAssembly, in a worker
 thread. It plays drums, a melody or both on a small built-in kit and synth, can
 send them to a MIDI port through Web MIDI, draws the notes as they play, and
 saves what it played as a MIDI file. `wasm/` is the wasm-bindgen wrapper around the
@@ -194,6 +201,7 @@ Dataset", ICLR 2019), which is
 weights are under CC BY-NC-SA 4.0 too: you can share and adapt them with credit,
 under the same licence, but not for commercial purposes. This applies to any
 checkpoint in this repository with `piano` in its file name, and to those files
-inside a plugin or browser build that includes them. There are none yet;
-[docs/piano.md](docs/piano.md) has the progress. The drum and melodic models were
+inside a plugin or browser build that includes them. They are
+`piano-transformer` and `piano-lstm` in
+[plugin/sp-midi-vst3/assets](plugin/sp-midi-vst3/assets/PIANO-LICENCE.md). The drum and melodic models were
 trained on the Lakh MIDI Dataset, not on MAESTRO.

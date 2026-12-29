@@ -12,13 +12,14 @@ use std::cell::{Cell, RefCell};
 
 use crate::density::DensityShaping;
 use crate::nn::embedded::{Carry, EmbeddedModel};
-use crate::runtime::{
-    sample_next_token_shaped, MusicEvent, MusicEventKind, SamplingOptions, StreamingDecoder,
-};
-use crate::tokens::{BOS_ID, VOCAB_SIZE};
+use crate::play::{PlayDecoder, PlayFormat};
+use crate::runtime::{MusicEvent, MusicEventKind, SamplingOptions};
+use crate::tokens::BOS_ID;
 
 pub struct Voice {
-    decoder: StreamingDecoder,
+    /// The model's token format and its decoder, from the first chunk on.
+    format: Option<PlayFormat>,
+    decoder: Option<PlayDecoder>,
     prompt: Vec<usize>,
     tick_offset: u64,
     /// The model state carried between chunks, when `keep_state` is on.
@@ -34,7 +35,8 @@ impl Default for Voice {
 impl Voice {
     pub fn new() -> Self {
         Self {
-            decoder: StreamingDecoder::new(),
+            format: None,
+            decoder: None,
             prompt: vec![BOS_ID],
             tick_offset: 0,
             carry: None,
@@ -51,13 +53,14 @@ impl Voice {
 
     /// Where the next generated event can start, on the shared timeline.
     pub fn tick(&self) -> u64 {
-        self.tick_offset.saturating_add(self.decoder.tick())
+        self.tick_offset
+            .saturating_add(self.decoder.as_ref().map_or(0, PlayDecoder::tick))
     }
 
     /// Start a new phrase from `<BOS>` at the current position.
     pub fn restart(&mut self) {
         self.tick_offset = self.tick();
-        self.decoder = StreamingDecoder::new();
+        self.decoder = None;
         self.prompt = vec![BOS_ID];
     }
 
@@ -75,16 +78,14 @@ impl Voice {
         shaping: DensityShaping,
         self_feedback: bool,
     ) -> Result<Vec<MusicEvent>> {
+        let format = match self.format.take() {
+            Some(format) => format,
+            None => PlayFormat::new(&model.config().codec)?,
+        };
         let skip = Cell::new(self.prompt.len());
         let raw: RefCell<Vec<MusicEvent>> = RefCell::new(Vec::new());
-        let decoder = RefCell::new(std::mem::take(&mut self.decoder));
-        let mut counts = [0u32; VOCAB_SIZE];
-        for &token in &self.prompt {
-            if token < VOCAB_SIZE {
-                counts[token] = counts[token].saturating_add(1);
-            }
-        }
-        let mut last_token = self.prompt.last().copied().unwrap_or(BOS_ID);
+        let decoder = RefCell::new(self.decoder.take().unwrap_or_else(|| format.decoder()));
+        let mut tokens = format.sampler(&self.prompt, sampling, shaping);
 
         // The callback sees the prompt first; those tokens were decoded with
         // the previous chunk.
@@ -95,22 +96,15 @@ impl Voice {
             }
             decoder.borrow_mut().push(token, &mut raw.borrow_mut());
         };
-        let sampler = |rng: &mut R, logits: &[f32]| {
-            let token =
-                sample_next_token_shaped(rng, logits, last_token, &counts, sampling, shaping);
-            last_token = token;
-            if token < VOCAB_SIZE {
-                counts[token] = counts[token].saturating_add(1);
-            }
-            token
-        };
+        let sampler = |rng: &mut R, logits: &[f32]| tokens.next(rng, logits);
         let generated = match &mut self.carry {
             Some(carry) => {
                 carry.infer_with_sampler(model, rng, &self.prompt, count, callback, sampler)
             }
             None => model.infer_with_sampler(rng, &self.prompt, count, callback, sampler),
         };
-        self.decoder = decoder.into_inner();
+        self.decoder = Some(decoder.into_inner());
+        self.format = Some(format);
         let generated = generated?;
 
         let mut saw_eos = false;

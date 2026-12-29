@@ -476,6 +476,25 @@ pub fn main() {
                 }
                 assert!(host.notes > 0, "no notes with Keep State on");
             }
+            // Part on Piano with one voice, in real time and then in a render.
+            // LSTM=1 plays the LSTM instead of the transformer.
+            "piano" => {
+                host.set_param("Part", 1.0);
+                host.set_param("Voice Stack", 0.0);
+                if std::env::var("LSTM").is_ok() {
+                    host.set_param("Model", 1.0);
+                }
+                for _ in 0..400 {
+                    host.block(2, 2, false, vec![]);
+                    std::thread::sleep(block_time);
+                }
+                host.deactivate();
+                host.activate(2);
+                for _ in 0..800 {
+                    host.block(2, 2, false, vec![]);
+                }
+                assert!(host.notes > 0, "no notes from the piano part");
+            }
             // A render the host announces, as fast as it will go.
             "render" => {
                 host.deactivate();

@@ -4,7 +4,7 @@
 //! its samples can behave differently from the plugin's.
 //!
 //!   cargo run --release --example plugin_eval -- [--reference DIR] CHECKPOINT... \
-//!     [--samples N] [--count T] [--keep-state]
+//!     [--samples N] [--count T] [--keep-state] [--sampling TEMPERATURE,PENALTY]...
 //!
 //! Takes LSTM checkpoints (`.safetensors` with a `.json` next to it) or
 //! stripped femtoGPT ones (`.bin`). Each is run at the plugin's default
@@ -17,6 +17,9 @@
 //! opening tokens of each stream in a token directory, cut to the same length.
 //! `--keep-state` carries each voice's model state from chunk to chunk
 //! (`embedded::Carry`) instead of replaying the context every chunk.
+//! `--sampling` replaces the two usual settings, and can be given more than
+//! once. "sound" is how many notes are sounding on average, and "ms" the mean
+//! note length at 120 BPM.
 
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -28,6 +31,7 @@ use sp_midi::midi::Note;
 use sp_midi::nn::embedded::EmbeddedModel;
 use sp_midi::runtime::SamplingOptions;
 use sp_midi::session::Voice;
+use sp_midi::tokens::TICKS_PER_QUARTER;
 use std::path::Path;
 
 /// The plugin's default chunk size.
@@ -68,6 +72,20 @@ fn in_key(notes: &[Note]) -> f64 {
     (0..12).map(fit).max().unwrap_or(0) as f64 / notes.len().max(1) as f64
 }
 
+/// Notes sounding on average between the first onset and the last note's end.
+fn sounding(notes: &[Note]) -> f64 {
+    let start = notes.iter().map(|note| note.onset).min().unwrap_or(0);
+    let end = notes.iter().map(|note| note.onset + note.duration).max();
+    let held: f64 = notes.iter().map(|note| note.duration as f64).sum();
+    held / (end.unwrap_or(0) - start).max(1) as f64
+}
+
+/// Mean note length in ms at 120 BPM.
+fn length_ms(notes: &[Note]) -> f64 {
+    let held: f64 = notes.iter().map(|note| note.duration as f64).sum();
+    held / notes.len().max(1) as f64 * 500.0 / f64::from(TICKS_PER_QUARTER)
+}
+
 fn report(name: &str, label: &str, streams: &[Vec<Note>]) {
     let each: Vec<_> = streams
         .iter()
@@ -77,7 +95,7 @@ fn report(name: &str, label: &str, streams: &[Vec<Note>]) {
     let stuck = streams.iter().filter(|notes| is_stuck(notes)).count();
     let name = &name[name.len().saturating_sub(44)..];
     println!(
-        "{name:44} {label:14} {:6.1} {:5.0}% {:5.2} {:5.2} {:5.2} {:5.0}% {:7.0} {:5.2}",
+        "{name:44} {label:14} {:6.1} {:5.0}% {:5.2} {:5.2} {:5.2} {:5.0}% {:7.0} {:5.2} {:5.2} {:5.0}",
         of(|m| m.notes_per_active_bar),
         100.0 * of(|m| m.empty_bar_share),
         of(|m| m.polyphony),
@@ -86,6 +104,8 @@ fn report(name: &str, label: &str, streams: &[Vec<Note>]) {
         100.0 * stuck as f64 / streams.len() as f64,
         median(streams.iter().map(|notes| pitches(notes)).collect()),
         median(streams.iter().map(|notes| in_key(notes)).collect()),
+        median(streams.iter().map(|notes| sounding(notes)).collect()),
+        median(streams.iter().map(|notes| length_ms(notes)).collect()),
     );
     let top: Vec<String> = metrics::compute(streams)
         .top_pitches
@@ -135,6 +155,7 @@ fn main() -> anyhow::Result<()> {
     let mut checkpoints = Vec::new();
     let mut reference_dir = None;
     let mut keep_state = false;
+    let mut settings: Vec<(String, f32, f32)> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -142,11 +163,22 @@ fn main() -> anyhow::Result<()> {
             "--reference" => reference_dir = args.next(),
             "--count" => count = args.next().unwrap_or_default().parse()?,
             "--keep-state" => keep_state = true,
+            "--sampling" => {
+                let value = args.next().unwrap_or_default();
+                let (temperature, penalty) = value
+                    .split_once(',')
+                    .ok_or_else(|| anyhow::anyhow!("--sampling takes TEMPERATURE,PENALTY"))?;
+                settings.push((value.clone(), temperature.parse()?, penalty.parse()?));
+            }
             _ => checkpoints.push(arg),
         }
     }
+    if settings.is_empty() {
+        settings.push(("plugin default".into(), 0.9, 1.08));
+        settings.push(("drums".into(), 0.8, 1.0));
+    }
     println!(
-        "{:44} {:14} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6} {:>7} {:>5}",
+        "{:44} {:14} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6} {:>7} {:>5} {:>5} {:>5}",
         "checkpoint",
         "sampling",
         "n/abar",
@@ -156,15 +188,15 @@ fn main() -> anyhow::Result<()> {
         "rep4",
         "stuck",
         "pitches",
-        "key"
+        "key",
+        "sound",
+        "ms"
     );
     for checkpoint in &checkpoints {
         let path = Path::new(checkpoint);
         let weights = std::fs::read(path)?;
         let config = std::fs::read_to_string(path.with_extension("json"))?;
-        for (label, temperature, repetition_penalty) in
-            [("plugin default", 0.9, 1.08), ("drums", 0.8, 1.0)]
-        {
+        for &(ref label, temperature, repetition_penalty) in &settings {
             let sampling = SamplingOptions {
                 temperature,
                 top_k: 40,

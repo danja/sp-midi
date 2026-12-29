@@ -35,8 +35,8 @@ Conductor CCs. Generation uses the CPU; on a slow machine notes can arrive late,
 render waits for the generator. The Windows and macOS builds come from CI and have not been
 tried in a host; the Linux build is tested in Reaper.""" ;
 
-    trn:parameter [ rdfs:label "Part" ; trn:symbol "part" ; trn:range "Drums, Melodic" ;
-                    rdfs:comment "Which kind of part to generate. Changing it restarts the parts." ] ;
+    trn:parameter [ rdfs:label "Part" ; trn:symbol "part" ; trn:range "Drums, Melodic, Piano" ;
+                    rdfs:comment "Which kind of part to generate. Piano is classical piano in free time: it does not follow the bars, and plays at the recorded speed at 120 BPM. Changing it restarts the parts." ] ;
     trn:parameter [ rdfs:label "Model" ; trn:symbol "model" ; trn:range "Transformer, LSTM" ;
                     rdfs:comment "Which network generates. The drum transformer (1.2M parameters, 256-token context) holds a groove harder, the drum LSTM (210,000 parameters) varies more." ] ;
     trn:parameter [ rdfs:label "Transport Sync" ; trn:symbol "transport_sync" ; trn:range "Off, On" ;

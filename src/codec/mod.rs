@@ -82,6 +82,12 @@ pub trait Codec: Send + Sync {
     fn grammar(&self) -> Box<dyn Grammar>;
     fn stream_decoder(&self) -> Box<dyn StreamDecoder>;
 
+    /// Ticks `token` moves time on, for codecs with tokens that only do that.
+    /// Density works on these in live playing.
+    fn time_shift(&self, _token: usize) -> Option<u32> {
+        None
+    }
+
     /// Strict check used on extracted streams.
     fn validate(&self, tokens: &[usize]) -> Result<(), String> {
         if tokens.first() != Some(&BOS_ID) {
