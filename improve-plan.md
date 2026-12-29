@@ -254,6 +254,15 @@ suit periodic data. The candle core makes each a contained change in
 - [ ] Longer contexts (128-256) once the cache exists.
 - [ ] Track metrics during training alongside validation loss.
 
+## Phase 4b: piano from MAESTRO (`docs/piano.md`)
+
+- [x] `performance` codec: time shifts, overlapping notes, 32 velocities.
+- [x] `extract --sustain` and `--variants`, `scripts/prepare-maestro.sh`.
+- [ ] Train a transformer and an LSTM (`scripts/train-maestro.sh`, needs the GPU).
+- [ ] The same transformer started from Lakh melodic parts in this format.
+- [ ] Plugin and `session.rs` through the `Codec` interface, then a Piano part.
+- [ ] Piano checkpoints in the repo as `piano-*`, CC BY-NC-SA 4.0 (README).
+
 ## Phase 5: plugin
 
 - [ ] Fix the Reaper crash (open: needs the panic log; editor `unwrap` on
@@ -406,3 +415,6 @@ suit periodic data. The candle core makes each a contained change in
   fetches models from `web/models/` on demand instead of embedding all four
   (wasm 4.1 MB to 0.8 MB). Both transformers play in headless Chromium at 72
   times real time or more.
+- 2026-12-29: MAESTRO prepared for a piano part, with a `performance` codec. In
+  the event format 0.87 notes sound at once on its validation files, in the new
+  one 4.74, against 4.97 in the source with the pedal. No model trained yet.

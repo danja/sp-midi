@@ -87,7 +87,9 @@ src/
   main.rs          CLI (clap): inventory, extract, validate, train, evaluate, generate, metrics, ...
   midi.rs          MIDI parsing (midly), channel filter, time signatures, MIDI writing
   tokens.rs        event-format (vocab v3) encoder/decoder and constants
-  codec/           token formats: event (v3) and metric (bar/beat/slot), Vocab, Grammar
+  codec/           token formats: event (v3), metric (bar/beat/slot) and performance (free timing,
+                   overlapping notes, docs/piano.md), Vocab, Grammar
+  augment.rs       transposed and stretched copies at extraction (--variants)
   runtime.rs       shared with the plugin: grammar mask, sampler, streaming decoder
   session.rs       one generated part chunk by chunk on a tick timeline (used by wasm/)
   nn/              model cores: femto.rs (vendored femtoGPT), candle.rs (RoPE, KV cache),
@@ -118,7 +120,8 @@ vendor/nice-plug/      nice-plug 0.4.2 with three fixes, see SP-MIDI-PATCHES.md 
 scripts/               prepare-full.sh, prepare-drums.sh, train-dev.sh, compare-codecs.sh, sample-stats.py,
                        build-plugin.sh, bundle-plugin.sh, install-models.sh, train-drums-full.sh,
                        train-melodic.sh, train-transformers.sh, gpu-benchmark.sh,
-                       train-gpu-drums.sh, train-gpu-attention.sh, build-web.sh
+                       train-gpu-drums.sh, train-gpu-attention.sh, build-web.sh,
+                       prepare-maestro.sh, train-maestro.sh (piano; weights are CC BY-NC-SA 4.0, name them piano-*)
 examples/              experiment harnesses
 docs/                  design notes and experiment write-ups
 improve-plan.md        the phased plan with checkboxes and a progress log

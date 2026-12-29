@@ -1,6 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use sp_midi::codec::{CodecSpec, MetricSpec, PositionStyle};
+use sp_midi::augment::Variant;
+use sp_midi::codec::{CodecSpec, MetricSpec, PerformanceSpec, PositionStyle};
 use sp_midi::density::{DensityMode, DensityShaping};
 use sp_midi::extract::{extract_manifest_with, validate_streams, ExtractOptions};
 use sp_midi::generate::{generate, GenerateOptions};
@@ -64,8 +65,22 @@ enum Command {
         /// split over several tracks) instead of one per track.
         #[arg(long)]
         merge_tracks: bool,
-        /// Token layout: `event` (v3 durations/rests) or `metric` (bars and
-        /// grid positions; drum kit classes when --channels drums).
+        /// Lengthen notes held by the sustain pedal. Only useful with a codec
+        /// whose notes can overlap (performance).
+        #[arg(long)]
+        sustain: bool,
+        /// Copies to write of each track, as SEMITONES:PERCENT, e.g.
+        /// `0:100,-3:95,4:105`. For training files, not held-out ones.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "0:100",
+            allow_hyphen_values = true
+        )]
+        variants: Vec<Variant>,
+        /// Token layout: `event` (v3 durations/rests), `metric` (bars and
+        /// grid positions; drum kit classes when --channels drums) or
+        /// `performance` (free timing and overlapping notes, for piano).
         #[arg(long, value_enum, default_value_t = CodecChoice::Event)]
         codec: CodecChoice,
         /// Metric codec grid resolution (must divide 96).
@@ -274,6 +289,8 @@ fn main() -> Result<()> {
             grid,
             min_notes,
             merge_tracks,
+            sustain,
+            variants,
             codec,
             positions_per_quarter,
             positions,
@@ -293,12 +310,15 @@ fn main() -> Result<()> {
                     spec.positions = positions;
                     CodecSpec::Metric(spec)
                 }
+                CodecChoice::Performance => CodecSpec::Performance(PerformanceSpec::piano()),
             };
             let options = ExtractOptions {
                 channels,
                 grid,
                 min_notes,
                 merge_tracks,
+                sustain,
+                variants,
                 codec,
             };
             let result =
@@ -535,4 +555,5 @@ fn main() -> Result<()> {
 enum CodecChoice {
     Event,
     Metric,
+    Performance,
 }

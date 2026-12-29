@@ -11,11 +11,13 @@
 
 mod event;
 mod metric;
+mod performance;
 mod pitch_map;
 mod vocab;
 
 pub use event::EventCodec;
 pub use metric::{MetricCodec, MetricSpec, PositionStyle};
+pub use performance::{PerformanceCodec, PerformanceSpec};
 pub use pitch_map::PitchMap;
 pub use vocab::Vocab;
 
@@ -177,6 +179,8 @@ pub enum CodecSpec {
     },
     /// Bar and position tokens on a metric grid.
     Metric(MetricSpec),
+    /// Time shifts and overlapping notes, for played music.
+    Performance(PerformanceSpec),
 }
 
 impl Default for CodecSpec {
@@ -192,6 +196,7 @@ impl CodecSpec {
         Ok(match self {
             Self::Event { drum_lengths } => Box::new(EventCodec::new(*drum_lengths)),
             Self::Metric(spec) => Box::new(MetricCodec::new(spec.clone())?),
+            Self::Performance(spec) => Box::new(PerformanceCodec::new(spec.clone())?),
         })
     }
 
@@ -200,6 +205,7 @@ impl CodecSpec {
         match self {
             Self::Event { .. } => 3,
             Self::Metric(_) => metric::VERSION,
+            Self::Performance(_) => performance::VERSION,
         }
     }
 
@@ -209,6 +215,7 @@ impl CodecSpec {
         match (self, other) {
             (Self::Event { .. }, Self::Event { .. }) => true,
             (Self::Metric(a), Self::Metric(b)) => a == b,
+            (Self::Performance(a), Self::Performance(b)) => a == b,
             _ => false,
         }
     }

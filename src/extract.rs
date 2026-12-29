@@ -8,9 +8,10 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::augment::Variant;
 use crate::codec::{Codec, CodecSpec};
 use crate::manifest::read_paths;
-use crate::midi::{extract_notes_filtered, ChannelFilter, Note};
+use crate::midi::{extract_notes_with, ChannelFilter, Note};
 
 /// What to keep from each MIDI file and how to encode it.
 #[derive(Clone, Debug)]
@@ -24,6 +25,10 @@ pub struct ExtractOptions {
     /// Write one stream per file with all its kept tracks merged, instead of
     /// one per track. Lakh often splits a drum kit over several tracks.
     pub merge_tracks: bool,
+    /// Lengthen notes held by the sustain pedal.
+    pub sustain: bool,
+    /// Streams to write per track: transposed or stretched copies.
+    pub variants: Vec<Variant>,
     /// Token layout to write; recorded in `codec.json` in the output dir.
     pub codec: CodecSpec,
 }
@@ -35,6 +40,8 @@ impl Default for ExtractOptions {
             grid: 0,
             min_notes: 1,
             merge_tracks: false,
+            sustain: false,
+            variants: vec![Variant::default()],
             codec: CodecSpec::default(),
         }
     }
@@ -114,7 +121,7 @@ fn extract_file(
     codec: &dyn Codec,
 ) -> Result<FileResult> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let file_notes = extract_notes_filtered(&bytes, options.channels)
+    let file_notes = extract_notes_with(&bytes, options.channels, options.sustain)
         .with_context(|| format!("parsing {}", path.display()))?;
     let stem = path
         .file_stem()
@@ -158,15 +165,16 @@ fn extract_file(
             continue;
         }
         result.tracks_with_notes += 1;
-        let tokens = codec.encode(&notes);
-        codec
-            .validate(&tokens)
-            .map_err(|error| anyhow::anyhow!("encoder produced an invalid stream: {error}"))?;
-        let stream = codec.render(&tokens);
-
-        let output = output_dir.join(format!("{stem}.{track}.tok"));
-        if !output.exists() {
-            write_atomic(&output, &stream)?;
+        for variant in &options.variants {
+            let output = output_dir.join(format!("{stem}{}.{track}.tok", variant.suffix()));
+            if output.exists() {
+                continue;
+            }
+            let tokens = codec.encode(&variant.apply(&notes));
+            codec
+                .validate(&tokens)
+                .map_err(|error| anyhow::anyhow!("encoder produced an invalid stream: {error}"))?;
+            write_atomic(&output, &codec.render(&tokens))?;
             result.streams_written += 1;
         }
     }

@@ -3,7 +3,7 @@
 use anyhow::{bail, Context, Result};
 use midly::num::{u15, u28, u4, u7};
 use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::tokens::TICKS_PER_QUARTER;
@@ -87,6 +87,9 @@ fn normalized_tick(tick: u32, ppq: u16) -> u32 {
     (scaled / u64::from(ppq)) as u32
 }
 
+/// Controller number of the sustain pedal, down from value 64.
+const SUSTAIN: u8 = 64;
+
 fn close_note(
     active: &mut HashMap<(u8, u8), (u32, u8)>,
     notes: &mut Vec<Note>,
@@ -116,6 +119,13 @@ pub fn extract_notes(bytes: &[u8]) -> Result<FileNotes> {
 
 /// Like [`extract_notes`], keeping only notes on channels the filter accepts.
 pub fn extract_notes_filtered(bytes: &[u8], filter: ChannelFilter) -> Result<FileNotes> {
+    extract_notes_with(bytes, filter, false)
+}
+
+/// Like [`extract_notes_filtered`]. With `sustain`, a note released while the
+/// sustain pedal is down lasts until the pedal comes up or its key is struck
+/// again. The pedal has to be in the same track as the notes.
+pub fn extract_notes_with(bytes: &[u8], filter: ChannelFilter, sustain: bool) -> Result<FileNotes> {
     let smf =
         Smf::parse(bytes).map_err(|error| anyhow::anyhow!("strict parse failed: {error:?}"))?;
     let ppq = match smf.header.timing {
@@ -135,6 +145,9 @@ pub fn extract_notes_filtered(bytes: &[u8], filter: ChannelFilter) -> Result<Fil
     for track in &smf.tracks {
         let mut track_notes = TrackNotes::default();
         let mut active: HashMap<(u8, u8), (u32, u8)> = HashMap::new();
+        // Channels with the pedal down, and keys released since it went down.
+        let mut pedal = [false; 16];
+        let mut ringing: HashSet<(u8, u8)> = HashSet::new();
         let mut tick = 0u32;
 
         for event in track {
@@ -157,12 +170,15 @@ pub fn extract_notes_filtered(bytes: &[u8], filter: ChannelFilter) -> Result<Fil
                     let key = (channel, key.as_int());
                     // A second note-on for the same key retriggers it: close
                     // the previous note at this tick before starting anew.
+                    // One that was only ringing on the pedal ends here as usual.
+                    let was_ringing = ringing.remove(&key);
                     if close_note(
                         &mut active,
                         &mut track_notes.notes,
                         key,
                         normalized_tick(tick, ppq),
-                    ) {
+                    ) && !was_ringing
+                    {
                         track_notes.dangling_closed += 1;
                     }
                     active.insert(
@@ -172,6 +188,12 @@ pub fn extract_notes_filtered(bytes: &[u8], filter: ChannelFilter) -> Result<Fil
                 }
                 MidiMessage::NoteOff { key, .. } | MidiMessage::NoteOn { key, vel: _ } => {
                     let key = (channel, key.as_int());
+                    if pedal[usize::from(channel)] {
+                        if active.contains_key(&key) {
+                            ringing.insert(key);
+                        }
+                        continue;
+                    }
                     close_note(
                         &mut active,
                         &mut track_notes.notes,
@@ -179,13 +201,31 @@ pub fn extract_notes_filtered(bytes: &[u8], filter: ChannelFilter) -> Result<Fil
                         normalized_tick(tick, ppq),
                     );
                 }
+                MidiMessage::Controller { controller, value }
+                    if sustain && controller.as_int() == SUSTAIN =>
+                {
+                    let down = value.as_int() >= 64;
+                    pedal[usize::from(channel)] = down;
+                    if !down {
+                        let tick = normalized_tick(tick, ppq);
+                        ringing.retain(|key| {
+                            if key.0 != channel {
+                                return true;
+                            }
+                            close_note(&mut active, &mut track_notes.notes, *key, tick);
+                            false
+                        });
+                    }
+                }
                 _ => {}
             }
         }
 
         let end_tick = normalized_tick(tick, ppq);
         for key in active.keys().copied().collect::<Vec<_>>() {
-            if close_note(&mut active, &mut track_notes.notes, key, end_tick) {
+            if close_note(&mut active, &mut track_notes.notes, key, end_tick)
+                && !ringing.contains(&key)
+            {
                 track_notes.dangling_closed += 1;
             }
         }
@@ -306,6 +346,31 @@ mod tests {
         let notes = extract_notes(&bytes).expect("valid empty file");
         assert_eq!(notes.ppq, 96);
         assert_eq!(notes.note_count(), 0);
+    }
+
+    #[test]
+    fn sustain_pedal_extends_notes() {
+        // Pedal down at 0, C and E released at 10, C struck again at 50,
+        // pedal up at 100, C released at 120.
+        let track: &[u8] = &[
+            0, 0xb0, 64, 127, 0, 0x90, 60, 64, 0, 0x90, 64, 64, 10, 0x80, 60, 0, 0, 0x80, 64, 0,
+            40, 0x90, 60, 64, 50, 0xb0, 64, 0, 20, 0x80, 60, 0, 0, 0xff, 0x2f, 0,
+        ];
+        let mut bytes = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0".to_vec();
+        bytes.push(track.len() as u8);
+        bytes.extend_from_slice(track);
+        let lengths = |sustain| {
+            let mut file = extract_notes_with(&bytes, ChannelFilter::All, sustain).unwrap();
+            assert_eq!(file.dangling_count(), 0);
+            let notes = &mut file.tracks[0].notes;
+            notes.sort_by_key(|note| (note.onset, note.pitch));
+            notes
+                .iter()
+                .map(|note| (note.onset, note.pitch, note.duration))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lengths(false), [(0, 60, 10), (0, 64, 10), (50, 60, 70)]);
+        assert_eq!(lengths(true), [(0, 60, 50), (0, 64, 100), (50, 60, 70)]);
     }
 
     #[test]

@@ -10,4 +10,5 @@
 * [Density Control](density.md)
 * [Rule-based Infill](infill.md)
 * [Following the Input's Style](style.md)
+* [Piano from MAESTRO](piano.md)
 * [Writing Style (danify)](danify.md)

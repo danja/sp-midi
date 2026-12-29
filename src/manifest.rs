@@ -119,7 +119,7 @@ impl SplitBy {
             Self::Stream => name,
             Self::Song => {
                 let stem = name.strip_suffix(".tok").unwrap_or(name);
-                match stem.rsplit_once('.') {
+                let song = match stem.rsplit_once('.') {
                     Some((song, track))
                         if track == crate::extract::MERGED_TRACK
                             || (!track.is_empty() && track.bytes().all(|b| b.is_ascii_digit())) =>
@@ -127,7 +127,10 @@ impl SplitBy {
                         song
                     }
                     _ => stem,
-                }
+                };
+                // Transposed and stretched copies stay with the original.
+                song.split_once(crate::augment::MARK)
+                    .map_or(song, |(song, _)| song)
             }
         }
     }
@@ -305,6 +308,7 @@ mod tests {
         }
         // Merged streams land on the same side as the song's tracks would.
         assert_eq!(SplitBy::Song.key("s01.all.tok"), "s01");
+        assert_eq!(SplitBy::Song.key("s01@-3x95.0.tok"), "s01");
         let songs = |dir: &Path| -> std::collections::BTreeMap<String, usize> {
             let mut counts = std::collections::BTreeMap::new();
             for entry in fs::read_dir(dir).unwrap() {

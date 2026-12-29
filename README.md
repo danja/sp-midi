@@ -183,4 +183,17 @@ runtime in `docs/runtime.md`. The plan with its progress log is
 to run next. AI assistants should start with [AGENTS.md](AGENTS.md). Tools that read plugin descriptions should start with [README.agents.md](README.agents.md), which points to the Turtle profile in `plugin/sp-midi-vst3/profile.ttl`. Docs
 follow [docs/danify.md](docs/danify.md).
 
-MIT licensed.
+## Licence
+
+The code is MIT licensed. Model weights follow the licence of the data they were
+trained on, so piano models are different: they are trained on the
+[MAESTRO dataset](https://g.co/magenta/maestro-dataset) v3.0.0 (Hawthorne et
+al., "Enabling Factorized Piano Music Modeling and Generation with the MAESTRO
+Dataset", ICLR 2019), which is
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). Their
+weights are under CC BY-NC-SA 4.0 too: you can share and adapt them with credit,
+under the same licence, but not for commercial purposes. This applies to any
+checkpoint in this repository with `piano` in its file name, and to those files
+inside a plugin or browser build that includes them. There are none yet;
+[docs/piano.md](docs/piano.md) has the progress. The drum and melodic models were
+trained on the Lakh MIDI Dataset, not on MAESTRO.
