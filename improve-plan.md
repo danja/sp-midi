@@ -422,3 +422,6 @@ suit periodic data. The candle core makes each a contained change in
   loss 2.013 and 2.264 a token, and a Piano part in the plugin. The transformer
   fell silent for minutes (60% empty bars in long samples), so live sampling now
   allows three time shifts in a row (2%). Piano wants Repetition Penalty 1.0.
+- 2026-12-29 (evening): Piano on the browser page, both models, checked in
+  headless Chromium at 25 times real time or more. Notes handed over just before
+  Stop or a part change no longer hang in the saved MIDI or on a MIDI port.

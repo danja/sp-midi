@@ -9,8 +9,9 @@ cargo build --release --target wasm32-unknown-unknown --manifest-path wasm/Cargo
 wasm-bindgen --target web --no-typescript --out-dir web/pkg \
   wasm/target/wasm32-unknown-unknown/release/sp_midi_wasm.wasm
 mkdir -p web/models
-for name in lstm transformer melodic-lstm melodic-transformer; do
+for name in lstm transformer melodic-lstm melodic-transformer piano-lstm piano-transformer; do
   cp "plugin/sp-midi-vst3/assets/$name.safetensors" "plugin/sp-midi-vst3/assets/$name.json" web/models/
 done
+cp plugin/sp-midi-vst3/assets/PIANO-LICENCE.md web/models/ # goes wherever the piano models go
 cp plugin/sp-midi-vst3/profile.ttl web/profile.ttl
 ls -la web/pkg web/models

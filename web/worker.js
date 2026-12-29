@@ -3,12 +3,12 @@
 // scheduler if it ran there.
 import init, { Generator } from "./pkg/sp_midi_wasm.js";
 
-const generators = {}; // one per part: "drums", "melody"
+const generators = {}; // one per part: "drums", "melody", "piano"
 const ready = init();
 const files = new Map(); // model name -> promise of [weights, config]
 
 // The models live in models/ next to the page, fetched when first used so the
-// page doesn't download all four (the transformers are 4.8 MB each).
+// page doesn't download all six (the transformers are 4.8 MB each).
 function fetchModel(name) {
   if (!files.has(name)) {
     const get = async (suffix, as) => {

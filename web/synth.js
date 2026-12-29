@@ -4,6 +4,7 @@
 
 // `program` is the General MIDI program (from 0) written to downloaded files.
 export const SOUNDS = {
+  piano: { waves: [["triangle", 1, 0.8], ["sine", 2, 0.3], ["sine", 3, 0.12]], attack: 0.003, decay: 3.5, sustain: 0, release: 0.2, cutoff: 9, gain: 0.28, program: 0 },
   keys: { waves: [["sine", 1, 1], ["triangle", 2, 0.25]], attack: 0.004, decay: 0.9, sustain: 0.15, release: 0.15, cutoff: 8, gain: 0.3, program: 4 },
   bass: { waves: [["sawtooth", 1, 0.6], ["sine", 1, 0.8]], attack: 0.005, decay: 0.4, sustain: 0.5, release: 0.08, cutoff: 5, gain: 0.35, program: 33 },
   pluck: { waves: [["sawtooth", 1, 0.7], ["square", 1.003, 0.3]], attack: 0.002, decay: 0.25, sustain: 0.01, release: 0.1, cutoff: 10, gain: 0.25, program: 25 },
@@ -13,9 +14,9 @@ export const SOUNDS = {
 const MAX_NOTE_S = 12; // a note whose end never comes stops here
 
 export class Synth {
-  constructor(ctx, output) {
+  constructor(ctx, output, sound = "keys") {
     this.ctx = ctx;
-    this.sound = "keys";
+    this.sound = sound;
     this.active = new Map(); // pitch -> sounding note
     this.out = ctx.createGain();
     this.out.gain.value = 0.8;

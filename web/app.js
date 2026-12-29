@@ -1,6 +1,6 @@
 // Stochastic Parrot for MIDI in the browser. The models run in worker.js; this
 // file keeps a buffer of generated notes a few bars ahead of playback for each
-// part (drums, melody), schedules them on the Web Audio clock, and sends them
+// part (drums, melody, piano), schedules them on the Web Audio clock, and sends them
 // to the built-in sounds and/or a MIDI port.
 import { AudioOutput } from "./audio.js";
 import { DrumKit, LANES, laneOf } from "./drums.js";
@@ -41,6 +41,7 @@ let output = null;
 let ctx = null;
 let kit = null;
 let synth = null;
+let piano = null;
 let midiAccess = null;
 
 let playing = false;
@@ -66,7 +67,7 @@ class Part {
     this.buffered = false; // got a chunk since the last restart
     this.queue = []; // generated, not yet scheduled
     this.history = []; // scheduled, for the display and the MIDI download
-    this.held = new Set();
+    this.held = new Map(); // pitch -> tick it was struck
   }
 
   send(message) {
@@ -110,6 +111,7 @@ class Part {
     this.buffered = true;
     const e = data.events;
     for (let i = 0; i < e.length; i += 4) {
+      if (e[i + 1] === 1) this.releaseKey(e[i + 2], e[i] + this.offset);
       this.queue.push({ tick: e[i] + this.offset, on: e[i + 1] === 1, pitch: e[i + 2], velocity: e[i + 3] });
     }
     this.queue.sort((a, b) => a.tick - b.tick || a.on - b.on);
@@ -123,6 +125,14 @@ class Part {
     }
   }
 
+  // A key struck again while its last note is held ends that note, or the old
+  // note's end would cut the new one short. The plugin does the same.
+  releaseKey(pitch, tick) {
+    for (const event of this.queue) {
+      if (!event.on && event.pitch === pitch && event.tick > tick) event.tick = tick;
+    }
+  }
+
   schedule(now) {
     while (this.queue.length && timeOf(this.queue[0].tick) < now + LOOKAHEAD_S) {
       const event = this.queue.shift();
@@ -131,7 +141,7 @@ class Part {
       const channel = this.midiChannel;
       if (event.on) {
         sendMidi([0x90 | channel, event.pitch, event.velocity], t);
-        this.held.add(event.pitch);
+        this.held.set(event.pitch, event.tick);
       } else {
         sendMidi([0x80 | channel, event.pitch, 0], t);
         this.held.delete(event.pitch);
@@ -141,15 +151,16 @@ class Part {
   }
 
   // Stop what is sounding. Notes cut off here get their end in the history
-  // too, so the downloaded file has no hanging notes.
+  // too, so the downloaded file has no hanging notes. A note can have been handed
+  // over up to LOOKAHEAD_S before it starts, and then ends just after its start.
   notesOff() {
-    const port = midiPort();
-    const tick = started ? Math.max(0, Math.round(tickAt(ctx.currentTime))) : 0;
-    for (const pitch of this.held) {
-      if (port) port.send([0x80 | this.midiChannel, pitch, 0]);
+    const now = started ? Math.max(0, Math.round(tickAt(ctx.currentTime))) : 0;
+    for (const [pitch, struck] of this.held) {
+      const tick = Math.max(now, struck + 1);
+      sendMidi([0x80 | this.midiChannel, pitch, 0], timeOf(tick));
       this.history.push({ tick, on: false, pitch, velocity: 0 });
     }
-    this.held = new Set();
+    this.held = new Map();
     this.silence();
   }
 }
@@ -168,7 +179,31 @@ const parts = {
       event.on ? synth.noteOn(event.pitch, event.velocity, t) : synth.noteOff(event.pitch, t),
     silence: () => synth && synth.allOff(ctx.currentTime),
   }),
+  piano: new Part("piano", {
+    model: () => `piano-${ui.model.value}`,
+    channel: $("melody-channel"),
+    play: (event, t) =>
+      event.on ? piano.noteOn(event.pitch, event.velocity, t) : piano.noteOff(event.pitch, t),
+    silence: () => piano && piano.allOff(ctx.currentTime),
+  }),
 };
+
+// What suits piano: the recordings' own speed, and no repetition penalty, which
+// pushes it out of key (docs/piano.md). The sliders go back to what they were
+// when another part is picked.
+const PIANO_SETTINGS = [[ui.tempo, 120], [ui.repetition, 1]];
+let beforePiano = null;
+
+function applyPianoSettings() {
+  const on = active().includes(parts.piano);
+  if (on === (beforePiano !== null)) return;
+  const values = on ? PIANO_SETTINGS.map(([, value]) => value) : beforePiano;
+  beforePiano = on ? PIANO_SETTINGS.map(([input]) => input.value) : null;
+  PIANO_SETTINGS.forEach(([input], i) => {
+    input.value = values[i];
+    input.dispatchEvent(new Event("input"));
+  });
+}
 
 // The parts that are switched on.
 function active() {
@@ -257,6 +292,7 @@ async function start() {
     kit = new DrumKit(ctx, output.input);
     synth = new Synth(ctx, output.input);
     synth.sound = ui.sound.value;
+    piano = new Synth(ctx, output.input, "piano");
   }
   if (!(await output.unlock())) {
     setStatus("the browser hasn't let audio start. Tap Play again.");
@@ -287,7 +323,11 @@ function stop() {
 function changeAtNextBar(changed) {
   const on = active();
   ui.sound.disabled = !on.includes(parts.melody);
-  if (!playing) return;
+  if (!playing) {
+    // Fetch a newly picked model now, so Play starts quickly.
+    for (const part of changed) if (on.includes(part)) part.restartAt(0);
+    return;
+  }
   for (const part of Object.values(parts)) {
     if (on.includes(part) && !changed.includes(part)) continue;
     part.notesOff();
@@ -317,6 +357,7 @@ let wasActive = active();
 ui.parts.addEventListener("change", () => {
   const added = active().filter((part) => !wasActive.includes(part));
   wasActive = active();
+  applyPianoSettings();
   changeAtNextBar(added);
 });
 ui.model.addEventListener("change", () => changeAtNextBar(active()));
@@ -400,13 +441,15 @@ function midiFile(events, bpm, programs) {
 
 ui.download.addEventListener("click", () => {
   const onChannel = (part, channel) => part.history.map((e) => ({ ...e, channel }));
-  const events = [...onChannel(parts.drums, 9), ...onChannel(parts.melody, 0)];
+  const events = [...onChannel(parts.drums, 9), ...onChannel(parts.melody, 0), ...onChannel(parts.piano, 0)];
   if (!events.length) {
     setStatus("nothing played yet");
     return;
   }
   events.sort((a, b) => a.tick - b.tick || a.on - b.on);
-  const programs = parts.melody.history.length ? [[0, SOUNDS[ui.sound.value].program]] : [];
+  const programs = [];
+  if (parts.melody.history.length) programs.push([0, SOUNDS[ui.sound.value].program]);
+  else if (parts.piano.history.length) programs.push([0, SOUNDS.piano.program]);
   const data = midiFile(events, Number(ui.tempo.value), programs);
   const url = URL.createObjectURL(new Blob([data], { type: "audio/midi" }));
   const a = document.createElement("a");
@@ -519,7 +562,7 @@ function draw() {
   const height = (h - gap * (on.length - 1)) / on.length;
   on.forEach((part, i) => {
     const area = { top: i * (height + gap), height, width: w };
-    (part === parts.melody ? drawMelody : drawDrums)(g, part, area, view);
+    (part === parts.drums ? drawDrums : drawMelody)(g, part, area, view);
   });
   g.fillStyle = "#f6ad55";
   g.fillRect(x(playhead), 0, 2, h);
@@ -532,6 +575,7 @@ setInterval(() => {
 }, 250);
 requestAnimationFrame(draw);
 
-// Load the models straight away so Play starts quickly.
-for (const part of Object.values(parts)) part.restartAt(0);
-changeAtNextBar([]);
+// Load the models straight away so Play starts quickly. A reloaded page can
+// come back with Piano picked.
+applyPianoSettings();
+changeAtNextBar(active());

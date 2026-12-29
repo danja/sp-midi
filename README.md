@@ -129,8 +129,8 @@ it on, the default (`docs/model-core.md`).
 
 ## In the browser
 
-`web/` is a page that runs the drum and melodic models in WebAssembly, in a worker
-thread. It plays drums, a melody or both on a small built-in kit and synth, can
+`web/` is a page that runs the same six models in WebAssembly, in a worker
+thread. It plays drums, a melody, both, or piano on a small built-in kit and synth, can
 send them to a MIDI port through Web MIDI, draws the notes as they play, and
 saves what it played as a MIDI file. `wasm/` is the wasm-bindgen wrapper around the
 library (`Generator`, see `wasm/src/lib.rs`), so the models can be used from
@@ -145,7 +145,7 @@ python3 -m http.server -d web 8000      # then open http://localhost:8000
 ```
 
 The page fetches each model from `web/models/` when it is first chosen, so it
-only downloads what it plays: 0.84 MB for an LSTM, 4.8 MB for a transformer.
+only downloads what it plays: 0.84 MB for an LSTM (2.3 MB for piano), 4.8 MB for a transformer.
 The browser always carries each part's model state between chunks (the
 plugin's Keep State).
 

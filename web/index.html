@@ -33,7 +33,7 @@
 <body>
 <main>
   <h1>Stochastic Parrot for MIDI</h1>
-  <p class="lede">Drum and melodic parts made up as they play, by small neural networks
+  <p class="lede">Drum, melodic and piano parts made up as they play, by small neural networks
   running in your browser. They come from the sp-midi VST3/CLAP plugin project, compiled to
   WebAssembly. Nothing is sent to a server.
   <a href="about.html">How it works</a> &middot;
@@ -46,6 +46,7 @@
         <option value="drums">Drums</option>
         <option value="melody">Melody</option>
         <option value="drums melody" selected>Drums and melody</option>
+        <option value="piano">Piano</option>
       </select>
     </label>
     <label>Model
@@ -84,11 +85,11 @@
     <button id="midi-enable">Use a MIDI output</button>
     <select id="midi-out" disabled><option value="">none</option></select>
     <label>Drum channel <input id="midi-channel" type="number" min="1" max="16" value="10"></label>
-    <label>Melody channel <input id="melody-channel" type="number" min="1" max="16" value="1"></label>
+    <label>Melody or piano channel <input id="melody-channel" type="number" min="1" max="16" value="1"></label>
   </div>
 
-  <p class="note">There are four models: a transformer and an LSTM for drums, and one of each
-  for melody. The transformers are bigger and the drum one looks further back, so it holds
+  <p class="note">There are six models: a transformer and an LSTM each for drums, melody and
+  piano. The transformers are bigger and the drum one looks several bars back, so it holds
   a groove harder; the drum LSTM varies more. The drum models learned
   from all 110,000 drum parts in the Lakh MIDI Dataset, the melody ones from 20,000 songs. The melody models were trained on single instrument parts, which can be
   anything from a bass line to chords. A melody doesn't hear the drums: the two only share
@@ -96,6 +97,13 @@
   often, below 0 less often. Changing the part, model or seed takes effect at the next bar. MIDI output
   needs a browser with Web MIDI (Chrome, Edge or Firefox). Download MIDI saves everything
   played since Play.</p>
+  <p class="note">Piano learned from recordings of classical piano competitions, and has their free
+  timing, so it plays on its own and doesn't follow the bar lines. Picking it sets Tempo to 120, the
+  speed of the recordings, and Repetition penalty to 1, which keeps it in key. The piano models are
+  trained on the <a href="https://g.co/magenta/maestro-dataset">MAESTRO dataset</a> v3.0.0
+  (<a href="https://openreview.net/forum?id=r1lYRjC9F7">Hawthorne et al., 2019</a>) and, like it, are licensed
+  <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>: not for commercial
+  use.</p>
   <p class="note">No sound? While it plays, the line above the display shows the audio level. If
   it shows a level in dB, the page is making sound: check the media volume, mute switch and any
   Bluetooth device.</p>

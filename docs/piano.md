@@ -142,8 +142,9 @@ this measures phrasing or form.
 
 Part has a Piano choice, for both Models. Use Voice Stack 1 and Repetition Penalty
 1.0. The part doesn't follow the host's bars, as there are none in the data, and
-plays at the recorded speed when the host is at 120 BPM. The browser version
-doesn't have it.
+plays at the recorded speed when the host is at 120 BPM. The browser
+version has it too, as a part of its own, and sets the tempo to 120 and the penalty
+to 1.0 when Piano is picked.
 
 `src/play.rs` holds what live playing needs from a token format, so the plugin and
 `src/session.rs` no longer depend on the event format. The drum and melodic models

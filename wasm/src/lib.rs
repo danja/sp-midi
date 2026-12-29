@@ -18,8 +18,15 @@ use sp_midi::session::Voice;
 use wasm_bindgen::prelude::*;
 
 /// The plugin's models, as `web/models/<name>.safetensors` and `.json`. The
-/// first two play drums.
-const MODELS: [&str; 4] = ["lstm", "transformer", "melodic-lstm", "melodic-transformer"];
+/// first two play drums. The piano ones are CC BY-NC-SA 4.0, see README.md.
+const MODELS: [&str; 6] = [
+    "lstm",
+    "transformer",
+    "melodic-lstm",
+    "melodic-transformer",
+    "piano-lstm",
+    "piano-transformer",
+];
 
 fn js_error(error: anyhow::Error) -> JsError {
     JsError::new(&format!("{error:#}"))

@@ -47,7 +47,7 @@
   <p class="lede"><a href="./">Play it in the browser</a> &middot;
   <a href="https://github.com/danja/sp-midi">source, plugin and experiment notes on GitHub</a></p>
 
-  <p>Stochastic Parrot for MIDI makes up drum and melodic parts while it plays.
+  <p>Stochastic Parrot for MIDI makes up drum, melodic and piano parts while it plays.
   It uses small neural networks trained on the
   <a href="https://colinraffel.com/projects/lmd/">Lakh MIDI Dataset</a>, a collection of
   about 176,000 MIDI files of songs. It comes as a VST3/CLAP plugin for a DAW and as this
@@ -75,11 +75,11 @@
 
   <h2>The models</h2>
 
-  <p>There are four networks: a transformer and an LSTM for drums, and one of each for
-  melodic parts. The LSTMs have about 210,000 parameters and the transformers about 1.2
+  <p>There are six networks: a transformer and an LSTM each for drums, melodic parts and
+  piano. The LSTMs have about 210,000 parameters (570,000 for piano) and the transformers about 1.2
   million. Each was trained to predict the next token from the ones before it: 64 tokens,
-  about a bar of drums, for three of them, and 256, several bars, for the drum
-  transformer. Some of the transformers' attention heads see where each note falls in the
+  about a bar of drums, for the melodic ones and the drum LSTM, 128 for the piano LSTM, and
+  256, several bars of drums, for the drum and piano transformers. Some of the transformers' attention heads see where each note falls in the
   bar and the phrase, which helps them keep time.</p>
 
   <p>The drum models learned from all 109,484 drum parts in the dataset, with the drum
@@ -87,6 +87,16 @@
   single-instrument parts from 20,000 songs, so a melodic part can come out as anything from
   a bass line to chords. Drums and melody are generated separately: they share the tempo and
   the bar line but don't hear each other.</p>
+
+  <p>The piano models learned from the
+  <a href="https://g.co/magenta/maestro-dataset">MAESTRO dataset</a> v3.0.0
+  (<a href="https://openreview.net/forum?id=r1lYRjC9F7">Hawthorne et al., 2019</a>), 962 recordings of
+  classical piano competition performances in its training set. The players weren't following a click, so these models
+  use different tokens, with separate ones for time passing. Notes can overlap, and the pedal is
+  written as longer notes. Piano doesn't follow the bar lines, and plays at the recorded speed at
+  120 BPM. The piano models are licensed
+  <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> like the dataset, so
+  they aren't for commercial use.</p>
 
   <p>The two kinds of network remember differently. A transformer looks back over the
   recent tokens directly each time it predicts the next one. An LSTM carries a small memory
@@ -112,8 +122,8 @@
 
   <table>
     <tr><th>Control</th><th>Default</th><th>What it does</th></tr>
-    <tr><td>Part</td><td>Drums</td><td>Which models to use: drums or melodic. The browser page can
-      also play both at once.</td></tr>
+    <tr><td>Part</td><td>Drums</td><td>Which models to use: drums, melodic or piano. The browser page can
+      also play drums and melody at once.</td></tr>
     <tr><td>Model</td><td>Transformer in the plugin, LSTM in the browser</td><td>Transformer or
       LSTM. Changing it restarts the part.</td></tr>
     <tr><td>Temperature</td><td>0.9</td><td>Scales the scores before picking. Below 1 the
@@ -196,7 +206,7 @@
 
   <p>Tempo sets the speed. Built-in sounds plays the parts on a small synthesized drum kit
   and a synth whose sound is set by Melody sound. Use a MIDI output sends the notes to a MIDI
-  port instead or as well, on the drum and melody channels given, where the browser supports
+  port instead or as well, on the channels given, where the browser supports
   Web MIDI (Chrome, Edge or Firefox). Download MIDI saves everything played since Play as a
   MIDI file. Changes to the part, model or seed take effect at the next bar.</p>
 
