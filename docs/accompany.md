@@ -77,20 +77,32 @@ also play in that half bar. AUC is how often the output is closer to its own
 song than to another one. "Clash" is the share that sounds a semitone away from
 an input note.
 
-`HarmonyFollow` works out the chord and key from the input and lets the plugin's
-melodic LSTM play, limited to notes that fit. It needs no training of its own.
+`HarmonyFollow` works out the chord and key from the input and lets one of the plugin's
+melodic models play, limited to notes that fit. It needs no training of its own.
+[accompany-rules.md](accompany-rules.md) explains it step by step.
 
 | mode | input | output | fit | AUC | clash |
 |---|---|---|---|---|---|
 | | melody | the real parts | 0.99 | 1.00 | 4.0% |
 | | melody | another song's | 0.30 | 0.51 | 15.6% |
-| live | melody | rules | 0.52 | 0.81 | 4.9% |
-| live | bass | rules | 0.56 | 0.83 | 4.8% |
-| live | chords | rules | 0.42 | 0.79 | 5.5% |
-| loop | melody | rules | 0.57 | 0.85 | 2.6% |
-| loop | bass | rules | 0.61 | 0.89 | 3.3% |
-| loop | chords | rules | 0.46 | 0.85 | 4.8% |
+| live | melody | rules, LSTM | 0.52 | 0.82 | 5.1% |
+| live | melody | rules, transformer | 0.52 | 0.84 | 5.3% |
+| live | bass | rules, LSTM | 0.57 | 0.88 | 5.2% |
+| live | bass | rules, transformer | 0.57 | 0.88 | 4.9% |
+| live | chords | rules, LSTM | 0.42 | 0.79 | 5.5% |
+| live | chords | rules, transformer | 0.42 | 0.77 | 6.2% |
+| loop | melody | rules, LSTM | 0.58 | 0.86 | 2.6% |
+| loop | melody | rules, transformer | 0.57 | 0.86 | 2.6% |
+| loop | bass | rules, LSTM | 0.62 | 0.91 | 3.2% |
+| loop | bass | rules, transformer | 0.62 | 0.91 | 3.0% |
+| loop | chords | rules, LSTM | 0.46 | 0.85 | 4.8% |
+| loop | chords | rules, transformer | 0.47 | 0.85 | 4.7% |
 
-Knowing what comes next is worth 0.04-0.05 in fit. The rules play more bass and
-melody than the real parts do: 6 bass notes a bar against 4.3, and 6 melody notes against
-4.4.
+Knowing what comes next is worth 0.04-0.06 in fit. The rules play more than the real
+parts do: about 6 bass notes a bar against 4.3, and 6-7 melody notes against 4.4.
+
+At first a part could add notes to one chord without end. Time stood still for it, it
+fell behind and its notes were lost: with a melody or bass as input, 22-24% of bars in
+the added parts were empty with the transformer playing live, and 9% with the LSTM.
+Chords now stop at five different notes, no part is silent for a bar live, and
+the transformer takes 9 ms for half a beat in place of 97.

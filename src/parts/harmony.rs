@@ -18,6 +18,9 @@ use crate::tokens::{
 
 const FRAME_TICKS: u32 = TICKS_PER_QUARTER / 2;
 const FRAMES_PER_BAR: i64 = 8;
+/// Notes struck together. Without a limit a model can add to one chord for ever, and
+/// the part never moves on.
+const MAX_STRUCK: usize = 5;
 /// A chord lasts at least this many frames.
 const CHORD_FRAMES: i64 = 4;
 const LEADS: [i32; 6] = [-4, -3, -2, -1, 0, 8];
@@ -127,6 +130,8 @@ struct Player {
     decoder: StreamingDecoder,
     logits: Vec<f32>,
     last: usize,
+    /// Pitches struck together at the decoder's last onset.
+    struck: Vec<u8>,
     /// Where the decoder's tick 0 is on the timeline.
     offset: u64,
     /// Made up already, for frames to come.
@@ -141,8 +146,8 @@ pub struct HarmonyFollow {
 }
 
 impl HarmonyFollow {
-    /// `load` must give a model in the event format, such as the plugin's melodic
-    /// LSTM.
+    /// `load` must give a model in the event format that can play token by token,
+    /// such as the plugin's melodic LSTM or transformer.
     pub fn new(load: Box<dyn Fn() -> Result<EmbeddedModel> + Send>) -> Self {
         Self {
             load,
@@ -167,6 +172,7 @@ impl HarmonyFollow {
                 decoder: StreamingDecoder::new(),
                 logits,
                 last: BOS_ID,
+                struck: Vec::new(),
                 offset: tick,
                 ahead: Vec::new(),
             });
@@ -210,15 +216,17 @@ impl Player {
                 break;
             }
             let (last, role) = (self.last, self.role);
+            let struck = &self.struck;
+            let note = NOTE_ID_START..NOTE_ID_START + NOTE_COUNT;
             let allowed = |id: usize| {
-                let note = NOTE_ID_START..NOTE_ID_START + NOTE_COUNT;
                 token_allowed(last, id)
                     && id != EOS_ID
-                    && (id != SAME_ID || role == Role::Chords)
+                    && (id != SAME_ID || role == Role::Chords && struck.len() < MAX_STRUCK)
                     // Come in on the beat, not after a rest.
                     && (last != BOS_ID || note.contains(&id))
                     && (!note.contains(&id) || fits(role, (id - note.start) as u8, harmony))
-                    // Nothing longer than a bar, for the next chord's sake.
+                    && !(last == SAME_ID && struck.iter().any(|&p| note.start + usize::from(p) == id))
+                    // Nothing longer than two beats, for the next chord's sake.
                     && DURATION_TICKS
                         .get(id.wrapping_sub(DURATION_ID_START))
                         .is_none_or(|&ticks| ticks <= 2 * TICKS_PER_QUARTER)
@@ -226,6 +234,12 @@ impl Player {
             let sampling = moment.style.sampling;
             let token =
                 sample_masked(rng, &self.logits, allowed, &counts, sampling).unwrap_or(REST_ID);
+            if note.contains(&token) {
+                if last != SAME_ID {
+                    self.struck.clear();
+                }
+                self.struck.push((token - note.start) as u8);
+            }
             let mut events = Vec::new();
             self.decoder.push(token, &mut events);
             for note in crate::codec::notes_from_events(&events) {
@@ -309,6 +323,59 @@ mod tests {
         assert_eq!(name(&[67, 71, 74], None), (7, false));
         // An E alone could be C, E minor or A minor: the bass decides.
         assert_eq!(name(&[64], Some(45)), (9, true));
+    }
+
+    /// The melodic transformer likes to go on adding to a chord.
+    #[test]
+    fn chords_move_on_in_time() {
+        let load = || {
+            EmbeddedModel::from_bytes(
+                include_bytes!("../../plugin/sp-midi-vst3/assets/melodic-transformer.safetensors"),
+                include_str!("../../plugin/sp-midi-vst3/assets/melodic-transformer.json"),
+            )
+        };
+        let sampling = crate::runtime::SamplingOptions {
+            temperature: 0.9,
+            repetition_penalty: 1.0,
+            ..Default::default()
+        };
+        for seed in 0..4 {
+            let mut rng = rand::SeedableRng::seed_from_u64(seed);
+            let mut band = HarmonyFollow::new(Box::new(load));
+            let melody = |_: i64| {
+                let note = Note {
+                    onset: 0,
+                    pitch: 72,
+                    duration: 48,
+                    velocity: 90,
+                };
+                let role = Role::Melody;
+                vec![RoleNote { role, note }]
+            };
+            for frame in 0..64 {
+                let moment = Moment {
+                    frame,
+                    setup: crate::codec::Setup {
+                        lead: -3,
+                        given: RoleSet::of([Role::Melody]),
+                        wanted: RoleSet::of([Role::Chords]),
+                    },
+                    input: &melody,
+                    style: super::super::accompany::Style {
+                        sampling,
+                        density: 0.0,
+                    },
+                };
+                let made = band.frame(&moment, &mut rng).unwrap();
+                for n in &made {
+                    let same = |m: &&RoleNote| m.note.onset == n.note.onset;
+                    assert!(made.iter().filter(same).count() <= MAX_STRUCK);
+                }
+                let end = (frame + 1) * u64::from(FRAME_TICKS);
+                let player = &band.players[0];
+                assert!(player.offset + player.decoder.tick() >= end, "seed {seed}");
+            }
+        }
     }
 
     #[test]

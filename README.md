@@ -185,7 +185,9 @@ and every control in more detail.
 The design notes and experiment write-ups are indexed in
 [docs/index.md](docs/index.md): token formats in `docs/codecs.md`, model
 cores in `docs/model-core.md`, density in `docs/density.md`, and the plugin
-runtime in `docs/runtime.md`. The plan with its progress log is
+runtime in `docs/runtime.md`. Adding bass, chords or a melody to what you play is in
+progress: [docs/accompany.md](docs/accompany.md) has the design, and
+[docs/accompany-rules.md](docs/accompany-rules.md) explains how the rule-based version works. The plan with its progress log is
 [improve-plan.md](improve-plan.md), and [commands.md](commands.md) lists what
 to run next. AI assistants should start with [AGENTS.md](AGENTS.md). Tools that read plugin descriptions should start with [README.agents.md](README.agents.md), which points to the Turtle profile in `plugin/sp-midi-vst3/profile.ttl`. Docs
 follow [docs/danify.md](docs/danify.md).

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 336" role="img" aria-label="The models never hear you, only the chord and key reach them" font-family="sans-serif" font-size="11.5">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#777"/></marker></defs>
+<rect width="760" height="336" fill="#fff"/>
+<text x="24" y="30" font-size="15" font-weight="600" fill="#111">The models never hear you, only the chord and key reach them</text>
+<g fill="none" stroke="#777" stroke-width="1.25"><path d="M174 184H214" marker-end="url(#a)"/><path d="M424 184H466" marker-end="url(#a)"/><path d="M445 184V96H466" marker-end="url(#a)"/><path d="M445 184V272H466" marker-end="url(#a)"/></g>
+<rect x="24" y="148" width="150" height="72" rx="8" fill="#fff" stroke="#999" stroke-width="1.25"/>
+<text x="36" y="172" font-size="13" font-weight="600" fill="#111">Your part</text>
+<text x="36" y="190" fill="#555">Melody, bass or</text>
+<text x="36" y="206" fill="#555">chords, as MIDI</text>
+<rect x="214" y="140" width="210" height="88" rx="8" fill="#e4eefa" stroke="#2a78d6" stroke-width="2"/>
+<text x="226" y="164" font-size="13" font-weight="600" fill="#111">Chord and key</text>
+<text x="226" y="182" fill="#555">Chord from 2 beats of input</text>
+<text x="226" y="198" fill="#555">Key from about 4 bars</text>
+<text x="226" y="214" fill="#555">Updated every half beat</text>
+<rect x="466" y="60" width="270" height="72" rx="8" fill="#fff" stroke="#999" stroke-width="1.25"/>
+<text x="478" y="84" font-size="13" font-weight="600" fill="#111">Bass model</text>
+<text x="478" y="102" fill="#555">Plays notes of the chord</text>
+<text x="478" y="118" fill="#555">One at a time, low</text>
+<rect x="466" y="148" width="270" height="72" rx="8" fill="#fff" stroke="#999" stroke-width="1.25"/>
+<text x="478" y="172" font-size="13" font-weight="600" fill="#111">Chords model</text>
+<text x="478" y="190" fill="#555">Plays notes of the chord</text>
+<text x="478" y="206" fill="#555">Several at once, middle</text>
+<rect x="466" y="236" width="270" height="72" rx="8" fill="#fff" stroke="#999" stroke-width="1.25"/>
+<text x="478" y="260" font-size="13" font-weight="600" fill="#111">Melody model</text>
+<text x="478" y="278" fill="#555">Plays notes of the scale</text>
+<text x="478" y="294" fill="#555">One at a time, high</text>
+</svg>

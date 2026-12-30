@@ -14,10 +14,12 @@
 //! * AUC: share of other songs whose real parts are less like the output than
 //!   this song's, by pitch classes per half bar. 0.5 is chance.
 //! * clash: share of the output a semitone away from an input note sounding with it.
+//! * empty: share of bars in which a made-up part plays nothing, over its parts.
 //! * bass, chords, melody: notes a bar, and for chords the notes struck together.
 //!
 //! Rows: "real" is the song's own parts, "other" those of another song, "rules" is
-//! `HarmonyFollow` on the plugin's melodic LSTM, then each checkpoint.
+//! `HarmonyFollow` on the plugin's melodic LSTM and transformer, then each
+//! checkpoint. The first lines time the rules on one thread.
 
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -33,9 +35,25 @@ use sp_midi::parts::model::ModelAccompanist;
 use sp_midi::parts::{Role, RoleNote, RoleSet, Score};
 use sp_midi::runtime::SamplingOptions;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const LSTM: &[u8] = include_bytes!("../plugin/sp-midi-vst3/assets/melodic-lstm.safetensors");
 const LSTM_CONFIG: &str = include_str!("../plugin/sp-midi-vst3/assets/melodic-lstm.json");
+
+const TRANSFORMER: &[u8] =
+    include_bytes!("../plugin/sp-midi-vst3/assets/melodic-transformer.safetensors");
+const TRANSFORMER_CONFIG: &str =
+    include_str!("../plugin/sp-midi-vst3/assets/melodic-transformer.json");
+/// The melodic models the rules can use.
+const RULES: [(&str, &[u8], &str); 2] = [
+    ("rules, LSTM", LSTM, LSTM_CONFIG),
+    ("rules, transformer", TRANSFORMER, TRANSFORMER_CONFIG),
+];
+
+fn rules(weights: &'static [u8], config: &'static str) -> Box<dyn Accompanist> {
+    let load = move || EmbeddedModel::from_bytes(weights, config);
+    Box::new(HarmonyFollow::new(Box::new(load)))
+}
 
 const BARS: u32 = 8;
 const LOOKAHEAD: u64 = 67;
@@ -129,6 +147,21 @@ fn clash(output: &Score, input: &Score) -> f32 {
     clashing / f32::max(together, 1.0)
 }
 
+fn empty(output: &Score, wanted: RoleSet) -> f32 {
+    let (mut empty, mut all) = (0, 0);
+    for role in wanted.iter() {
+        let mut plays = [false; BARS as usize];
+        for note in output.part(role) {
+            if let Some(bar) = plays.get_mut((note.onset / BAR as u32) as usize) {
+                *bar = true;
+            }
+        }
+        empty += plays.iter().filter(|plays| !**plays).count();
+        all += plays.len();
+    }
+    empty as f32 / all.max(1) as f32
+}
+
 fn play(
     accompanist: Box<dyn Accompanist>,
     mode: Box<dyn InputMode>,
@@ -136,7 +169,7 @@ fn play(
     given: RoleSet,
     seed: u64,
     temperature: f32,
-) -> anyhow::Result<Score> {
+) -> anyhow::Result<(Score, Vec<f64>)> {
     let mut band = Band::new(accompanist, mode, given, RoleSet::of(Role::ALL));
     let mut history = InputHistory::new();
     // The keys going down and up, in the order the plugin would hear them.
@@ -159,6 +192,7 @@ fn play(
     };
     let mut rng = StdRng::seed_from_u64(seed);
     let mut notes = Vec::new();
+    let mut times = Vec::new();
     while band.tick() < 2 * u64::from(BARS) * BAR {
         let heard = band.tick().saturating_sub(LOOKAHEAD);
         while let Some((tick, on, note)) = keys.next_if(|key| key.0 <= heard) {
@@ -168,13 +202,16 @@ fn play(
                 history.note_off(tick, note.pitch);
             }
         }
-        for timed in band.next(&history, heard, LOOKAHEAD, style, &mut rng)? {
+        let started = Instant::now();
+        let made = band.next(&history, heard, LOOKAHEAD, style, &mut rng)?;
+        times.push(started.elapsed().as_secs_f64() * 1000.0);
+        for timed in made {
             let mut note: RoleNote = timed.note;
             note.note.onset = timed.tick as u32;
             notes.push(note);
         }
     }
-    Ok(Score::new(notes))
+    Ok((Score::new(notes), times))
 }
 
 fn main() -> anyhow::Result<()> {
@@ -191,6 +228,22 @@ fn main() -> anyhow::Result<()> {
     anyhow::ensure!(!paths.is_empty(), "give the val directory");
     let songs = songs(&paths[0], limit)?;
     println!("{} songs, temperature {temperature}", songs.len());
+    let given = RoleSet::of([Role::Melody]);
+    for (name, weights, config) in RULES {
+        let mut times = Vec::new();
+        for song in songs.iter().take(2) {
+            let band = rules(weights, config);
+            let input = song.only(given);
+            times.extend(play(band, Box::new(Live), &input, given, 0, temperature)?.1);
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "{name}: half a beat of bass and chords takes {:.1} ms, 99% under {:.1}, slowest {:.1}",
+            times.iter().sum::<f64>() / times.len() as f64,
+            times[times.len() * 99 / 100],
+            times[times.len() - 1]
+        );
+    }
     let mut models = Vec::new();
     for path in &paths[1..] {
         let config = std::fs::read_to_string(path.with_extension("json"))?;
@@ -207,8 +260,18 @@ fn main() -> anyhow::Result<()> {
         Score::new(half.notes().iter().copied().chain(again).collect())
     };
     println!(
-        "{:5} {:7} {:24} {:>5} {:>5} {:>6} {:>5} {:>6} {:>6} {:>5}",
-        "mode", "input", "accompanist", "fit", "AUC", "clash", "bass", "chords", "melody", "voice"
+        "{:5} {:7} {:24} {:>5} {:>5} {:>6} {:>6} {:>5} {:>6} {:>6} {:>5}",
+        "mode",
+        "input",
+        "accompanist",
+        "fit",
+        "AUC",
+        "clash",
+        "empty",
+        "bass",
+        "chords",
+        "melody",
+        "voice"
     );
     for mode in ["live", "loop"] {
         for role in [Role::Melody, Role::Bass, Role::Chords] {
@@ -243,10 +306,11 @@ fn main() -> anyhow::Result<()> {
                     notes as f32 / onsets.max(1) as f32
                 };
                 println!(
-                    "{mode:5} {:7} {name:24} {:5.2} {auc:5.2} {:5.1}% {:5.1} {:6.1} {:6.1} {voices:5.2}",
+                    "{mode:5} {:7} {name:24} {:5.2} {auc:5.2} {:5.1}% {:5.1}% {:5.1} {:6.1} {:6.1} {voices:5.2}",
                     role.label(),
                     mean(&|i| fit(&chromas[i], &real_chroma[i])),
                     100.0 * mean(&|i| clash(&outputs[i], &inputs[i])),
+                    100.0 * mean(&|i| empty(&outputs[i], wanted)),
                     per_bar(Role::Bass),
                     per_bar(Role::Chords),
                     per_bar(Role::Melody),
@@ -267,23 +331,14 @@ fn main() -> anyhow::Result<()> {
                             (looped(&song.only(given)), Box::new(Loop { bars: BARS }))
                         };
                         let seed = index as u64;
-                        Ok(second(&play(
-                            make()?,
-                            how,
-                            &input,
-                            given,
-                            seed,
-                            temperature,
-                        )?))
+                        let (output, _) = play(make()?, how, &input, given, seed, temperature)?;
+                        Ok(second(&output))
                     })
                     .collect::<anyhow::Result<Vec<_>>>()
             };
-            let rules = || -> anyhow::Result<Box<dyn Accompanist>> {
-                Ok(Box::new(HarmonyFollow::new(Box::new(|| {
-                    EmbeddedModel::from_bytes(LSTM, LSTM_CONFIG)
-                }))))
-            };
-            show("rules", &run(&rules)?);
+            for (name, weights, config) in RULES {
+                show(name, &run(&|| Ok(rules(weights, config)))?);
+            }
             for (path, (weights, config)) in paths[1..].iter().zip(&models) {
                 let trained = || -> anyhow::Result<Box<dyn Accompanist>> {
                     let model = EmbeddedModel::from_bytes(weights, config)?;

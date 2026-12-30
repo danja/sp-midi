@@ -12,4 +12,5 @@
 * [Following the Input's Style](style.md)
 * [Piano from MAESTRO](piano.md)
 * [Accompaniment: bass, chords and melody](accompany.md)
+* [How the rule-based accompanist works](accompany-rules.md)
 * [Writing Style (danify)](danify.md)
