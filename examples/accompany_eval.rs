@@ -2,7 +2,9 @@
 //! the plugin does it.
 //!
 //!   cargo run --release --example accompany_eval -- data/parts/val \
-//!     [CHECKPOINT...] [--songs N] [--temperature T]
+//!     [CHECKPOINT...] [--songs N] [--temperature T] [--density D] [--lstm]
+//!
+//! --lstm leaves out the rules with the transformer, which take far longer.
 //!
 //! One part of a song is the input, and the output is compared with the song's own
 //! other parts over 8 bars. "live" plays 16 bars of input and scores the last 8,
@@ -168,7 +170,7 @@ fn play(
     input: &Score,
     given: RoleSet,
     seed: u64,
-    temperature: f32,
+    (temperature, density): (f32, f32),
 ) -> anyhow::Result<(Score, Vec<f64>)> {
     let mut band = Band::new(accompanist, mode, given, RoleSet::of(Role::ALL));
     let mut history = InputHistory::new();
@@ -188,7 +190,7 @@ fn play(
             top_p: 0.92,
             repetition_penalty: 1.0,
         },
-        density: 0.0,
+        density,
     };
     let mut rng = StdRng::seed_from_u64(seed);
     let mut notes = Vec::new();
@@ -215,26 +217,41 @@ fn play(
 }
 
 fn main() -> anyhow::Result<()> {
-    let (mut limit, mut temperature) = (200, 0.9);
+    let (mut limit, mut temperature, mut density, mut rows) = (200, 0.9, 0.0, RULES.len());
     let mut paths = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--songs" => limit = args.next().unwrap_or_default().parse()?,
             "--temperature" => temperature = args.next().unwrap_or_default().parse()?,
+            "--density" => density = args.next().unwrap_or_default().parse()?,
+            "--lstm" => rows = 1,
             _ => paths.push(PathBuf::from(arg)),
         }
     }
     anyhow::ensure!(!paths.is_empty(), "give the val directory");
     let songs = songs(&paths[0], limit)?;
-    println!("{} songs, temperature {temperature}", songs.len());
+    println!(
+        "{} songs, temperature {temperature}, density {density}",
+        songs.len()
+    );
     let given = RoleSet::of([Role::Melody]);
-    for (name, weights, config) in RULES {
+    for (name, weights, config) in RULES.into_iter().take(rows) {
         let mut times = Vec::new();
         for song in songs.iter().take(2) {
             let band = rules(weights, config);
             let input = song.only(given);
-            times.extend(play(band, Box::new(Live), &input, given, 0, temperature)?.1);
+            times.extend(
+                play(
+                    band,
+                    Box::new(Live),
+                    &input,
+                    given,
+                    0,
+                    (temperature, density),
+                )?
+                .1,
+            );
         }
         times.sort_by(f64::total_cmp);
         println!(
@@ -331,12 +348,13 @@ fn main() -> anyhow::Result<()> {
                             (looped(&song.only(given)), Box::new(Loop { bars: BARS }))
                         };
                         let seed = index as u64;
-                        let (output, _) = play(make()?, how, &input, given, seed, temperature)?;
+                        let (output, _) =
+                            play(make()?, how, &input, given, seed, (temperature, density))?;
                         Ok(second(&output))
                     })
                     .collect::<anyhow::Result<Vec<_>>>()
             };
-            for (name, weights, config) in RULES {
+            for (name, weights, config) in RULES.into_iter().take(rows) {
                 show(name, &run(&|| Ok(rules(weights, config)))?);
             }
             for (path, (weights, config)) in paths[1..].iter().zip(&models) {

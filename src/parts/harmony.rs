@@ -8,6 +8,7 @@ use rand::rngs::StdRng;
 use super::accompany::{Accompanist, Moment};
 use super::{Role, RoleNote, RoleSet};
 use crate::codec::MusicEventKind;
+use crate::density::{DensityMode, DensityShaping};
 use crate::midi::Note;
 use crate::nn::embedded::EmbeddedModel;
 use crate::runtime::{sample_masked, token_allowed, StreamingDecoder};
@@ -210,6 +211,9 @@ impl Player {
         rng: &mut StdRng,
     ) -> Result<()> {
         let counts = vec![0; self.logits.len()];
+        // As for the plugin's own voices. The shortest gap it asks for is never above
+        // the two beats allowed below.
+        let shaping = DensityShaping::new(moment.style.density, DensityMode::Cap);
         // Rests and notes both move time on, so this ends; a cap is for safety.
         for _ in 0..256 {
             if self.offset + self.decoder.tick() >= end && self.last != SAME_ID {
@@ -220,6 +224,7 @@ impl Player {
             let note = NOTE_ID_START..NOTE_ID_START + NOTE_COUNT;
             let allowed = |id: usize| {
                 token_allowed(last, id)
+                    && shaping.allows(last, id)
                     && id != EOS_ID
                     && (id != SAME_ID || role == Role::Chords && struck.len() < MAX_STRUCK)
                     // Come in on the beat, not after a rest.
@@ -376,6 +381,55 @@ mod tests {
                 assert!(player.offset + player.decoder.tick() >= end, "seed {seed}");
             }
         }
+    }
+
+    #[test]
+    fn density_changes_how_often_a_part_plays() {
+        let load = || {
+            EmbeddedModel::from_bytes(
+                include_bytes!("../../plugin/sp-midi-vst3/assets/melodic-lstm.safetensors"),
+                include_str!("../../plugin/sp-midi-vst3/assets/melodic-lstm.json"),
+            )
+        };
+        let onsets = |density: f32| {
+            let mut rng = rand::SeedableRng::seed_from_u64(1);
+            let mut band = HarmonyFollow::new(Box::new(load));
+            let note = Note {
+                onset: 0,
+                pitch: 72,
+                duration: 48,
+                velocity: 90,
+            };
+            let role = Role::Melody;
+            let melody = |_: i64| vec![RoleNote { role, note }];
+            let mut onsets = Vec::new();
+            for frame in 0..256 {
+                let moment = Moment {
+                    frame,
+                    setup: crate::codec::Setup {
+                        lead: -3,
+                        given: RoleSet::of([Role::Melody]),
+                        wanted: RoleSet::of([Role::Bass]),
+                    },
+                    input: &melody,
+                    style: super::super::accompany::Style {
+                        sampling: Default::default(),
+                        density,
+                    },
+                };
+                for made in band.frame(&moment, &mut rng).unwrap() {
+                    onsets.push(frame as u32 * FRAME_TICKS + made.note.onset);
+                }
+            }
+            onsets
+        };
+        let (sparse, plain, dense) = (onsets(-0.75), onsets(0.0), onsets(1.0));
+        assert!(!sparse.is_empty() && sparse.len() < plain.len());
+        assert!(plain.len() < dense.len());
+        // The shortest gap at -0.75 is a beat.
+        assert!(sparse.windows(2).all(|w| w[1] - w[0] >= 96));
+        // As sparse as it goes, there is still something to play.
+        assert!(!onsets(-1.0).is_empty());
     }
 
     #[test]

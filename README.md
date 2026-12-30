@@ -76,7 +76,8 @@ along and follows your chords a little late. Loop is for a phrase that repeats: 
 Bars to its length, and the plugin listens once through, then plays to it. Say with
 Input Is whether you play the melody, bass or chords. The others come out on their own
 channels: bass on Output Channel, chords on the next, melody on the one after. Part and
-Voice Stack don't matter here. Model picks the melodic model, and both fit equally well
+Voice Stack don't matter here. Model picks the melodic model, and both fit equally well.
+The parts are busier than in real songs, so try Density at -0.35
 ([docs/accompany-rules.md](docs/accompany-rules.md)).
 
 The default Temperature (0.9) and Repetition Penalty (1.08) suit the drum and

@@ -156,7 +156,8 @@ labels.
 Accompany is Off, Live or Loop, with Loop Bars for the length of the loop. Input Is says
 which part you play, and Add Bass, Add Chords and Add Melody pick the others. Bass goes
 out on Output Channel, chords on the next and melody on the one after. Model picks the
-melodic model that plays.
+melodic model that plays, and Density thins the parts out or fills them in: about -0.35 is
+closest to real songs ([accompany-rules.md](accompany-rules.md)).
 
 A DAW that loops moves its position back at the end of the loop. The band plays straight
 through a jump of a whole number of loops (or bars, live), because a restart would make
