@@ -268,9 +268,11 @@ suit periodic data. The candle core makes each a contained change in
 - [x] `src/parts/`: roles, input modes (live, loop), the `Accompanist` interface.
 - [x] Accompanist by rules on the melodic LSTM, as a baseline.
 - [x] Lakh songs with bass, chords and melody, and the `frames` codec.
-- [ ] Trained model (`scripts/train-parts.sh`). Does the right input predict the
-      other parts better than another song's? Does it beat the rules?
-- [ ] In the plugin, live and loop.
+- [x] Trained model (`scripts/train-parts.sh`). The right input lowers the loss by
+      1-2% live and 6-13% in a loop, but it plays worse than the rules. Left out.
+- [x] In the plugin by rules, live and loop.
+- [ ] Try it in Reaper and listen.
+- [ ] Why the trained model goes quiet (39-52% empty bars live).
 - [ ] Drums as a fourth role.
 
 ## Phase 5: plugin
@@ -435,3 +437,7 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-29 (evening): Piano on the browser page, both models, checked in
   headless Chromium at 25 times real time or more. Notes handed over just before
   Stop or a part change no longer hang in the saved MIDI or on a MIDI port.
+- 2026-12-30: Accompany in the plugin, live and loop, by rules on the melodic models
+  (fit 0.42-0.57 live and 0.46-0.62 in a loop, another song's parts 0.24-0.32). A
+  transformer trained on 19,400 Lakh songs hears the input but fits less well
+  (0.30-0.35 and 0.40-0.45) and falls silent, so its weights are left out.

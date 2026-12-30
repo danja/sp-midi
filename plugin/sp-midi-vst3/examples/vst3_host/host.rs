@@ -26,6 +26,10 @@ const RATE: f64 = 48_000.0;
 /// Note-ons out, by pitch.
 static PITCHES: [AtomicU64; 128] = [const { AtomicU64::new(0) }; 128];
 const BLOCK: usize = 512;
+/// Host position of the block being processed, and the note-ons so far as
+/// (position, channel).
+static POSITION: AtomicU64 = AtomicU64::new(0);
+static ONSETS: std::sync::Mutex<Vec<(u64, i16)>> = std::sync::Mutex::new(Vec::new());
 
 /// A fixed list of input notes, or a counter of output notes.
 struct Events {
@@ -48,6 +52,11 @@ impl IEventListTrait for Events {
         if (*e).r#type == Event_::EventTypes_::kNoteOnEvent as u16 {
             let pitch = (*e).__field0.noteOn.pitch.clamp(0, 127) as usize;
             PITCHES[pitch].fetch_add(1, Ordering::Relaxed);
+            let at = POSITION.load(Ordering::Relaxed) + (*e).sampleOffset as u64;
+            ONSETS
+                .lock()
+                .unwrap()
+                .push((at, (*e).__field0.noteOn.channel));
         }
         kResultOk
     }
@@ -259,6 +268,7 @@ impl Host {
         out_bus.__field0.channelBuffers32 = out_ptrs.as_mut_ptr();
 
         let beats = self.position as f64 / RATE * 2.0;
+        POSITION.store(self.position as u64, Ordering::Relaxed);
         let mut context: ProcessContext = std::mem::zeroed();
         use ProcessContext_::StatesAndFlags_::*;
         context.state =
@@ -494,6 +504,49 @@ pub fn main() {
                     host.block(2, 2, false, vec![]);
                 }
                 assert!(host.notes > 0, "no notes from the piano part");
+            }
+            // Accompany, with a two-bar melody that the host loops over by moving
+            // its position back. LIVE=1 plays along, LSTM=1 plays the
+            // LSTM instead of the transformer.
+            "accompany" => {
+                let live = std::env::var("LIVE").is_ok();
+                host.set_param("Accompany", if live { 0.5 } else { 1.0 });
+                host.set_param("Loop Bars", 1.0 / 15.0);
+                if std::env::var("LSTM").is_ok() {
+                    host.set_param("Model", 1.0);
+                }
+                let line = [72, 76, 79, 76, 74, 77, 81, 77];
+                let loop_blocks = 192_000 / BLOCK as i64;
+                for pass in 0..4 {
+                    ONSETS.lock().unwrap().clear();
+                    host.position = 0;
+                    for _ in 0..loop_blocks {
+                        let mut played = Vec::new();
+                        for offset in 0..BLOCK as i64 {
+                            let sample = host.position + offset;
+                            let pitch = line[(sample / 24_000) as usize % 8];
+                            let mut event = match sample % 24_000 {
+                                0 => note(pitch),
+                                20_000 => note_off(pitch, 0),
+                                _ => continue,
+                            };
+                            event.sampleOffset = offset as i32;
+                            played.push(event);
+                        }
+                        host.block(2, 2, false, played);
+                        std::thread::sleep(block_time);
+                    }
+                    let onsets = ONSETS.lock().unwrap();
+                    let mut line = format!("pass {pass}:");
+                    for channel in 0..3 {
+                        let on = || onsets.iter().filter(|onset| onset.1 == channel);
+                        let first = on().map(|onset| onset.0).min();
+                        let ms = first.map_or(0.0, |at| at as f64 / RATE * 1000.0);
+                        line += &format!(" ch{} {} (first {ms:.0} ms)", channel + 1, on().count());
+                    }
+                    println!("{line}");
+                }
+                assert!(host.notes > 0, "no accompaniment");
             }
             // A render the host announces, as fast as it will go.
             "render" => {

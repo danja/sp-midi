@@ -82,4 +82,16 @@ tried in a host; the Linux build is tested in Reaper.""" ;
     trn:parameter [ rdfs:label "Input Channel" ; trn:symbol "input_channel" ; trn:range "1-16" ;
                     rdfs:comment "Channel that host notes are read from. Default 1." ] ;
     trn:parameter [ rdfs:label "Output Channel" ; trn:symbol "output_channel" ; trn:range "1-16" ;
-                    rdfs:comment "Channel of the first voice; stacked voices use the next ones, wrapping after 16. Default 1." ] .
+                    rdfs:comment "Channel of the first voice; stacked voices use the next ones, wrapping after 16. With Accompany, bass is on this channel, chords on the next and melody on the one after. Default 1." ] ;
+    trn:parameter [ rdfs:label "Accompany" ; trn:symbol "accompany" ; trn:range "Off, Live, Loop" ;
+                    rdfs:comment "Play the other parts to what comes in on the input channel, in place of the voices. It works out the chord and key, and keeps the melodic model picked by Model to notes that fit. Live plays along and guesses where the input is going; Loop listens to the loop once and then knows it. Default Off." ] ;
+    trn:parameter [ rdfs:label "Loop Bars" ; trn:symbol "loop_bars" ; trn:range "1-16" ;
+                    rdfs:comment "Length of the loop played in, for Accompany on Loop. Default 4." ] ;
+    trn:parameter [ rdfs:label "Input Is" ; trn:symbol "input_role" ; trn:range "Melody, Bass, Chords" ;
+                    rdfs:comment "Which part the input is. Default Melody." ] ;
+    trn:parameter [ rdfs:label "Add Bass" ; trn:symbol "add_bass" ; trn:range "Off, On" ;
+                    rdfs:comment "Accompany with a bass, unless that is the input. Default on." ] ;
+    trn:parameter [ rdfs:label "Add Chords" ; trn:symbol "add_chords" ; trn:range "Off, On" ;
+                    rdfs:comment "Accompany with chords, unless that is the input. Default on." ] ;
+    trn:parameter [ rdfs:label "Add Melody" ; trn:symbol "add_melody" ; trn:range "Off, On" ;
+                    rdfs:comment "Accompany with a melody, unless that is the input. Default on." ] .

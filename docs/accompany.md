@@ -106,3 +106,59 @@ fell behind and its notes were lost: with a melody or bass as input, 22-24% of b
 the added parts were empty with the transformer playing live, and 9% with the LSTM.
 Chords now stop at five different notes, no part is silent for a bar live, and
 the transformer takes 9 ms for half a beat in place of 97.
+
+## The trained model
+
+`scripts/train-parts.sh` trains a transformer with 1.24 million parameters, 512 tokens
+of context and 4 time heads for 60,000 steps, about 3.7 hours on the GPU. It learned to
+listen. `examples/parts_loss.rs` scores the same made-up notes of 200 held-out songs
+twice, after the song's own input and after another song's. The gain is the difference
+in loss per token, with its standard error.
+
+| mode | input | own input | another song's | gain | songs where its own is better |
+|---|---|---|---|---|---|
+| live | melody | 0.858 | 0.867 | 0.009 (0.001) | 70% |
+| live | bass | 0.980 | 0.989 | 0.009 (0.001) | 76% |
+| live | chords | 1.050 | 1.072 | 0.022 (0.003) | 85% |
+| loop | melody | 0.848 | 0.899 | 0.052 (0.004) | 92% |
+| loop | bass | 0.945 | 1.038 | 0.093 (0.005) | 97% |
+| loop | chords | 1.014 | 1.169 | 0.155 (0.007) | 98% |
+
+Live, where it has to guess a beat and more ahead, the input is worth only 1-2% of the
+loss. In a loop it is worth 6-13%. `sp-midi evaluate` can't show this: it draws
+different windows from the two sets, and the noise is larger than the gain.
+
+Playing, it loses to the rules everywhere, over the same 200 songs as above:
+
+| mode | input | fit, trained | fit, rules (LSTM) | clash, trained | clash, rules | empty bars, trained | empty, rules |
+|---|---|---|---|---|---|---|---|
+| live | melody | 0.35 | 0.52 | 8.1% | 5.1% | 39% | 0% |
+| live | bass | 0.32 | 0.57 | 9.8% | 5.2% | 52% | 0% |
+| live | chords | 0.30 | 0.42 | 7.8% | 5.5% | 44% | 0% |
+| loop | melody | 0.45 | 0.58 | 7.4% | 2.6% | 15% | 1% |
+| loop | bass | 0.44 | 0.62 | 7.2% | 3.2% | 28% | 0% |
+| loop | chords | 0.40 | 0.46 | 6.7% | 4.8% | 24% | 0% |
+
+Real parts are empty in 4-7% of bars, so the trained model falls silent far too often.
+A song where it plays nothing counts as a fit of 0, which is part of the gap but not all
+of it: its notes clash more as well. When it does play in a loop, it keeps closer to
+the real number of notes than the rules do. Fit went up by only 0.01-0.06 between steps
+30,000 and 60,000, and down by 0.02 live with chords as input (the first check was on 60
+songs), so more steps alone don't look like the answer.
+
+So the plugin has the rules only, and the trained weights aren't in the repository.
+`ModelAccompanist` stays in the library for the next attempt. Not tried yet: finding out
+why it goes quiet, limiting its notes to the chord as the rules do, and better melody
+labels.
+
+## In the plugin
+
+Accompany is Off, Live or Loop, with Loop Bars for the length of the loop. Input Is says
+which part you play, and Add Bass, Add Chords and Add Melody pick the others. Bass goes
+out on Output Channel, chords on the next and melody on the one after. Model picks the
+melodic model that plays.
+
+A DAW that loops moves its position back at the end of the loop. The band plays straight
+through a jump of a whole number of loops (or bars, live), because a restart would make
+the first beat late. `scripts/host-test.sh` covers this with its `accompany` scenario. It
+hasn't been tried in a DAW, and nobody has listened to it yet.

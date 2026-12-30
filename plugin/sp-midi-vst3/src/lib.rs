@@ -6,6 +6,7 @@
 //! contains non-`Send` function objects. Only the lock-free event ring and a few
 //! atomics cross the thread boundary, so `process()` never allocates or blocks.
 
+use accompany::{AccompanyMode, Companion, InputRole};
 use egui::{Align2, Color32, FontId, Margin, RichText, Sense, Vec2};
 use nice_plug::context::gui::{GuiContext, ParamSetter};
 use nice_plug::context::PluginApi;
@@ -21,6 +22,7 @@ use rand::SeedableRng;
 use sp_midi::density::{DensityMode, DensityShaping};
 use sp_midi::follow::{input_prompt, InputHistory, BAR};
 use sp_midi::nn::embedded::{Carry, EmbeddedModel};
+use sp_midi::parts::accompany::Style;
 use sp_midi::play::{PlayDecoder, PlayFormat};
 use sp_midi::runtime::{MusicEvent, MusicEventKind, SamplingOptions};
 use sp_midi::tokens::{BOS_ID, EOS_ID, VOCAB_SIZE};
@@ -45,6 +47,8 @@ macro_rules! asset {
         )
     };
 }
+
+mod accompany;
 
 /// What the embedded checkpoint was trained on.
 #[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
@@ -197,7 +201,7 @@ fn playhead_tick(sample: u64, anchor_samples: i64, samples_per_tick: f64) -> u64
         .round() as u64
 }
 
-const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(900.0, 560.0);
+const MIN_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(1180.0, 560.0);
 const INITIAL_ZOOM_FACTOR: f32 = 1.0;
 const RESIZE_HINT: ResizeHint = ResizeHint::resizable().with_min_logical_size(MIN_WINDOW_SIZE);
 
@@ -525,6 +529,35 @@ struct PluginParams {
     lookahead: FloatParam,
     #[id = "seed"]
     seed: IntParam,
+    /// Play the other parts to what comes in, in place of the voices.
+    #[id = "accompany"]
+    accompany: EnumParam<AccompanyMode>,
+    #[id = "loop_bars"]
+    loop_bars: IntParam,
+    #[id = "input_role"]
+    input_role: EnumParam<InputRole>,
+    #[id = "add_bass"]
+    add_bass: BoolParam,
+    #[id = "add_chords"]
+    add_chords: BoolParam,
+    #[id = "add_melody"]
+    add_melody: BoolParam,
+}
+
+impl PluginParams {
+    fn accompany_setting(&self) -> accompany::Setting {
+        accompany::Setting {
+            mode: self.accompany.value(),
+            loop_bars: self.loop_bars.value().max(1) as u32,
+            model: self.model.value(),
+            input: self.input_role.value(),
+            add: [
+                self.add_bass.value(),
+                self.add_chords.value(),
+                self.add_melody.value(),
+            ],
+        }
+    }
 }
 
 impl Default for PluginParams {
@@ -615,6 +648,12 @@ impl Default for PluginParams {
             .with_unit(" s")
             .with_value_to_string(formatters::v2s_f32_rounded(2)),
             seed: IntParam::new("Seed", 42, IntRange::Linear { min: 0, max: 9999 }),
+            accompany: EnumParam::new("Accompany", AccompanyMode::Off),
+            loop_bars: IntParam::new("Loop Bars", 4, IntRange::Linear { min: 1, max: 16 }),
+            input_role: EnumParam::new("Input Is", InputRole::Melody),
+            add_bass: BoolParam::new("Add Bass", true),
+            add_chords: BoolParam::new("Add Chords", true),
+            add_melody: BoolParam::new("Add Melody", true),
         }
     }
 }
@@ -691,6 +730,23 @@ fn seed_streams(format: &PlayFormat, streams: &mut [StreamState], seed_note: Opt
         let continue_from = stream.global_tick();
         stream.prompt = stream.restart(format, if index == 0 { seed_note } else { None });
         stream.tick_offset.set(continue_from);
+    }
+}
+
+/// The band for a setting, or `None` when Accompany is off or can't load.
+fn load_companion(setting: accompany::Setting) -> Option<Companion> {
+    Companion::new(setting).unwrap_or_else(|error| {
+        eprintln!("sp-midi: could not load the accompanist: {error:#}");
+        None
+    })
+}
+
+/// The bar the host's song is in, from 0. A session's tick 0 is its start.
+fn song_bar(shared: &Shared) -> u64 {
+    if shared.sync_active.load(Ordering::SeqCst) {
+        (load_f64(&shared.bar_start_beats) / 4.0).round().max(0.0) as u64
+    } else {
+        0
     }
 }
 
@@ -830,6 +886,8 @@ fn generation_worker(
     // The audio thread reads the ring in order and stops at the first event
     // not yet due, so an event pushed ahead of an earlier one delays it.
     let mut held: Vec<PendingEvent> = Vec::new();
+    let mut accompany = params.accompany_setting();
+    let mut companion = load_companion(accompany);
 
     restart_session(
         &shared,
@@ -841,6 +899,9 @@ fn generation_worker(
         params.lookahead.value(),
         None,
     );
+    if let Some(companion) = &mut companion {
+        companion.restart(song_bar(&shared));
+    }
 
     while !shared.stop.load(Ordering::SeqCst) {
         let new_seed = params.seed.value() as u64;
@@ -874,6 +935,12 @@ fn generation_worker(
             }
         }
 
+        let accompany_changed = params.accompany_setting() != accompany;
+        if accompany_changed {
+            accompany = params.accompany_setting();
+            companion = load_companion(accompany);
+        }
+
         let control = shared.control.load(Ordering::SeqCst);
         let control_changed = control != last_control;
         if control_changed {
@@ -895,7 +962,8 @@ fn generation_worker(
             let velocity = shared.trigger_velocity.load(Ordering::SeqCst);
             (pitch != NO_TRIGGER).then_some((pitch, velocity))
         };
-        if seed_changed || voices_changed || revision_changed || model_changed {
+        if seed_changed || voices_changed || revision_changed || model_changed || accompany_changed
+        {
             restart_session(
                 &shared,
                 &format,
@@ -909,6 +977,9 @@ fn generation_worker(
             // The new session has a new tick timeline.
             input.clear();
             held.clear();
+            if let Some(companion) = &mut companion {
+                companion.restart(song_bar(&shared));
+            }
         } else if control_changed && !following {
             // A host NoteOn seeds the next chunk but must not throw away notes
             // already queued for the current one.
@@ -940,7 +1011,14 @@ fn generation_worker(
         // session are on another timeline and are dropped.
         let session = shared.generation.load(Ordering::SeqCst);
         while let Some(event) = shared.input.pop() {
-            if !follow || event.generation != session {
+            if event.generation != session {
+                continue;
+            }
+            if let Some(companion) = &mut companion {
+                companion.note(event.tick, event.key, event.velocity);
+                continue;
+            }
+            if !follow {
                 continue;
             }
             if event.velocity > 0 {
@@ -951,7 +1029,11 @@ fn generation_worker(
         }
         let heard = shared.heard_tick.load(Ordering::Acquire);
         let mut from_input = false;
-        if follow && heard >= 0 && shared.heard_generation.load(Ordering::Acquire) == session {
+        if companion.is_none()
+            && follow
+            && heard >= 0
+            && shared.heard_generation.load(Ordering::Acquire) == session
+        {
             let heard = heard as u64;
             let bars = params.follow_bars.value().clamp(1, 4) as u32;
             input.forget_before(heard.saturating_sub(8 * BAR));
@@ -971,7 +1053,8 @@ fn generation_worker(
             }
         }
 
-        if shared.following.swap(from_input, Ordering::Relaxed) != from_input {
+        if companion.is_none() && shared.following.swap(from_input, Ordering::Relaxed) != from_input
+        {
             eprintln!(
                 "sp-midi: {}",
                 if from_input {
@@ -1005,9 +1088,78 @@ fn generation_worker(
         let mut next_generated: Vec<Vec<usize>> = Vec::with_capacity(streams.len());
         let aborted = Cell::new(false);
 
+        if let Some(companion) = &mut companion {
+            let listening = !companion.is_playing();
+            let heard_now = if shared.heard_generation.load(Ordering::Acquire) == session {
+                heard.max(0) as u64
+            } else {
+                0
+            };
+            let bpm = if shared.sync_active.load(Ordering::SeqCst) {
+                load_f64(&shared.tempo) as f32
+            } else {
+                params.tempo.value()
+            };
+            let lookahead = lookahead_samples(sample_rate, params.lookahead.value()) as f64
+                / samples_per_tick(sample_rate, bpm);
+            let style = Style {
+                sampling,
+                density: params.density.value(),
+            };
+            match companion.next(heard_now, lookahead.ceil() as u64, style, &mut rng) {
+                Ok(notes) => {
+                    for timed in notes {
+                        let voice = timed.note.role as u8;
+                        let note = timed.note.note;
+                        let id = next_voice;
+                        next_voice = next_voice.wrapping_add(1);
+                        let chosen = f32::from(note.velocity) / 127.0;
+                        let velocity =
+                            sp_midi::runtime::note_velocity(chosen, velocity, model_velocity);
+                        let mut push = |tick, kind| {
+                            pending.push(PendingEvent {
+                                stream_id,
+                                tick,
+                                voice,
+                                kind,
+                            })
+                        };
+                        push(
+                            timed.tick,
+                            RingEventKind::NoteOn {
+                                key: note.pitch,
+                                velocity,
+                                voice: id,
+                            },
+                        );
+                        push(
+                            timed.tick + u64::from(note.duration),
+                            RingEventKind::NoteOff {
+                                key: note.pitch,
+                                voice: id,
+                            },
+                        );
+                    }
+                }
+                Err(error) => eprintln!("sp-midi: accompanying failed: {error:#}"),
+            }
+            if listening && companion.is_playing() {
+                eprintln!("sp-midi: accompanying");
+            }
+            shared
+                .following
+                .store(companion.is_playing(), Ordering::Relaxed);
+        }
+
         // Each stacked voice gets its own model call and decoder. Their events
         // are converted to the shared tick timeline before being merged.
-        for (voice_index, stream) in streams.iter().enumerate() {
+        // With an accompanist they rest.
+        let voices = if companion.is_some() {
+            0
+        } else {
+            streams.len()
+        };
+        for (voice_index, stream) in streams.iter().take(voices).enumerate() {
             // A voice already past the target waits for the others. Without
             // this a voice that rests a lot runs bars ahead of the rest.
             if stream.global_tick() as i64 > target_tick {
@@ -1174,11 +1326,15 @@ fn generation_worker(
         held.extend(pending);
         release_struck_keys(&mut held);
         held.sort_by_key(|event| (event.tick, event.voice));
-        let through = streams
-            .iter()
-            .map(|stream| stream.global_tick())
-            .min()
-            .unwrap_or(0);
+        let through = match &companion {
+            // Notes for this tick on are still to be made up.
+            Some(companion) => companion.tick().saturating_sub(1),
+            None => streams
+                .iter()
+                .map(|stream| stream.global_tick())
+                .min()
+                .unwrap_or(0),
+        };
         let ready = held.partition_point(|event| event.tick <= through);
         let mut enqueued = true;
         for event in held.drain(..ready) {
@@ -1224,11 +1380,6 @@ fn generation_worker(
             && !shared.stop.load(Ordering::SeqCst)
             && shared.generation.load(Ordering::SeqCst) == base_generation
         {
-            let through = streams
-                .iter()
-                .map(|stream| stream.global_tick())
-                .min()
-                .unwrap_or(0);
             shared
                 .generated_through
                 .fetch_max(through as i64, Ordering::SeqCst);
@@ -1454,7 +1605,7 @@ fn status_strip(ui: &mut egui::Ui, shared: &Shared) {
                 RichText::new(format!(
                     "{voices} voices · stream {stream}{}",
                     if shared.following.load(Ordering::Relaxed) {
-                        " · following input"
+                        " · with the input"
                     } else {
                         ""
                     }
@@ -1526,8 +1677,8 @@ impl NiceEguiApp for SpMidiEditor {
                     "free-running tempo; 96 ticks per quarter"
                 };
 
-                ui.columns(3, |columns| {
-                    let [clock, model, play] = columns else {
+                ui.columns(4, |columns| {
+                    let [clock, model, play, band] = columns else {
                         return;
                     };
 
@@ -1723,6 +1874,63 @@ impl NiceEguiApp for SpMidiEditor {
                         "Lookahead",
                         "scheduling buffer ahead of playback",
                     );
+
+                    section_label(band, "ACCOMPANY");
+                    choice_menu(
+                        band,
+                        &setter,
+                        &self.params.accompany,
+                        (
+                            "Accompany",
+                            match self.params.accompany.value() {
+                                AccompanyMode::Off => "play other parts to go with the input",
+                                AccompanyMode::Live => "plays along, guessing where you're going",
+                                AccompanyMode::Loop => "listens to the loop once, then plays to it",
+                            },
+                        ),
+                        (&AccompanyMode::ALL, AccompanyMode::label),
+                    );
+                    param_row(
+                        band,
+                        &setter,
+                        &self.params.loop_bars,
+                        "Loop Bars",
+                        "length of the loop you play, for Loop",
+                    );
+                    choice_menu(
+                        band,
+                        &setter,
+                        &self.params.input_role,
+                        ("Input Is", "the part you play, on Input Channel"),
+                        (&InputRole::ALL, InputRole::label),
+                    );
+                    band.add_space(6.0);
+                    toggle_card(
+                        band,
+                        &setter,
+                        &self.params.add_bass,
+                        "Add Bass",
+                        "on Output Channel",
+                        ACCENT,
+                    );
+                    band.add_space(5.0);
+                    toggle_card(
+                        band,
+                        &setter,
+                        &self.params.add_chords,
+                        "Add Chords",
+                        "one channel up from Output Channel",
+                        ACCENT,
+                    );
+                    band.add_space(5.0);
+                    toggle_card(
+                        band,
+                        &setter,
+                        &self.params.add_melody,
+                        "Add Melody",
+                        "two channels up; the part you play is never added",
+                        ACCENT,
+                    );
                 });
             });
     }
@@ -1766,6 +1974,10 @@ pub struct SpMidiVst3 {
     render_generation: u64,
     /// The host has set its offline processing mode.
     host_offline: bool,
+    /// Samples the stream is ahead of the host's position, from loops the
+    /// accompanist played straight through. A new stream starts it at 0.
+    loop_shift: i64,
+    last_block_beats: f64,
     /// Notes played in during this block, `(timing, key, velocity)`, held
     /// until the block's tick timeline is known. Velocity 0 is a note-off.
     input_block: [(u32, u8, u8); INPUT_PER_BLOCK],
@@ -1805,6 +2017,8 @@ impl Default for SpMidiVst3 {
             render_origin: None,
             render_generation: 0,
             host_offline: false,
+            loop_shift: 0,
+            last_block_beats: 0.0,
             input_block: [(0, 0, 0); INPUT_PER_BLOCK],
             input_block_len: 0,
             editor_state: EguiEditorState::from_size(MIN_WINDOW_SIZE, INITIAL_ZOOM_FACTOR),
@@ -1830,6 +2044,9 @@ impl SpMidiVst3 {
                 &mut self.active_voices,
                 self.last_output_channel,
             );
+            if shared_stream != self.active_stream {
+                self.loop_shift = 0;
+            }
             self.active_stream = shared_stream;
             self.active_voice_count = shared_voices;
         }
@@ -2111,7 +2328,9 @@ impl Plugin for SpMidiVst3 {
         let output_base = channel_number(self.params.output_channel.value());
         let output_channel = Channel::Number(output_base);
         let gate = self.params.velocity_gate.value();
-        let follow_input = self.params.follow_input.value();
+        let accompany = self.params.accompany_setting().period();
+        // Accompany listens to the same notes as Follow Input.
+        let follow_input = self.params.follow_input.value() || accompany.is_some();
         self.input_block_len = 0;
 
         // Retrieving or changing a channel must not leave notes ringing on the
@@ -2219,9 +2438,25 @@ impl Plugin for SpMidiVst3 {
         if let Some(samples) = pos_samples {
             self.shared.pos_samples.store(samples, Ordering::SeqCst);
         }
+        // A DAW looping over what the band plays along with: carry straight on, as a
+        // restart would make every first beat late.
+        let block_beats =
+            samples as f64 / f64::from(self.sample_rate) * tempo.unwrap_or(120.0) / 60.0;
+        let jumped = match (accompany, self.transport_last_beats, beats) {
+            (Some(period), Some(last), Some(now)) if sync_active && host_playing && !offline => {
+                accompany::seamless_jump(now - last - self.last_block_beats, period, block_beats)
+            }
+            _ => None,
+        };
+        self.last_block_beats = block_beats;
+        if let Some(beats) = jumped {
+            let samples_per_beat = f64::from(self.sample_rate) * 60.0 / tempo.unwrap_or(120.0);
+            self.loop_shift -= (beats * samples_per_beat).round() as i64;
+        }
         // Render detection must not look like a transport start: the generator
         // keeps its current stream and tick timeline into the render.
         if sync_active
+            && jumped.is_none()
             && transport_restarted(
                 self.transport_was_sync,
                 self.transport_was_playing,
@@ -2345,7 +2580,8 @@ impl Plugin for SpMidiVst3 {
             self.render_origin = None;
             self.render_playhead = 0;
             let start = if sync_active {
-                let host_start = self.shared.pos_samples.load(Ordering::Acquire).max(0) as u64;
+                let position = self.shared.pos_samples.load(Ordering::Acquire);
+                let host_start = position.saturating_add(self.loop_shift).max(0) as u64;
                 self.playhead = host_start + samples as u64;
                 host_start
             } else {
@@ -2494,7 +2730,7 @@ mod tests {
             .collect();
         ids.sort_unstable();
         symbols.sort_unstable();
-        assert_eq!(ids.len(), 24);
+        assert_eq!(ids.len(), 30);
         assert_eq!(ids, symbols);
     }
 

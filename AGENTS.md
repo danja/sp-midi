@@ -90,7 +90,8 @@ src/
   codec/           token formats: event (v3), metric (bar/beat/slot) and performance (free timing,
                    overlapping notes, docs/piano.md) and frames (given and made-up parts), Vocab, Grammar
   parts/           accompaniment (docs/accompany.md): roles, labelling and data, input modes (mode.rs),
-                   accompanists behind one trait (harmony.rs by rules, model.rs trained), Band
+                   accompanists behind one trait (harmony.rs by rules, model.rs trained), Band;
+                   the plugin side is src/accompany.rs there
   augment.rs       transposed and stretched copies at extraction (--variants)
   runtime.rs       shared with the plugin: grammar mask, sampler, streaming decoder
   session.rs       one generated part chunk by chunk on a tick timeline (used by wasm/)

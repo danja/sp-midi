@@ -71,6 +71,14 @@ two of them can be in different keys. For drums and a melody together, put the
 plugin on two tracks. They share the DAW's tempo and bars but don't listen to
 each other.
 
+To add parts to what you play, send your MIDI to the plugin and set Accompany. Live plays
+along and follows your chords a little late. Loop is for a phrase that repeats: set Loop
+Bars to its length, and the plugin listens once through, then plays to it. Say with
+Input Is whether you play the melody, bass or chords. The others come out on their own
+channels: bass on Output Channel, chords on the next, melody on the one after. Part and
+Voice Stack don't matter here. Model picks the melodic model, and both fit equally well
+([docs/accompany-rules.md](docs/accompany-rules.md)).
+
 The default Temperature (0.9) and Repetition Penalty (1.08) suit the drum and
 melodic models. Both
 drum models repeat enough already: at Temperature 0.8 and Repetition Penalty
@@ -101,6 +109,10 @@ drum models repeat enough already: at Temperature 0.8 and Repetition Penalty
 | Lookahead | 0.35 s | how far ahead of playback notes are generated |
 | Velocity Gate | 1 | ignore incoming notes softer than this |
 | Seed | 42 | change it for a different performance |
+| Accompany | Off | Live or Loop: play other parts to go with the input |
+| Loop Bars | 4 | 1-16, the length of the loop for Loop |
+| Input Is | Melody | the part you play: Melody, Bass or Chords |
+| Add Bass, Add Chords, Add Melody | on | which parts to add; the one you play is left out |
 
 ## How it works
 
@@ -185,9 +197,9 @@ and every control in more detail.
 The design notes and experiment write-ups are indexed in
 [docs/index.md](docs/index.md): token formats in `docs/codecs.md`, model
 cores in `docs/model-core.md`, density in `docs/density.md`, and the plugin
-runtime in `docs/runtime.md`. Adding bass, chords or a melody to what you play is in
-progress: [docs/accompany.md](docs/accompany.md) has the design, and
-[docs/accompany-rules.md](docs/accompany-rules.md) explains how the rule-based version works. The plan with its progress log is
+runtime in `docs/runtime.md`. Accompany is described in
+[docs/accompany.md](docs/accompany.md), and
+[docs/accompany-rules.md](docs/accompany-rules.md) explains how it picks its notes. The plan with its progress log is
 [improve-plan.md](improve-plan.md), and [commands.md](commands.md) lists what
 to run next. AI assistants should start with [AGENTS.md](AGENTS.md). Tools that read plugin descriptions should start with [README.agents.md](README.agents.md), which points to the Turtle profile in `plugin/sp-midi-vst3/profile.ttl`. Docs
 follow [docs/danify.md](docs/danify.md).
