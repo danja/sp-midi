@@ -84,12 +84,13 @@ melodic LSTM play, limited to notes that fit. It needs no training of its own.
 |---|---|---|---|---|---|
 | | melody | the real parts | 0.99 | 1.00 | 4.0% |
 | | melody | another song's | 0.30 | 0.51 | 15.6% |
-| live | melody | rules | 0.51 | 0.81 | 5.3% |
-| live | bass | rules | 0.55 | 0.82 | 5.7% |
-| live | chords | rules | 0.42 | 0.77 | 6.3% |
-| loop | melody | rules | 0.57 | 0.86 | 2.4% |
-| loop | bass | rules | 0.62 | 0.90 | 3.1% |
-| loop | chords | rules | 0.45 | 0.82 | 5.2% |
+| live | melody | rules | 0.52 | 0.81 | 4.9% |
+| live | bass | rules | 0.56 | 0.83 | 4.8% |
+| live | chords | rules | 0.42 | 0.79 | 5.5% |
+| loop | melody | rules | 0.57 | 0.85 | 2.6% |
+| loop | bass | rules | 0.61 | 0.89 | 3.3% |
+| loop | chords | rules | 0.46 | 0.85 | 4.8% |
 
-Knowing what comes next is worth 0.03-0.07 in fit. The rules play more notes
-than the real parts do: 7 bass notes a bar against 4.3, and 8 melody notes against 4.4.
+Knowing what comes next is worth 0.04-0.05 in fit. The rules play more bass and
+melody than the real parts do: 6 bass notes a bar against 4.3, and 6 melody notes against
+4.4.

@@ -215,6 +215,8 @@ impl Player {
                 token_allowed(last, id)
                     && id != EOS_ID
                     && (id != SAME_ID || role == Role::Chords)
+                    // Come in on the beat, not after a rest.
+                    && (last != BOS_ID || note.contains(&id))
                     && (!note.contains(&id) || fits(role, (id - note.start) as u8, harmony))
                     // Nothing longer than a bar, for the next chord's sake.
                     && DURATION_TICKS

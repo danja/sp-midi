@@ -115,6 +115,13 @@ impl InputHistory {
         out
     }
 
+    /// End every note still held.
+    pub fn release_all(&mut self, tick: u64) {
+        for note in self.notes.iter_mut().filter(|note| note.end.is_none()) {
+            note.end = Some(tick.max(note.onset + 1));
+        }
+    }
+
     /// When the earliest note kept was struck.
     pub fn first_onset(&self) -> Option<u64> {
         self.notes.first().map(|note| note.onset)
