@@ -12,6 +12,7 @@ use sp_midi::midi::ChannelFilter;
 use sp_midi::model::{LrSchedule, ModelConfig};
 use sp_midi::nn::device::DeviceChoice;
 use sp_midi::nn::{Activation, Core};
+use sp_midi::parts::dataset::{prepare, PartsOptions};
 use sp_midi::train::{evaluate_loss, train, EvaluateOptions, TrainOptions};
 use std::path::PathBuf;
 
@@ -90,6 +91,24 @@ enum Command {
         /// + slot when the beat changes (beat-sub), or every beat (beat-sub-dense).
         #[arg(long, value_enum, default_value_t = PositionStyle::BeatSubDense)]
         positions: PositionStyle,
+    },
+    /// Songs with a bass, chords and a melody, as streams where some parts are
+    /// given and the others are to be predicted (docs/accompany.md).
+    ExtractParts {
+        #[arg(long, default_value = "data/full/inventory.txt")]
+        manifest: PathBuf,
+        /// Gets train-tokens, val-tokens and val/, which must not exist yet.
+        #[arg(long, default_value = "data/parts")]
+        output: PathBuf,
+        /// Songs to keep after duplicates are gone; 0 for all.
+        #[arg(long, default_value_t = 0)]
+        max_songs: usize,
+        /// Streams per training song, each in its own key with its own given
+        /// parts and timing.
+        #[arg(long, default_value_t = 3)]
+        variants: usize,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
     },
     /// Musical metrics (density, grid share, polyphony, bar repetition) for
     /// token files or directories, e.g. training data vs generated samples.
@@ -327,6 +346,21 @@ fn main() -> Result<()> {
             println!("Token streams: {}", output_dir.display());
             println!("Errors: {}", errors.display());
             println!("Summary: {}", summary.display());
+        }
+        Command::ExtractParts {
+            manifest,
+            output,
+            max_songs,
+            variants,
+            seed,
+        } => {
+            let options = PartsOptions {
+                max_songs,
+                variants,
+                seed,
+                ..PartsOptions::default()
+            };
+            println!("{:#?}", prepare(&manifest, &output, &options)?);
         }
         Command::Validate { output_dir } => {
             let (files, notes) = validate_streams(&output_dir)?;

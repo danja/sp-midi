@@ -21,7 +21,7 @@
 
 use anyhow::{ensure, Context, Result};
 use candle_core::{DType, Device, Module, Tensor};
-use candle_nn::{loss::cross_entropy, Init, Linear, VarBuilder, VarMap};
+use candle_nn::{Init, Linear, VarBuilder, VarMap};
 use std::fs;
 use std::path::Path;
 
@@ -257,11 +257,7 @@ impl CandleTrainable for LstmLm {
         batch: usize,
     ) -> Result<Tensor> {
         let logits = self.forward(&self.ids(inputs, batch)?)?;
-        let targets = self.ids(targets, batch)?.flatten_all()?;
-        Ok(cross_entropy(
-            &logits.reshape(((), self.config.vocab_size))?,
-            &targets,
-        )?)
+        candle_train::next_token_loss(&logits, targets, self.config.vocab_size)
     }
 }
 

@@ -263,6 +263,16 @@ suit periodic data. The candle core makes each a contained change in
 - [x] Plugin and `session.rs` through the `Codec` interface, then a Piano part.
 - [x] Piano checkpoints in the repo as `piano-*`, CC BY-NC-SA 4.0 (README).
 
+## Phase 4c: accompaniment (`docs/accompany.md`)
+
+- [x] `src/parts/`: roles, input modes (live, loop), the `Accompanist` interface.
+- [x] Accompanist by rules on the melodic LSTM, as a baseline.
+- [x] Lakh songs with bass, chords and melody, and the `frames` codec.
+- [ ] Trained model (`scripts/train-parts.sh`). Does the right input predict the
+      other parts better than another song's? Does it beat the rules?
+- [ ] In the plugin, live and loop.
+- [ ] Drums as a fourth role.
+
 ## Phase 5: plugin
 
 - [ ] Fix the Reaper crash (open: needs the panic log; editor `unwrap` on

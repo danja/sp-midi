@@ -115,6 +115,30 @@ impl InputHistory {
         out
     }
 
+    /// When the earliest note kept was struck.
+    pub fn first_onset(&self) -> Option<u64> {
+        self.notes.first().map(|note| note.onset)
+    }
+
+    /// Notes struck in `from..to`, with onsets from `from`. Ones still held are cut
+    /// at `heard`.
+    pub fn between(&self, from: u64, to: u64, heard: u64) -> Vec<Note> {
+        let struck = |note: &&Held| (from..to).contains(&note.onset);
+        let mut notes: Vec<Note> = self
+            .notes
+            .iter()
+            .filter(struck)
+            .map(|note| Note {
+                onset: (note.onset - from) as u32,
+                pitch: note.pitch,
+                duration: (note.end.unwrap_or(heard).max(note.onset + 1) - note.onset) as u32,
+                velocity: note.velocity,
+            })
+            .collect();
+        notes.sort_by_key(|note| (note.onset, note.pitch));
+        notes
+    }
+
     /// Forget notes that ended before `tick`.
     pub fn forget_before(&mut self, tick: u64) {
         self.notes

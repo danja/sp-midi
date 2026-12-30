@@ -54,6 +54,15 @@ impl EmbeddedModel {
         }
     }
 
+    /// Token by token, for the cores that can.
+    pub fn incremental(&mut self) -> Option<&mut dyn IncrementalModel> {
+        match self {
+            Self::Femto(..) => None,
+            Self::Lstm(model) => Some(model),
+            Self::Transformer(model) => Some(model.as_mut()),
+        }
+    }
+
     /// A short name for status text.
     pub fn label(&self) -> &'static str {
         match self {

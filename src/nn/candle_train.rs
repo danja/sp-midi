@@ -5,6 +5,7 @@
 
 use anyhow::{bail, ensure, Result};
 use candle_core::{Device, Tensor, Var};
+use candle_nn::loss::cross_entropy;
 use candle_nn::{AdamW, Optimizer, ParamsAdamW};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -41,6 +42,69 @@ pub trait CandleTrainable: Sized {
     }
 }
 
+/// A target training should not learn from ([`crate::codec::Codec::scored`]).
+pub(crate) const NOT_SCORED: usize = usize::MAX;
+
+/// Mean cross-entropy of `(windows, time, vocab)` logits over the targets that
+/// are scored. Without any [`NOT_SCORED`] it is over all of them.
+pub(crate) fn next_token_loss(logits: &Tensor, targets: &[usize], vocab: usize) -> Result<Tensor> {
+    let mut logits = logits.reshape(((), vocab))?;
+    let device = logits.device().clone();
+    let scored = |target: &usize| *target != NOT_SCORED;
+    if !targets.iter().all(scored) {
+        let rows: Vec<u32> = (0u32..)
+            .zip(targets)
+            .filter_map(|(row, target)| scored(target).then_some(row))
+            .collect();
+        if rows.is_empty() {
+            return Ok((logits.sum_all()? * 0.0)?);
+        }
+        let count = rows.len();
+        logits = logits.index_select(&Tensor::from_vec(rows, count, &device)?, 0)?;
+    }
+    let targets: Vec<u32> = targets
+        .iter()
+        .filter(|target| scored(target))
+        .map(|&target| target as u32)
+        .collect();
+    let count = targets.len();
+    Ok(cross_entropy(
+        &logits,
+        &Tensor::from_vec(targets, count, &device)?,
+    )?)
+}
+
+/// Which tokens of the dataset are scored; empty if all are.
+fn dataset_scored(config: &ModelConfig, dataset: &[u16]) -> Result<Vec<bool>> {
+    let codec = config.codec()?;
+    if codec.scored(&[]).is_none() {
+        return Ok(Vec::new());
+    }
+    let tokens: Vec<usize> = dataset.iter().map(|&token| usize::from(token)).collect();
+    Ok(codec.scored(&tokens).unwrap_or_default())
+}
+
+/// Random windows with the targets that aren't scored marked.
+fn scored_windows<R: Rng>(
+    data: (&[u16], &[u64], &[bool]),
+    batch: usize,
+    context: usize,
+    rng: &mut R,
+) -> (Vec<usize>, Vec<u64>, Vec<usize>) {
+    let (dataset, ticks, scored) = data;
+    let (inputs, input_ticks, mut targets, starts) = windows(dataset, ticks, batch, context, rng);
+    if !scored.is_empty() {
+        for (row, start) in targets.chunks_mut(context).zip(starts) {
+            for (offset, target) in row.iter_mut().enumerate() {
+                if !scored[(start + offset + 1) % dataset.len()] {
+                    *target = NOT_SCORED;
+                }
+            }
+        }
+    }
+    (inputs, input_ticks, targets)
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct TrainState {
     step: usize,
@@ -62,8 +126,8 @@ fn dataset_ticks(config: &ModelConfig, dataset: &[u16]) -> Result<Vec<u64>> {
     ))
 }
 
-/// Random windows of `context + 1` tokens (wrapping at the end), as femtoGPT
-/// samples them, with the song time of each input token.
+/// [`windows`] without their starts.
+#[cfg(test)]
 pub(crate) fn sample_windows<R: Rng>(
     dataset: &[u16],
     ticks: &[u64],
@@ -71,11 +135,26 @@ pub(crate) fn sample_windows<R: Rng>(
     context: usize,
     rng: &mut R,
 ) -> (Vec<usize>, Vec<u64>, Vec<usize>) {
+    let (inputs, ticks, targets, _) = windows(dataset, ticks, batch, context, rng);
+    (inputs, ticks, targets)
+}
+
+/// Random windows of `context + 1` tokens (wrapping at the end), as femtoGPT
+/// samples them, with the song time of each input token and where they start.
+fn windows<R: Rng>(
+    dataset: &[u16],
+    ticks: &[u64],
+    batch: usize,
+    context: usize,
+    rng: &mut R,
+) -> (Vec<usize>, Vec<u64>, Vec<usize>, Vec<usize>) {
+    let mut starts = Vec::with_capacity(batch);
     let mut inputs = Vec::with_capacity(batch * context);
     let mut input_ticks = Vec::with_capacity(batch * context);
     let mut targets = Vec::with_capacity(batch * context);
     for _ in 0..batch {
         let start = rng.gen_range(0..dataset.len());
+        starts.push(start);
         for offset in 0..context {
             let index = (start + offset) % dataset.len();
             inputs.push(usize::from(dataset[index]));
@@ -83,7 +162,7 @@ pub(crate) fn sample_windows<R: Rng>(
             targets.push(usize::from(dataset[(index + 1) % dataset.len()]));
         }
     }
-    (inputs, input_ticks, targets)
+    (inputs, input_ticks, targets, starts)
 }
 
 /// Train (or resume) a candle-based model. Resuming restores weights and the
@@ -105,7 +184,8 @@ pub fn train<M: CandleTrainable>(config: &ModelConfig, options: &TrainOptions) -
         dataset.len() > config.num_tokens,
         "not enough tokens to train on"
     );
-    let dataset_ticks = dataset_ticks(&config, &dataset)?;
+    let dataset_ticks = dataset_ticks(config, &dataset)?;
+    let scored = dataset_scored(config, &dataset)?;
 
     let mut model = M::create(config, &device)?;
     let mut state = TrainState::default();
@@ -159,9 +239,8 @@ pub fn train<M: CandleTrainable>(config: &ModelConfig, options: &TrainOptions) -
     for _ in 0..options.steps {
         let started = Instant::now();
         optimizer.set_learning_rate(f64::from(options.schedule.rate(state.step)));
-        let (inputs, ticks, targets) = sample_windows(
-            &dataset,
-            &dataset_ticks,
+        let (inputs, ticks, targets) = scored_windows(
+            (&dataset, &dataset_ticks, &scored),
             options.batch_size,
             config.num_tokens,
             &mut rng,
@@ -198,11 +277,11 @@ pub fn evaluate_loss<M: CandleTrainable>(options: &EvaluateOptions) -> Result<()
         &ShardOptions::default(),
     )?;
     let dataset_ticks = dataset_ticks(&config, &dataset)?;
+    let scored = dataset_scored(&config, &dataset)?;
     let mut rng = StdRng::seed_from_u64(0xe7a1);
     for step in 1..=options.steps {
-        let (inputs, ticks, targets) = sample_windows(
-            &dataset,
-            &dataset_ticks,
+        let (inputs, ticks, targets) = scored_windows(
+            (&dataset, &dataset_ticks, &scored),
             options.batch_size,
             config.num_tokens,
             &mut rng,
@@ -211,6 +290,37 @@ pub fn evaluate_loss<M: CandleTrainable>(options: &EvaluateOptions) -> Result<()
         println!("Step: {step} Loss: {}", loss.to_scalar::<f32>()?);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unscored_targets_leave_the_loss_alone() {
+        let logits = [0.5f32, 1.0, -1.0, 9.0, 0.0, 2.0, 0.1, 0.2, 0.3];
+        let all = Tensor::new(&logits, &Device::Cpu).unwrap();
+        let kept: Vec<f32> = [&logits[..3], &logits[6..]].concat();
+        let kept = Tensor::new(kept, &Device::Cpu).unwrap();
+        let loss = |logits: &Tensor, targets: &[usize]| {
+            let loss = next_token_loss(logits, targets, 3).unwrap();
+            loss.to_scalar::<f32>().unwrap()
+        };
+        assert_eq!(loss(&all, &[1, NOT_SCORED, 2]), loss(&kept, &[1, 2]));
+        assert_eq!(loss(&all, &[NOT_SCORED; 3]), 0.0);
+    }
+
+    #[test]
+    fn windows_mark_the_tokens_that_are_not_scored() {
+        let dataset: Vec<u16> = (0..50).collect();
+        let scored: Vec<bool> = dataset.iter().map(|token| token % 3 == 0).collect();
+        let mut rng = StdRng::seed_from_u64(2);
+        let (inputs, _, targets) = scored_windows((&dataset, &[], &scored), 4, 20, &mut rng);
+        for (input, target) in inputs.into_iter().zip(targets) {
+            let next = (input + 1) % 50;
+            assert_eq!(target, if next % 3 == 0 { next } else { NOT_SCORED });
+        }
+    }
 }
 
 /// These need an NVIDIA card: `cargo test --release --features cuda`.

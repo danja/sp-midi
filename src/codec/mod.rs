@@ -10,12 +10,14 @@
 //! stream decoder, so a codec cannot disagree with itself about what is valid.
 
 mod event;
+mod frames;
 mod metric;
 mod performance;
 mod pitch_map;
 mod vocab;
 
 pub use event::EventCodec;
+pub use frames::{FramesCodec, FramesDecoder, FramesSpec, Setup};
 pub use metric::{MetricCodec, MetricSpec, PositionStyle};
 pub use performance::{PerformanceCodec, PerformanceSpec};
 pub use pitch_map::PitchMap;
@@ -85,6 +87,12 @@ pub trait Codec: Send + Sync {
     /// Ticks `token` moves time on, for codecs with tokens that only do that.
     /// Density works on these in live playing.
     fn time_shift(&self, _token: usize) -> Option<u32> {
+        None
+    }
+
+    /// Which tokens training should learn to predict, for codecs where some of a
+    /// stream is input. `None` means all of them.
+    fn scored(&self, _tokens: &[usize]) -> Option<Vec<bool>> {
         None
     }
 
@@ -187,6 +195,8 @@ pub enum CodecSpec {
     Metric(MetricSpec),
     /// Time shifts and overlapping notes, for played music.
     Performance(PerformanceSpec),
+    /// Several parts, some given and the others made up to go with them.
+    Frames(FramesSpec),
 }
 
 impl Default for CodecSpec {
@@ -203,6 +213,7 @@ impl CodecSpec {
             Self::Event { drum_lengths } => Box::new(EventCodec::new(*drum_lengths)),
             Self::Metric(spec) => Box::new(MetricCodec::new(spec.clone())?),
             Self::Performance(spec) => Box::new(PerformanceCodec::new(spec.clone())?),
+            Self::Frames(spec) => Box::new(FramesCodec::new(spec.clone())?),
         })
     }
 
@@ -212,6 +223,7 @@ impl CodecSpec {
             Self::Event { .. } => 3,
             Self::Metric(_) => metric::VERSION,
             Self::Performance(_) => performance::VERSION,
+            Self::Frames(_) => frames::VERSION,
         }
     }
 
@@ -222,6 +234,7 @@ impl CodecSpec {
             (Self::Event { .. }, Self::Event { .. }) => true,
             (Self::Metric(a), Self::Metric(b)) => a == b,
             (Self::Performance(a), Self::Performance(b)) => a == b,
+            (Self::Frames(a), Self::Frames(b)) => a == b,
             _ => false,
         }
     }

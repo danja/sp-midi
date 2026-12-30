@@ -12,7 +12,7 @@
 
 use anyhow::{ensure, Context, Result};
 use candle_core::{DType, Device, Module, Tensor, D};
-use candle_nn::{loss::cross_entropy, ops::softmax, Init, Linear, VarBuilder, VarMap};
+use candle_nn::{ops::softmax, Init, Linear, VarBuilder, VarMap};
 use std::fs;
 use std::path::Path;
 
@@ -453,9 +453,7 @@ impl CandleGpt {
     ) -> Result<Tensor> {
         let ids = self.ids(inputs, batch)?;
         let logits = self.forward(&ids, ticks, 0, false)?;
-        let vocab = self.config.vocab_size;
-        let targets = self.ids(targets, batch)?.flatten_all()?;
-        Ok(cross_entropy(&logits.reshape(((), vocab))?, &targets)?)
+        candle_train::next_token_loss(&logits, targets, self.config.vocab_size)
     }
 }
 
