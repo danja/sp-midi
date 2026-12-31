@@ -13,7 +13,7 @@ Linux and tested in Reaper. The Windows and macOS builds come from CI and haven'
 been tried in a DAW yet. There's also a browser version, the same
 models compiled to WebAssembly, at https://danja.github.io/sp-midi/.
 
-![sp-midi architecture: training with the CLI, the live plugin, and the two plugin models](docs/architecture.svg)
+![sp-midi architecture: training with the CLI, the live plugin, and the plugin's models](docs/architecture.svg)
 
 ## Getting the plugin
 

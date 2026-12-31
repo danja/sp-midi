@@ -15,8 +15,8 @@ crate-type = ["cdylib", "lib"]
 anyhow = "1"
 egui = { version = "0.37.0", features = ["default_fonts"] }
 rand = "0.8.5"
-# Without the candle core (on by default for the CLI): the plugin embeds a
-# femtoGPT checkpoint and stays light to build.
+# Without the candle core (on by default for the CLI): the plugin runs its
+# models in plain Rust and stays light to build.
 sp-midi = { path = "../..", default-features = false }
 # nice-plug 0.4.2 with the fixes in vendor/nice-plug/SP-MIDI-PATCHES.md, see
 # [patch.crates-io] below.

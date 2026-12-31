@@ -11,7 +11,7 @@ term goal is real-time generation inside a plugin, as stated in
 
 `sp-midi generate` takes:
 
-* `--checkpoint`: a trained checkpoint of either core. The matching `.json`
+* `--checkpoint`: a trained checkpoint of any core. The matching `.json`
   sidecar supplies the hyperparameters, token format and core.
 * `--prompt`: a canonical token string from [tokenizer.md](tokenizer.md)
   (default `<BOS>`).
@@ -29,14 +29,13 @@ compared.
 
 1. Load and validate checkpoint metadata: hyperparameter and vocabulary
    versions must match.
-2. Encode the prompt into `Vec<usize>`; reject unknown symbols.
-3. Call `infer_with_sampler` with a grammar-aware top-k/top-p sampler. The
-   sampler masks tokens that would break the `N V D` / `R D` grammar and applies
-   a repetition penalty. Streaming at this boundary is deliberate: the same
-   callback can later feed a plugin or audio thread rather than a file writer.
-4. Repair the raw token IDs into valid `N V D` / `R D` events as a safety net,
-   decode to event arrays, map quantized ticks/velocities back to MIDI, and write
-   the file.
+2. Encode the prompt into token IDs with the checkpoint's token format; reject
+   unknown symbols.
+3. Generate token by token with a grammar-aware top-k/top-p sampler. The sampler
+   masks tokens that would break the format's grammar and applies a repetition
+   penalty.
+4. Decode to notes, map quantized ticks/velocities back to MIDI, and write the
+   file.
 
 ## Quality checks
 
@@ -73,10 +72,13 @@ This writes both `sample.tok` and `sample.mid`. The MIDI is a single track at
 96 PPQ, built with `midly`'s `Smf` writer and verified by re-parsing it in a
 unit test.
 
-Both the CLI and the live plugin use the vendored femtoGPT fork's
-`infer_with_sampler` with the same grammar mask, top-k/top-p, and repetition
-penalty. `repair_tokens` remains as a safety net, but the grammar mask makes
-most invalid pairs impossible.
+The CLI and the plugin share the sampling code in `src/runtime.rs` (`sample_masked`)
+for every model core, with the same grammar mask, top-k/top-p and repetition
+penalty.
+
+The rest of this page, from here to the open questions, is a record of the first
+femtoGPT models, which the plugin no longer uses. [model.md](model.md) describes the
+current ones and [model-core.md](model-core.md) has their measurements.
 
 ## Evaluation of the `dev-1500` samples
 
@@ -136,7 +138,7 @@ emitted nothing but rests. Values above 1 could exceed the total probability mas
 and trigger an upstream `panic!()`.
 
 The CLI and training in-run samples now use normal softmax temperature with
-grammar-aware top-k/top-p sampling via `infer_with_sampler`. The historical
+grammar-aware top-k/top-p sampling. The historical
 sections below keep their original CDF-cutoff results for comparison.
 
 From the `dev5-7500` best checkpoint (step 7,482), raising temperature fixes
@@ -153,8 +155,8 @@ the rest collapse:
 These are still short, repetitive fragments rather than music, but the low-
 temperature pathology was largely a parameter-interpretation mistake. Proper
 top-k/top-p or grammar-constrained sampling requires access to raw logits;
-that is now available through the local `infer_with_sampler` fork used by the
-plugin.
+the local femtoGPT fork added that with `infer_with_sampler`, and the later cores
+have it anyway.
 
 The 10k-file model (`dev10-15000`, best checkpoint) kept the higher-temperature
 note density while improving variety:
@@ -204,19 +206,17 @@ distinct-pitch counts were 5/11/2 for the 50k model versus 16/22/5 for the 25k
 model, with the 50k model producing one 40-pitch run. In short, cross-entropy
 improved reliably, but sample diversity did not.
 
-For that reason the live plugin in [runtime.md](runtime.md) still embeds the
-25k checkpoint. To swap it, export the 50k weights with
-`sp-midi strip-checkpoint` and rebuild; the transport is checkpoint-independent.
-The plugin now also offers `Density` and `Voice Stack` as post-processing /
-layering controls, which make the output perceptibly fuller without changing the
-model; they do not create new pitches or fix repetition. Grammar-constrained
+For that reason the plugin in [runtime.md](runtime.md) kept the 25k checkpoint at the
+time. It also got `Density` and `Voice Stack` as post-processing /
+layering controls, which made the output perceptibly fuller without changing the
+model; they did not create new pitches or fix repetition. Grammar-constrained
 sampling or a different loss remains the real fix for collapse, not simply more
 data. The plugin now uses grammar-masked top-k/top-p sampling with a modest
 repetition penalty; the CLI's legacy CDF-cutoff results below remain unchanged.
 
 ## Size and real-time performance
 
-The small production model (all dev runs) has **218,259 parameters**: ~0.83 MB
+The model in all these runs has **218,259 parameters**: ~0.83 MB
 of f32 weights, a 2.6 MB checkpoint because AdamW's momentum/velocity tensors
 are serialized with it, and a 2.4 MB release binary. Generation peaks at
 **~19 MB RSS**; the model is tiny by modern standards.
@@ -248,7 +248,5 @@ effect; engine optimisation options are catalogued in [runtime.md](runtime.md).
 * Stop conditions: `<EOS>`, token count, or both.
 * Whether the shared grammar-aware sampler settings should be tuned per
   checkpoint, or exposed as presets.
-* Whether the repetition penalty and nucleus settings improve musicality enough
-  to justify replacing the 25k checkpoint.
 * Real-time delivery via an RTP-MIDI server and VST3 client. See the
   investigation note in [runtime.md](runtime.md).

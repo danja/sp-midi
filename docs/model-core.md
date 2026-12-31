@@ -17,13 +17,14 @@ pub trait IncrementalModel: LanguageModel {   // token-by-token, for streaming
 }
 ```
 
-`generate` and `evaluate` load either core from the checkpoint's config
+`generate` and `evaluate` load any of the three cores from the checkpoint's config
 (`"core": "femto" | "candle" | "lstm"`). `Windowed<M>` turns any `LanguageModel` into an
 `IncrementalModel` by recomputing the last window. That's how femtoGPT runs.
 
-## femto (default)
+## femto (default for `sp-midi train`)
 
-The vendored femtoGPT: fixed sinusoidal positions, `.bin` checkpoints. No
+The vendored femtoGPT, the first core. The plugin used it until 11 December 2026.
+Fixed sinusoidal positions, `.bin` checkpoints. No
 cache, so every token recomputes the whole window.
 
 ## candle (default cargo feature `candle`)
@@ -112,8 +113,8 @@ Sampled at penalty 1.0 and temperature 0.8; 8 samples × 896 tokens each.
 - These samples exposed a grammar gap: the event grammar allowed `<BOS>`
   almost anywhere, and models sampled `<BOS> <BOS> <EOS> <BOS> ...`. Fixed:
   `<BOS>` only after `<EOS>`, `<EOS>` never straight after `<BOS>`. The plugin
-  uses the same grammar. Not yet done: the
-plugin still embeds femtoGPT, and dropout is ignored (it's 0 in all runs).
+  uses the same grammar. Dropout is
+  ignored (it's 0 in all runs).
 
 ## Periodic inductive bias (Lakh sample, event format, candle, 10000 steps)
 
@@ -342,15 +343,18 @@ cargo run --release --example core_latency -- \
 `push` and `step` are the same code (push wraps step); the spread between
 their rows is timing noise. The LSTM is about 8 times faster than the cached
 candle transformer and 100 times faster than the windowed femtoGPT the plugin
-runs now. Its cost doesn't grow with position, and candle's multithreading
+ran then. Its cost doesn't grow with position, and candle's multithreading
 makes the transformer slower at this size, which matters in a plugin. The
-stripped femtoGPT asset in `plugin/sp-midi-vst3/assets/` can't be timed this
+stripped femtoGPT file in `plugin/sp-midi-vst3/assets/` can't be timed this
 way because `FemtoModel::load` expects a full training checkpoint; a 2000-step
 femto checkpoint of the same shape stands in for it.
 
 ### For the plugin
 
-An LSTM looks like the easiest route off femtoGPT. `LstmCpu::from_bytes`
+This was written while the plugin still ran femtoGPT. "Four models for the plugin"
+below is where that ended.
+
+An LSTM looked like the easiest route off femtoGPT. `LstmCpu::from_bytes`
 takes the safetensors bytes and the config, so the plugin can embed a
 checkpoint with `include_bytes!` as it does now, without pulling candle in.
 At about 85 µs a token, a bar at the data's density (about 3.6 tokens per
@@ -358,13 +362,13 @@ note, so about 65 tokens) costs about 6 ms of one core, and the cost per token i
 rather than ahead in a buffer. The state is a few KB, so saving it to branch
 or rewind is cheap.
 
-The plugin now has a Model menu with Transformer (the femtoGPT asset) and LSTM
+The plugin got a Model menu with Transformer (the femtoGPT file) and LSTM
 (`assets/lstm.safetensors`, the seed-42 run on merged drums, 840 KB). Both go through
 `nn::embedded::EmbeddedModel`, which loads either from bytes and gives them
 femtoGPT's `infer_with_sampler` conventions, so the worker loop, sampler and
-decoder are shared. Switching restarts the voices. The LSTM still gets its
-last 64 tokens as a prompt each chunk from a zero state, like femtoGPT;
-keeping its state across chunks would save that work but isn't done yet.
+decoder are shared. Switching restarts the voices. The LSTM got its
+last 64 tokens as a prompt each chunk from a zero state, like femtoGPT. Since
+19 December Keep State carries the state across chunks instead.
 
 That makes the plugin's output differ from `sp-midi generate`, which lets the
 LSTM state run on. `examples/plugin_eval.rs` measures models through

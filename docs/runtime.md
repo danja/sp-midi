@@ -6,27 +6,26 @@ investigation.
 
 ## Motivation
 
-The generation benchmarks in [generative.md](generative.md) show the small
-model producing ~66 tokens/s at ~15 ms/token with ~19 MB RSS, i.e. 2-7× faster
-than playback. Throughput is no longer the blocker; the remaining gap between
-a checkpoint and a playable instrument is a real-time transport and a host
+The generation benchmarks in [generative.md](generative.md) showed the first small
+femtoGPT model producing ~66 tokens/s at ~15 ms/token with ~19 MB RSS, i.e. 2-7× faster
+than playback. Throughput wasn't the blocker; the remaining gap between
+a checkpoint and a playable instrument was a real-time transport and a host
 integration. The first implementation takes the simpler path: a self-contained
 plugin with an embedded checkpoint, so there is no network or session setup.
 The server design below is kept for the multi-client/shared-control case.
 
 ## Implemented: self-contained VST3/CLAP plugin
 
-`plugin/sp-midi-vst3` is a nice-plug plugin that embeds a checkpoint
-(`plugin/sp-midi-vst3/assets/model.bin`) with `include_bytes!` and generates
-MIDI notes continuously. The checked-in asset is currently a tiny v2 smoke
-checkpoint for build/test compatibility; regenerate a production asset with
-`sp-midi strip-checkpoint --input <run>/best.bin --output
-plugin/sp-midi-vst3/assets/model.bin` (and matching `.json`).
+`plugin/sp-midi-vst3` is a nice-plug plugin that embeds six
+trained models from `plugin/sp-midi-vst3/assets/` with `include_bytes!` and generates
+MIDI notes continuously. Part (Drums, Melodic or Piano) and Model (Transformer or
+LSTM) pick one, see [model.md](model.md). `scripts/install-models.sh` copies newly
+trained ones in. `model.bin` in the same directory is an old femtoGPT checkpoint that
+only the library's tests still load.
 
-* `src/runtime.rs` in the main crate loads a `TrainingState` from bytes without
-  optimizer state and provides a streaming `N V D` / `R D` decoder. The vendored
-  femtoGPT fork adds `infer_with_sampler` while keeping the legacy `infer`
-  callback path, so both CLI and plugin build from this repository alone.
+* `src/nn/embedded.rs` in the main crate loads a model from bytes and runs it in
+  plain Rust, without candle. `src/play.rs` supplies the sampler and the streaming
+  decoder for the model's token format.
 * The model is built and owned entirely on a background thread. Only a lock-free
   SPSC ring and atomics cross the thread boundary, so `process()` never
   allocates. The generator is pull-based: each block publishes the tick it will
@@ -86,7 +85,7 @@ plugin/sp-midi-vst3/assets/model.bin` (and matching `.json`).
 * Engine controls: tempo (40-240 BPM, free-running only), softmax `Temperature`
   (0.1-1.5 T, default 0.9), `Top K` (0-`VOCAB_SIZE`, default 40; 0 = off), `Top P`
   (0-1, default 0.92; 1 = off), `Repetition Penalty` (1-1.5, default 1.08),
-  generated-note velocity (0-1), `Density` (0-1, default 0), chunk size
+  generated-note velocity (0-1), `Density` (-1 to 1, default 0), chunk size
   (16-128 tokens), lookahead (0.05-1 s), incoming velocity gate (0-127)
   and RNG seed (0-9999). The plugin samples from the
   model's raw logits (`src/runtime.rs`): PAD and grammar-invalid
@@ -94,8 +93,8 @@ plugin/sp-midi-vst3/assets/model.bin` (and matching `.json`).
   the sorted candidates are filtered by top-k and nucleus mass. The CLI uses
   the same sampler. `Density = 0` plays the model's own density. Higher values
   cap note and rest lengths while sampling, from half a bar at 0.25 down to a
-  16th at 1, so the model itself plays more often (see
-  [density.md](density.md)). It adds no model calls. The earlier pentatonic
+  16th at 1, so the model itself plays more often, and values below 0 make it play
+  less (see [density.md](density.md)). It adds no model calls. The earlier pentatonic
   gap filler is gone.
 * Chunks are decoded, converted to the shared tick timeline, sorted by
   `(tick, voice)` and pushed to the ring only as needed to satisfy the audio
@@ -118,10 +117,7 @@ cargo test --release --manifest-path plugin/sp-midi-vst3/Cargo.toml
 plugin/sp-midi-vst3/target/release/sp-midi-vst3 --backend dummy
 ```
 
-With the egui editor and `nice-plug-egui` dependencies, the release `.so` and
-standalone binary are roughly 11-13 MB including the embedded checkpoint. A
-stripped inference-only checkpoint is much smaller than a training checkpoint
-because it omits AdamW moments/velocity.
+The release `.so` is about 30 MB on Linux, of which the six models are 18 MB.
 
 **Validation so far:** plugin tests cover the SPSC ring, channel mapping/wildcard
 input, voice-stack channel wrapping, density pass-through/gap filling, BBT
@@ -132,24 +128,19 @@ scheduling and MIDI output; those runs are not DAW transport tests and predate
 the v2 vocabulary/velocity change. No DAW was available for host-compatibility
 or real BBT-sync testing.
 
-**Checkpoint choice:** prior v1 experiments favored the 25k checkpoint over the
-lower-loss 50k checkpoint for musical diversity (see
-[generative.md](generative.md)). Vocab v2 is incompatible with those checkpoints.
-The currently embedded asset is a tiny v2 smoke checkpoint for build/test only;
-select and embed a trained v2 checkpoint after full-run evaluation.
+**Checkpoint choice:** [model-core.md](model-core.md) has the measurements behind the
+drum and melodic models and [piano.md](piano.md) those behind the piano ones.
 
 **No installation was needed on this machine:** Rust 1.100.1 satisfies
 nice-plug's MSRV (1.88), JACK and ALSA libraries are present, and the local
 nice-plug checkout builds. A DAW is optional; `jack_midi_dump` was used for
-verification. The plugin's `Cargo.toml` points at the local
-`nice-plug` and `nice-plug-egui` checkouts under
-`/home/danny/github/nice-plug/crates/`; edit those paths if the checkout moves.
+verification. The plugin builds against the patched nice-plug in `vendor/nice-plug`.
 
 ## Proposed future architecture: RTP-MIDI server + client
 
 ```text
 sp-midi serve (Rust, background thread)
-  checkpoint + RNG  ──> GPT::infer(per-token callback)
+  checkpoint + RNG  ──> infer_with_sampler(per-token callback)
         token pairs ──> streaming decoder ──> scheduled note-on/off
                                       │
                                       └──> RTP-MIDI sender (UDP)
@@ -222,17 +213,20 @@ RFC 6295 defines a MIDI payload format, not a general RPC channel.
   generated velocity. `repair_tokens` is batch-oriented today; a streaming
   grammar-aware decoder is needed so incomplete tails are not dropped while
   generating.
-* `GPT::infer` already exposes a per-token callback and the vendored
-  `GPT::infer_with_sampler` also exposes raw logits, so no further femtoGPT
-  change is needed for streaming or sampling. The fixed 64-token context means
-  long-term structure beyond ~32 events will still be weak until model quality
-  improves.
+* `EmbeddedModel::infer_with_sampler` has a per-token callback and gives the sampler
+  raw logits, so streaming and sampling need no model changes. Most of the models
+  were trained on 64 to 128 tokens, so they have little long-term structure. The
+  drum and piano transformers were trained on 256.
 
 ## Model-engine performance options
 
-The current engine is already fast enough on this CPU (i7-3770, 8 cores, AVX
-but no AVX2/FMA), but there are several levers if lower latency or a smaller
-client is needed:
+These notes are about femtoGPT, when the plugin ran it at about 15 ms a token. The
+plugin has since moved to the LSTM and a transformer with a key-value cache, both in
+plain Rust: [model-core.md](model-core.md) has their timings.
+
+The engine was already fast enough on that CPU (i7-3770, 8 cores, AVX
+but no AVX2/FMA), but there were several levers if lower latency or a smaller
+client was needed:
 
 | Technique | Expected gain | Cost / risk |
 | --- | --- | --- |
@@ -253,23 +247,24 @@ any build flag.
 
 ## Is a self-contained VST3 viable?
 
-Size-wise, yes, comfortably. Measured data points:
+Yes, and it's what the plugin is now. These were the estimates made beforehand, with
+femtoGPT. Size-wise it looked comfortable:
 
 * The minimal `nice-plug` VST3 example (`midi_inverter`) builds to a **1.3 MB**
   release `cdylib` on this machine.
-* The current `sp-midi` CLI binary is **2.4 MB** including femtoGPT, `midly`,
+* The `sp-midi` CLI binary was **2.4 MB** including femtoGPT, `midly`,
   the tokenizer, and the CLI framework; a plugin can reuse most of that code.
-* Model weights are 218,259 × 4 bytes ≈ **0.83 MB**. The 2.6 MB training
+* Model weights were 218,259 × 4 bytes ≈ **0.83 MB**. The 2.6 MB training
   checkpoint includes AdamW moments/velocity; an inference-only checkpoint
   (strip `OptimizerState`) would be ~0.85 MB and could be embedded with
   `include_bytes!`.
 
-That pre-GUI estimate suggested **2-4 MB**; the current egui editor brings the
-release bundle to ~11 MB (and the standalone binary to ~13 MB), still far below
+That pre-GUI estimate suggested **2-4 MB**; the egui editor brought the
+release bundle to ~11 MB, and the six models to about 30 MB, still below
 typical commercial VST3 bundles (tens to hundreds of MB). Size is not the reason
 to prefer a server.
 
-The real viability questions are runtime ones: generating at ~15 ms/token on a
+The real viability questions were runtime ones: generating at ~15 ms/token on a
 background thread uses a sizable fraction of one core if run flat out, so the
 plugin should pace generation to the note rate and keep the audio callback
 lock-free; `(note, duration)` pairs need a streaming decoder; and every plugin
@@ -302,7 +297,3 @@ Musical quality remains the limiting factor either way.
 * Do we need multiple clients and shared session state, or one local client?
 * Nice-plug (Rust, ISC) or JUCE (C++, GPL/commercial) for the VST3 client?
 * License-compatible RTP implementation, or keep the runtime local-only?
-* Is latency best attacked with compiler flags, a parallel matmul fork, or a
-  smaller retrained model? (Quantization alone does not speed up f32 compute.)
-* Does the runtime target stay on this AVX-only CPU, or move to newer hardware
-  where int8/f16 or OpenCL becomes attractive?

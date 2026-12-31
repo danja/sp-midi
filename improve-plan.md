@@ -3,7 +3,9 @@
 Goal: better grooves and phrases from a model small enough to run in a plugin,
 reached through small, separately testable modules rather than one rewrite.
 
-## Where we are (December 2026)
+## Where we started (9 December 2026)
+
+[docs/model.md](docs/model.md) describes the models as they are now.
 
 - femtoGPT (vendored): pre-norm transformer, fixed sinusoidal positions, causal
   attention, GELU MLP, AdamW, CPU-only.

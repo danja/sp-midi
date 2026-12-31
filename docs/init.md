@@ -1,5 +1,9 @@
 # Stochastic Parrot for MIDI
 
+This is the plan the project started from, kept as it was. The plugin exists now, and
+its models are transformers and LSTMs of our own rather than femtoGPT:
+[model.md](model.md) describes them and [runtime.md](runtime.md) the plugin.
+
 This is the project initialization information. A lot is to be decided, but the first step will be to create guiding documentation in the files listed in [index.md](index.md). These should be considered living documents, expected to be revised many times as the project progresses.
 
 [sp-midi](https://github.com/danja/sp-midi) will be a toolkit for exploring the use of a tiny transformer model. A hypothetical goal is to create a generative model that is small and performative enough to be wrapped in a VST plugin and used live at runtime. This is of doubtful feasibility, but useful to view as an objective.

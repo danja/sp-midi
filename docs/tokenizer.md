@@ -31,7 +31,7 @@ construction in [init.md](init.md):
 * Keep the full MIDI pitch range 0..127 and quantize MIDI velocity 1..127 into
   8 bins (`V0..V7`). With 128 notes, 8 velocities, 26 duration buckets, rest,
   the same-onset prefix `S` and three specials, the vocabulary is 167 symbols,
-  small enough for femtoGPT's embedding table.
+  small enough for a tiny model's embedding table.
 * Emit **one stream per non-empty track**, not one merged stream per song.
   Tracks with no notes are dropped. This keeps polyphony within a track
   well-defined; merging across instruments remains an open question.
@@ -84,6 +84,10 @@ a checkpoint will be invalid if the vocabulary/config version differs.
 
 ## Integration with femtoGPT
 
+This is how the event format was fitted to femtoGPT, the first model core. The token
+formats now sit behind the `Codec` trait ([codecs.md](codecs.md)), which every core
+uses.
+
 femtoGPT's `Tokenizer` trait is `vocab_size()`, `tokenize(&str) -> Vec<usize>`,
 `untokenize(&[usize]) -> String`. Its `SimpleTokenizer` derives the vocabulary
 from corpus characters, so it is unsuitable here. Implement a local
@@ -103,9 +107,10 @@ Invariants to test:
 ## Current implementation
 
 `src/tokens.rs` provides `encode_stream(&[Note])` and `decode_stream(&str)`, the
-166-symbol `vocabulary()`, velocity quantization, and `quantize_duration()`.
-`VOCAB_VERSION` is 2 in `src/model.rs`; v1 `N D` checkpoints/token streams are
-incompatible with v2 `N V D` streams.
+167-symbol `vocabulary()`, velocity quantization, and `quantize_duration()`.
+`VOCAB_VERSION` is 3 in `src/model.rs`. V1 wrote notes as `N D`, v2 as `N V D`, and
+v3 added the same-onset prefix `S`. Checkpoints and token streams from different
+versions can't be mixed.
 
 `cargo run --release -- validate` decodes every emitted stream. Decoded timing
 and velocity are approximate because durations and velocities were quantized, so

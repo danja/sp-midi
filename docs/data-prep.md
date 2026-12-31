@@ -11,7 +11,7 @@ corrupt files.
 ## Decisions
 
 * Implementation language is **Rust**, for parsing throughput and to share a
-  toolchain with femtoGPT (see [model.md](model.md)).
+  toolchain with the models (see [model.md](model.md)).
 * Use [`midly`](https://crates.io/crates/midly) 0.5.3 for MIDI parsing (and
   later writing in [generative.md](generative.md)). It is fast, handles SMF
   edge cases, and offers both a lenient mode and a `strict` feature. Enable

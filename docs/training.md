@@ -22,7 +22,7 @@ boundary.
 
 ## Training loop baseline
 
-Start from femtoGPT's own defaults:
+The first runs started from femtoGPT's own defaults:
 
 * Optimizer: `AdamW`.
 * Learning rate: linear warmup (100 steps) to 1e-3, then linear decay to 1e-5
@@ -70,9 +70,8 @@ atomically as `model.bin` plus `model.json`.
 A 100-step probe on 16 streams (context 64, embedding 64, 4 layers/4 heads,
 batch 4) took about 0.17 s/step on CPU and reduced loss from ~4.99 (random
 baseline for the then 147-token v1 vocabulary) to ~3.5. Resuming continued at
-optimizer step 101. This is a wiring check, not evidence of musical quality. V2
-uses 166 tokens (`N V D`/`R D`), so random baseline and throughput figures
-should be re-measured on v2 data.
+optimizer step 101. This is a wiring check, not evidence of musical quality. The
+vocabulary has 167 tokens now, so these figures don't carry over.
 
 ## Reusable long run
 
@@ -142,8 +141,9 @@ TOKENS_DIR=data/dev/train-tokens \
   shows a real generalisation gap, though the model is still far better than
   the ~4.99 random baseline.
 
-`sp-midi evaluate` reuses `train_cpu` with a zero learning rate because femtoGPT
-has no teacher-forced evaluation API. It samples windows, prints their losses,
+For femtoGPT checkpoints, `sp-midi evaluate` reuses `train_cpu` with a zero learning
+rate, because femtoGPT has no teacher-forced evaluation API. The candle and LSTM
+cores compute the loss directly. It samples windows, prints their losses,
 and never saves the checkpoint, so no training state is changed. Mean and
 extrema are summarised with `awk`.
 
@@ -376,8 +376,9 @@ picks windows with `rand::thread_rng`, so repeating a 100-window evaluation
 varies by a few hundredths. Raw logs are in `cross-eval.txt` in the run folder.
 
 See [generative.md](generative.md) for sample-quality caveats: lower loss did
-**not** translate into reliably better musical output, and the VST3 plugin
-continues to embed the 25k checkpoint.
+**not** translate into reliably better musical output, so the VST3 plugin
+kept the 25k checkpoint at the time. It has different models now, see
+[model.md](model.md).
 
 ## Full dataset preparation and training
 

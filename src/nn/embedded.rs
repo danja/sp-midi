@@ -2,7 +2,8 @@
 //!
 //! The plugin builds without candle, so this covers the cores that run
 //! without it: femtoGPT (stripped `.bin`), the LSTM (`lstm_cpu`) and the candle
-//! transformer (`transformer_cpu`). All are loaded from bytes and the config JSON, and `infer_with_sampler` behaves like
+//! transformer (`transformer_cpu`). The plugin's own models are all of the last two.
+//! All are loaded from bytes and the config JSON, and `infer_with_sampler` behaves like
 //! femtoGPT's: the callback sees the prompt first, then each new token, and the
 //! result is the prompt followed by the new tokens.
 

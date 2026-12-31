@@ -74,7 +74,7 @@
   <g text-anchor="middle">
     <rect x="40" y="328" width="180" height="88" rx="8" class="box plug"/>
     <text x="130" y="354" class="title">embedded models</text>
-    <text x="130" y="375" class="detail">drums and melodic</text>
+    <text x="130" y="375" class="detail">drums, melodic and piano</text>
     <text x="130" y="391" class="detail">transformer and LSTM</text>
 
     <rect x="260" y="328" width="180" height="88" rx="8" class="box core"/>

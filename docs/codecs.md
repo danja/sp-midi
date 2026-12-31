@@ -1,8 +1,8 @@
 # Token formats (codecs)
 
 All token layouts sit behind one interface in `src/codec/`. Training,
-generation, validation and metrics use only this interface. The plugin still
-uses the event format directly (see `improve-plan.md`, Phase 5).
+generation, validation and metrics use only this interface. The plugin
+plays the event and performance formats through `src/play.rs`.
 
 ## Interface
 
