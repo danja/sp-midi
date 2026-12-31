@@ -7,8 +7,8 @@
 # samples, written next to the checkpoint in gen-compare/.
 #
 #   bash scripts/compare-codecs.sh \
-#     data/drums/val-tokens,data/drums/runs/drums-15000/best.bin \
-#     data/drums-metric/val-tokens,data/drums-metric/runs/metric-15000/best.bin
+#     data/drums/val-tokens,data/drums/runs/drums-15000/best.safetensors \
+#     data/drums-metric/val-tokens,data/drums-metric/runs/metric-15000/best.safetensors
 #
 # EVAL_STEPS (default 100), COUNT (tokens per sample, default 448), TEMPERATURE
 # (default 0.9), REPETITION_PENALTY (default 1.08; use 1.0 for drums) and

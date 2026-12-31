@@ -56,7 +56,10 @@ pub struct TrainOptions {
     pub checkpoint: PathBuf,
     pub sample_tokens: usize,
     pub sampling: SamplingOptions,
+    /// In steps for the candle cores, in tens of steps for femtoGPT.
     pub checkpoint_every: usize,
+    /// Keep a numbered copy of each checkpoint (femtoGPT always does).
+    pub keep_checkpoints: bool,
     pub sample_every: usize,
     pub schedule: LrSchedule,
     /// For the candle cores; femtoGPT always trains on the CPU.
@@ -78,6 +81,7 @@ impl Default for TrainOptions {
                 ..SamplingOptions::default()
             },
             checkpoint_every: 1,
+            keep_checkpoints: false,
             sample_every: 5,
             schedule: LrSchedule::default(),
             device: DeviceChoice::default(),

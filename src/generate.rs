@@ -39,7 +39,7 @@ pub fn generate(options: &GenerateOptions) -> Result<()> {
         bail!("repetition_penalty must be between 1.0 and 2.0");
     }
 
-    // Either core: femtoGPT recomputes its window per token, candle uses a
+    // Any core: femtoGPT recomputes its window per token, candle uses a
     // key-value cache.
     let (mut model, config) = load_incremental(&options.checkpoint)?;
     let mut rng = StdRng::seed_from_u64(options.seed);

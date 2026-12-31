@@ -183,8 +183,8 @@ target/release/sp-midi generate --checkpoint data/drums20k/lstm/model.safetensor
   --output data/drums20k/lstm/listen.tok
 ```
 
-`generate` writes a `.mid` next to the `.tok`. `--core` is `femto`, `candle`
-(a faster transformer) or `lstm`. `sp-midi evaluate` gives held-out
+`generate` writes a `.mid` next to the `.tok`. `--core` is `candle`
+(a transformer, the default), `lstm` or `femto` (the first, slower transformer). `sp-midi evaluate` gives held-out
 loss and `sp-midi metrics` measures generated music against the training
 data. `scripts/compare-codecs.sh` runs both for several checkpoints. To use
 a candle or LSTM model in the plugin and the browser version, copy it in with

@@ -59,15 +59,18 @@ generation) is wired correctly.
 
 ```sh
 cargo run --release -- train --steps 100 --batch-size 4 --max-streams 16 \
-  --warmup 1 --decay 1000 --checkpoint data/dev/probe.bin
+  --warmup 1 --decay 1000 --checkpoint data/dev/probe.safetensors
 ```
 
 Adding the same `--checkpoint` on a later run resumes from it (config must
-match). `--checkpoint-every` and `--sample-every` count femtoGPT callback
-invocations, which occur every 10 training steps. Checkpoints are written
-atomically as `model.bin` plus `model.json`.
+match). This trains a candle transformer. `--core lstm` and `--core femto` choose
+the others, and a checkpoint that exists keeps its own core. `--checkpoint-every`
+counts steps (default 500), and `--keep-checkpoints` keeps a numbered copy of each.
+With femtoGPT, `--checkpoint-every` and `--sample-every` count tens of steps, numbered
+copies are always kept, and the file ends in `.bin` rather than `.safetensors`. A
+`model.json` goes with either.
 
-A 100-step probe on 16 streams (context 64, embedding 64, 4 layers/4 heads,
+A 100-step femtoGPT probe on 16 streams (context 64, embedding 64, 4 layers/4 heads,
 batch 4) took about 0.17 s/step on CPU and reduced loss from ~4.99 (random
 baseline for the then 147-token v1 vocabulary) to ~3.5. Resuming continued at
 optimizer step 101. This is a wiring check, not evidence of musical quality. The
@@ -82,7 +85,7 @@ scripts/train-dev.sh
 STEPS=200 BATCH_SIZE=4 RUN_NAME=quick scripts/train-dev.sh
 ```
 
-Settings are environment variables (`RUN_NAME`, `STEPS`, `BATCH_SIZE`,
+Settings are environment variables (`CORE`, `RUN_NAME`, `STEPS`, `BATCH_SIZE`,
 `CONTEXT`, `EMBEDDING`, `LAYERS`, `HEADS`, `DROPOUT`, `SEED`, `LR_BASE`,
 `LR_MIN`, `WARMUP`, `DECAY`, `CHECKPOINT_EVERY`, `SAMPLE_EVERY`,
 `SAMPLE_TOKENS`, `COUNT`, `TEMPERATURES`, `MAX_STREAMS`, `TOKENS_DIR`,
@@ -92,6 +95,11 @@ temperature, optionally measures held-out loss, validates all `.tok` files in
 the run directory, and writes `train.log`, `loss-summary.txt`, and per-run
 generation/evaluation logs. `LC_ALL=C` is exported so `awk` parses decimal
 points consistently.
+
+`CORE` is `candle` by default. A run directory that already has a femtoGPT `model.bin`
+stays with femtoGPT. The runs below were all made with femtoGPT, so repeating one
+needs `CORE=femto`. `CHECKPOINT_EVERY` is in tens of steps for every core. Only
+femtoGPT uses `DROPOUT` and prints samples while training.
 
 A smoke run (`RUN_NAME=script-smoke STEPS=2 ...`) verified the script including
 checkpointing, generation, validation, and the loss summary.
@@ -404,8 +412,9 @@ reproducibility.
 
 `train-full.sh` wraps `scripts/train-dev.sh` with `RUNS_DIR=data/full/runs`,
 `TOKENS_DIR=data/full/train-tokens`, and `VALIDATION_DIR=data/full/val-tokens`.
-It runs shards sequentially, each resuming from `model.bin` so AdamW moments and
-the LR schedule carry across shards. `DECAY` should cover the total planned
+It runs shards sequentially, each resuming from the same checkpoint so the LR schedule
+carries across shards. AdamW moments carry across with `CORE=femto` only; the other
+cores start them afresh at each shard. `DECAY` should cover the total planned
 optimizer steps across all shards.
 
 Before a long run, record the exact command, git revision, manifest hash, and

@@ -21,13 +21,14 @@ pub trait IncrementalModel: LanguageModel {   // token-by-token, for streaming
 (`"core": "femto" | "candle" | "lstm"`). `Windowed<M>` turns any `LanguageModel` into an
 `IncrementalModel` by recomputing the last window. That's how femtoGPT runs.
 
-## femto (default for `sp-midi train`)
+## femto (`--core femto`)
 
-The vendored femtoGPT, the first core. The plugin used it until 11 December 2026.
+The vendored femtoGPT, the first core. The plugin used it until 11 December 2026,
+and it was the default for `sp-midi train` until 31 December.
 Fixed sinusoidal positions, `.bin` checkpoints. No
 cache, so every token recomputes the whole window.
 
-## candle (default cargo feature `candle`)
+## candle (the default core, cargo feature `candle`)
 
 `src/nn/candle.rs`, on Hugging Face's candle crate:
 

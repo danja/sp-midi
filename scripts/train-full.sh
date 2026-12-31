@@ -4,7 +4,8 @@
 #
 # The full corpus is too large for a single in-memory shard. Use SHARD_COUNT to
 # partition the sorted token files; each shard is trained in order, resuming from
-# the same checkpoint so AdamW state and the LR schedule carry across shards.
+# the same checkpoint so the LR schedule carries across shards. AdamW state does
+# too with CORE=femto; the default core, candle, starts it afresh.
 #
 # Example (small smoke on full prep layout):
 #   RUN_NAME=full-smoke STEPS=100 MAX_STREAMS=2000 SHARD_COUNT=1 \

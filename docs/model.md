@@ -49,8 +49,12 @@ Training runs on candle, on the CPU or an NVIDIA card. The plugin runs the
 weights with plain Rust code (`src/nn/transformer_cpu.rs` and `src/nn/lstm_cpu.rs`).
 [model-core.md](model-core.md) has the measurements behind these choices.
 
-The rest of this page is about femtoGPT, the first core. It's still the default for
-`sp-midi train` (`--core femto`), but the plugin no longer uses it.
+`sp-midi train` makes a candle transformer unless you pass `--core lstm` or `--core femto`.
+Its default shape is smaller than the plugin's: 64 wide, 4 layers, 4 heads, context 64
+and no time heads. `scripts/train-gpu-attention.sh` has the options for the big one.
+
+The rest of this page is about femtoGPT, the first core. It can still be trained with
+`--core femto`, but the plugin no longer uses it.
 
 ## Why femtoGPT was wrapped
 

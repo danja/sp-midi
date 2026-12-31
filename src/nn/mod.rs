@@ -22,7 +22,7 @@ pub mod lstm_cpu;
 pub mod time_rope;
 pub mod transformer_cpu;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -36,6 +36,8 @@ use crate::runtime::{sample_masked, SamplingOptions};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Core {
+    // The default is for configs from before there was a choice. `train` picks
+    // the core of a new model with `training_core`.
     /// Vendored femtoGPT (`.bin` checkpoints, bincode).
     #[default]
     Femto,
@@ -319,7 +321,38 @@ pub fn read_config(checkpoint: &Path) -> Result<ModelConfig> {
     Ok(config)
 }
 
-/// Load a checkpoint of either core for inference.
+/// The core to train at `checkpoint`. Without a request, an existing
+/// checkpoint keeps its own core and a new one is a candle transformer.
+pub fn training_core(requested: Option<Core>, checkpoint: &Path) -> Result<Core> {
+    let saved = match config_path(checkpoint).is_file() {
+        true => Some(read_config(checkpoint)?.core),
+        false => None,
+    };
+    if checkpoint.is_file() {
+        if let (None, Some(saved)) = (requested, saved) {
+            return Ok(saved);
+        }
+    }
+    let core = requested.unwrap_or(Core::Candle);
+    if requested.is_none() && checkpoint.extension().is_some_and(|ext| ext == "bin") {
+        bail!(
+            "{} looks like a femtoGPT checkpoint, but the default core is candle: \
+             use a .safetensors path, or --core femto",
+            checkpoint.display()
+        );
+    }
+    // The config sits next to the weights under the same name, whatever the
+    // core, so `model.safetensors` would take over `model.bin`'s.
+    if let Some(saved) = saved.filter(|saved| *saved != core) {
+        bail!(
+            "{} belongs to a {saved:?} checkpoint; use a new path",
+            config_path(checkpoint).display()
+        );
+    }
+    Ok(core)
+}
+
+/// Load a checkpoint of any core for inference.
 pub fn load_incremental(checkpoint: &Path) -> Result<(Box<dyn IncrementalModel>, ModelConfig)> {
     let config = read_config(checkpoint)?;
     let model: Box<dyn IncrementalModel> = match config.core {
@@ -337,4 +370,31 @@ pub fn load_incremental(checkpoint: &Path) -> Result<(Box<dyn IncrementalModel>,
         )?)),
     };
     Ok((model, config))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_models_are_transformers_and_old_ones_keep_their_core() {
+        let dir = std::env::temp_dir().join(format!("sp-midi-core-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let new = dir.join("new.safetensors");
+        assert_eq!(training_core(None, &new).unwrap(), Core::Candle);
+        assert_eq!(training_core(Some(Core::Lstm), &new).unwrap(), Core::Lstm);
+        // The default core doesn't write femtoGPT files.
+        assert!(training_core(None, &dir.join("new.bin")).is_err());
+
+        // A femtoGPT checkpoint from before configs named the core.
+        let old = dir.join("old.bin");
+        let mut config = serde_json::to_value(ModelConfig::default()).unwrap();
+        config.as_object_mut().unwrap().remove("core");
+        std::fs::write(config_path(&old), config.to_string()).unwrap();
+        std::fs::write(&old, b"").unwrap();
+        assert_eq!(training_core(None, &old).unwrap(), Core::Femto);
+        // It shares its config's name with this one.
+        assert!(training_core(None, &dir.join("old.safetensors")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

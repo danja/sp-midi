@@ -149,8 +149,8 @@ candle and write a small inference-only forward pass with a KV cache by hand.
       compiled against nice-plug.
 - [x] Plugin LSTM: keep the state across chunks instead of re-feeding the
       prompt (Keep State, 2026-12-19).
-- [ ] Switch the default core once it matches or beats femtoGPT; keep femtoGPT
-      behind a feature flag for one release.
+- [x] Switch the default core once it matches or beats femtoGPT (2026-12-31).
+      femtoGPT stays available as `--core femto`, not behind a feature flag.
 
 ## Phase 2b: periodic inductive bias (research needed)
 
@@ -443,3 +443,6 @@ suit periodic data. The candle core makes each a contained change in
   (fit 0.42-0.57 live and 0.46-0.62 in a loop, another song's parts 0.24-0.32). A
   transformer trained on 19,400 Lakh songs hears the input but fits less well
   (0.30-0.35 and 0.40-0.45) and falls silent, so its weights are left out.
+- 2026-12-31: `sp-midi train` and `train-dev.sh` make a candle transformer by
+  default. Existing femtoGPT checkpoints resume as before. `--keep-checkpoints` keeps
+  numbered copies for the candle cores, so `train-dev.sh` can still pick the best one.

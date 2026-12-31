@@ -256,6 +256,10 @@ pub fn train<M: CandleTrainable>(config: &ModelConfig, options: &TrainOptions) -
         );
         if state.step.is_multiple_of(options.checkpoint_every.max(1)) {
             save(&model, &state)?;
+            if options.keep_checkpoints {
+                let name = format!("checkpoint-step-{:06}.safetensors", state.step);
+                model.save(&options.checkpoint.with_file_name(name))?;
+            }
             println!("Saved checkpoint at optimizer step {}", state.step);
         }
     }

@@ -149,7 +149,7 @@ enum Command {
     },
     /// Estimate sampled-window loss on held-out token streams.
     Evaluate {
-        #[arg(long, default_value = "data/dev/model.bin")]
+        #[arg(long, default_value = "data/dev/model.safetensors")]
         checkpoint: PathBuf,
         #[arg(long, default_value = "data/dev/val-tokens")]
         tokens_dir: PathBuf,
@@ -162,12 +162,13 @@ enum Command {
         #[arg(long, value_enum, default_value_t = DeviceChoice::Cpu)]
         device: DeviceChoice,
     },
-    /// Train or resume a femtoGPT model on the extracted token streams.
+    /// Train or resume a model on the extracted token streams.
     Train {
-        /// Model implementation: femto (default), candle (transformer) or lstm.
-        /// candle and lstm checkpoints should end in .safetensors.
-        #[arg(long, value_enum, default_value_t = Core::Femto)]
-        core: Core,
+        /// Model implementation: candle (transformer, the default), lstm, or
+        /// femto (femtoGPT, the first one). An existing checkpoint keeps its own.
+        /// candle and lstm checkpoints should end in .safetensors, femto in .bin.
+        #[arg(long, value_enum)]
+        core: Option<Core>,
         /// Feed-forward activation (snake needs --core candle).
         #[arg(long, value_enum, default_value_t = Activation::Gelu)]
         activation: Activation,
@@ -184,7 +185,7 @@ enum Command {
         hidden: usize,
         #[arg(long, default_value = "data/dev/tokens")]
         tokens_dir: PathBuf,
-        #[arg(long, default_value = "data/dev/model.bin")]
+        #[arg(long, default_value = "data/dev/model.safetensors")]
         checkpoint: PathBuf,
         #[arg(long, default_value_t = 1000)]
         steps: usize,
@@ -206,8 +207,15 @@ enum Command {
         top_p: f32,
         #[arg(long, default_value_t = 1.08)]
         repetition_penalty: f32,
-        #[arg(long, default_value_t = 1)]
-        checkpoint_every: usize,
+        /// Save every this many steps (default 500). For femto it counts tens of
+        /// steps (default 1).
+        #[arg(long)]
+        checkpoint_every: Option<usize>,
+        /// Also keep each saved checkpoint as checkpoint-step-N.safetensors.
+        /// femto always does.
+        #[arg(long)]
+        keep_checkpoints: bool,
+        /// Print a sample every this many tens of steps (femto only).
         #[arg(long, default_value_t = 5)]
         sample_every: usize,
         #[arg(long, default_value_t = 64)]
@@ -237,7 +245,7 @@ enum Command {
     },
     /// Generate a token stream and MIDI file from a trained checkpoint.
     Generate {
-        #[arg(long, default_value = "data/dev/model.bin")]
+        #[arg(long, default_value = "data/dev/model.safetensors")]
         checkpoint: PathBuf,
         #[arg(long, default_value = "<BOS>")]
         prompt: String,
@@ -438,6 +446,7 @@ fn main() -> Result<()> {
             top_p,
             repetition_penalty,
             checkpoint_every,
+            keep_checkpoints,
             sample_every,
             context,
             embedding,
@@ -451,6 +460,7 @@ fn main() -> Result<()> {
             decay,
             device,
         } => {
+            let core = sp_midi::nn::training_core(core, &checkpoint)?;
             let config = ModelConfig {
                 ..ModelConfig::for_codec(CodecSpec::for_tokens_dir(&tokens_dir)?)?
             };
@@ -492,7 +502,11 @@ fn main() -> Result<()> {
                     top_p,
                     repetition_penalty,
                 },
-                checkpoint_every,
+                checkpoint_every: checkpoint_every.unwrap_or(match core {
+                    Core::Femto => 1,
+                    Core::Candle | Core::Lstm => 500,
+                }),
+                keep_checkpoints,
                 sample_every,
                 schedule,
                 device,
@@ -508,7 +522,7 @@ fn main() -> Result<()> {
                 Core::Lstm => sp_midi::nn::lstm::train(&config, &options)?,
                 #[cfg(not(feature = "candle"))]
                 Core::Candle | Core::Lstm => {
-                    anyhow::bail!("this build has no candle core; rebuild with default features (`cargo build --release`)")
+                    anyhow::bail!("this build has no candle core; rebuild with default features (`cargo build --release`), or use --core femto")
                 }
             }
         }

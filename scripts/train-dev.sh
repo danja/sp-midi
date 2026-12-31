@@ -14,6 +14,12 @@ RUN_NAME="${RUN_NAME:-dev-1500}"
 RUNS_DIR="${RUNS_DIR:-data/dev/runs}"
 RUN_DIR="${RUN_DIR:-$RUNS_DIR/$RUN_NAME}"
 TOKENS_DIR="${TOKENS_DIR:-data/dev/tokens}"
+# candle (transformer), lstm or femto. A run that femtoGPT started stays with it.
+if [[ -z "${CORE:-}" && -f "$RUN_DIR/model.bin" ]]; then
+  CORE=femto
+fi
+CORE="${CORE:-candle}"
+if [[ "$CORE" == femto ]]; then EXT=bin; else EXT=safetensors; fi
 MIDI_CHANNEL="${MIDI_CHANNEL:-1}"     # channel for rendered samples; 10 for drums
 STEPS="${STEPS:-1500}"
 BATCH_SIZE="${BATCH_SIZE:-8}"
@@ -27,8 +33,8 @@ LR_BASE="${LR_BASE:-0.001}"
 LR_MIN="${LR_MIN:-0.00001}"
 WARMUP="${WARMUP:-100}"
 DECAY="${DECAY:-$STEPS}"
-CHECKPOINT_EVERY="${CHECKPOINT_EVERY:-50}"
-SAMPLE_EVERY="${SAMPLE_EVERY:-25}"
+CHECKPOINT_EVERY="${CHECKPOINT_EVERY:-50}"  # in tens of steps
+SAMPLE_EVERY="${SAMPLE_EVERY:-25}"  # in tens of steps, femto only
 SAMPLE_TOKENS="${SAMPLE_TOKENS:-64}"
 COUNT="${COUNT:-100}"
 TEMPERATURES="${TEMPERATURES:-0.8 0.95 1.0}"  # softmax temperature for grammar-aware sampling
@@ -78,8 +84,9 @@ evaluate_checkpoint() {
 }
 
 train_args=(
+  --core "$CORE"
   --tokens-dir "$TOKENS_DIR"
-  --checkpoint "$RUN_DIR/model.bin"
+  --checkpoint "$RUN_DIR/model.$EXT"
   --steps "$STEPS"
   --batch-size "$BATCH_SIZE"
   --context "$CONTEXT"
@@ -92,10 +99,14 @@ train_args=(
   --lr-min "$LR_MIN"
   --warmup "$WARMUP"
   --decay "$DECAY"
-  --checkpoint-every "$CHECKPOINT_EVERY"
   --sample-every "$SAMPLE_EVERY"
   --sample-tokens "$SAMPLE_TOKENS"
 )
+if [[ "$CORE" == femto ]]; then
+  train_args+=(--checkpoint-every "$CHECKPOINT_EVERY")
+else
+  train_args+=(--checkpoint-every $((CHECKPOINT_EVERY * 10)) --keep-checkpoints)
+fi
 if [[ -n "${MAX_STREAMS:-}" ]]; then
   train_args+=(--max-streams "$MAX_STREAMS")
 fi
@@ -106,24 +117,24 @@ fi
 if [[ "$SKIP_TRAIN" == "1" ]]; then
   echo "Skipping training; evaluating existing checkpoints in $RUN_DIR"
 else
-  echo "Starting $RUN_NAME: steps=$STEPS batch=$BATCH_SIZE shard=${SHARD_INDEX:-0}/${SHARD_COUNT:-1} checkpoint=$RUN_DIR/model.bin" | tee -a "$RUN_DIR/run.log"
+  echo "Starting $RUN_NAME: steps=$STEPS batch=$BATCH_SIZE shard=${SHARD_INDEX:-0}/${SHARD_COUNT:-1} checkpoint=$RUN_DIR/model.$EXT" | tee -a "$RUN_DIR/run.log"
   "$BIN" train "${train_args[@]}" 2>&1 | tee -a "$RUN_DIR/train.log"
 fi
 
-SAMPLE_CHECKPOINT="$RUN_DIR/model.bin"
+SAMPLE_CHECKPOINT="$RUN_DIR/model.$EXT"
 
 if [[ -n "$VALIDATION_DIR" ]]; then
   echo "Evaluating final checkpoint on held-out tokens from $VALIDATION_DIR"
-  final_summary="$(evaluate_checkpoint "$RUN_DIR/model.bin" "$RUN_DIR/validation.log")"
+  final_summary="$(evaluate_checkpoint "$RUN_DIR/model.$EXT" "$RUN_DIR/validation.log")"
   printf '%s\n' "$final_summary" | tee "$RUN_DIR/validation-summary.txt"
 
   if [[ "$SELECT_BEST" == "1" ]]; then
-    best_bin="$RUN_DIR/model.bin"
+    best_bin="$RUN_DIR/model.$EXT"
     best_log="$RUN_DIR/validation.log"
     best_loss="${final_summary##*mean_loss=}"
-    for checkpoint in "$RUN_DIR"/checkpoint-step-*.bin; do
+    for checkpoint in "$RUN_DIR"/checkpoint-step-*."$EXT"; do
       [[ -e "$checkpoint" ]] || continue
-      name="$(basename "$checkpoint" .bin)"
+      name="$(basename "$checkpoint" ".$EXT")"
       log="$RUN_DIR/validation-$name.log"
       summary="$(evaluate_checkpoint "$checkpoint" "$log")"
       printf '%s\n' "$summary" > "$RUN_DIR/validation-$name.summary.txt"
@@ -135,14 +146,14 @@ if [[ -n "$VALIDATION_DIR" ]]; then
       fi
     done
 
-    cp "$best_bin" "$RUN_DIR/best.bin"
-    cp "${best_bin%.bin}.json" "$RUN_DIR/best.json"
+    cp "$best_bin" "$RUN_DIR/best.$EXT"
+    cp "${best_bin%."$EXT"}.json" "$RUN_DIR/best.json"
     {
       echo "source=$(basename "$best_bin")"
       echo "mean_loss=$best_loss"
       summarize_windows "$best_log"
     } > "$RUN_DIR/best-checkpoint.txt"
-    SAMPLE_CHECKPOINT="$RUN_DIR/best.bin"
+    SAMPLE_CHECKPOINT="$RUN_DIR/best.$EXT"
     echo "Selected best checkpoint: $(basename "$best_bin") (mean_loss=$best_loss)"
   fi
 fi
@@ -164,7 +175,9 @@ for temperature in "${temperatures[@]}"; do
     | tee "$RUN_DIR/generate-t${temperature}.log"
 done
 
-"$BIN" validate --output-dir "$RUN_DIR" 2>&1 | tee "$RUN_DIR/validate.log"
+# Samples stop after COUNT tokens, usually without the <EOS> that validate wants,
+# so this only reports.
+"$BIN" validate --output-dir "$RUN_DIR" 2>&1 | tee "$RUN_DIR/validate.log" || true
 
 awk '
   /^Step:/ {
