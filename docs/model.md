@@ -14,7 +14,7 @@ ones.
 | Drums | transformer | 6, 8 heads | 128 | 256 tokens | 1.20M |
 | Drums | LSTM | 2 | 112 | 64 | 0.21M |
 | Melodic | transformer | 6, 8 heads | 128 | 64 | 1.20M |
-| Melodic | LSTM | 2 | 112 | 64 | 0.21M |
+| Melodic | LSTM | 2 | 112 | 128 | 0.21M |
 | Piano | transformer | 6, 8 heads | 128 | 256 | 1.22M |
 | Piano | LSTM | 2 | 192 | 128 | 0.57M |
 

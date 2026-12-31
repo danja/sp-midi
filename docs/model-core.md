@@ -867,3 +867,28 @@ drum LSTM is the exception: with its state running on it repeats bars less
 against 17 s replayed at context 64. In the test host (`keep` scenario, seven
 seeds) the plugin sent 2,923 notes with Keep State on and 2,962 with it off,
 each seed going either way. Not yet tried in a DAW.
+
+## The melodic LSTM with context 128 (31 December 2026)
+
+The plugin and the browser version now use the 112-unit melodic LSTM trained at context
+128 instead of 64 (`data/melodic20k/lstm112-c128`, 100,000 steps, one seed each). It has the
+same size and speed. The loss on tokens 129-512 was already 1.064 against 1.098, see "Longer
+context, and bigger transformers". `plugin_eval`, 256 samples each with Keep State on:
+
+| melodic LSTM | sampling | notes/abar | poly | rep1 | stuck | pitches | key |
+|---|---|---|---|---|---|---|---|
+| context 64 (was in the plugin) | default | 8.4 | 2.33 | 0.17 | 1% | 21 | 0.91 |
+| context 128 | default | 6.6 | 1.99 | 0.18 | 1% | 20 | 0.92 |
+| context 64 | steady | 11.4 | 2.97 | 0.45 | 6% | 14 | 0.97 |
+| context 128 | steady | 7.3 | 2.63 | 0.49 | 6% | 12 | 0.99 |
+| data | | 7.3 | 1.34 | 0.08 | 1% | 15 | 0.97 |
+
+It plays fewer notes at once, though still more than real parts. At the default sampling it is
+a little sparser than the data where the old one was busier.
+
+The rules behind Accompany use this model too. Over 200 songs (`accompany_eval --lstm`) its
+chords strike 10.9-11.7 notes a bar live against 14.6-15.4 before and 10.8 in real songs, and
+8.7-9.2 against 11.9-13.6 in a loop. Fit is the same or 0.01 lower, and AUC 0.01-0.03 lower.
+Bass is closer to real parts (5.4-5.7 notes a bar from 5.9-6.1, real 4.3). Melody over
+a bass goes up live, 6.4 to 7.4, and over chords in a loop, 6.3 to 8.1. Nobody has compared
+them by ear yet.

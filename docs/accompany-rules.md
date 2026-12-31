@@ -85,16 +85,16 @@ Temperature 0.9 (`examples/accompany_eval.rs`).
 | You play | Mode | Fit, LSTM | Fit, transformer | Another song's parts |
 |---|---|---|---|---|
 | Melody | Live | 52% | 52% | 30% |
-| Bass | Live | 57% | 57% | 32% |
-| Chords | Live | 42% | 42% | 24% |
-| Melody | Loop | 58% | 57% | 30% |
-| Bass | Loop | 62% | 62% | 32% |
+| Bass | Live | 56% | 57% | 32% |
+| Chords | Live | 41% | 42% | 24% |
+| Melody | Loop | 57% | 57% | 30% |
+| Bass | Loop | 61% | 62% | 32% |
 | Chords | Loop | 46% | 47% | 24% |
 
 There is nothing between the two models here, as the rules set the harmony. The
-transformer strikes more chord notes when it plays live, 18-20 a bar against 15 for the
+transformer strikes more chord notes when it plays live, 18-20 a bar against 11-12 for the
 LSTM and 10.8 in real songs. It is also slower. Half a beat of bass and chords takes it
-9 ms on average and 33 ms at worst, against 0.4 and 1.2 ms for the LSTM, on a desktop PC
+9 ms on average and 33 ms at worst, against 0.3 and 1.2 ms for the LSTM, on a desktop PC
 that was also training a model. At 120 BPM half a beat lasts 250 ms, so both keep up.
 
 This measures harmony only. Nobody has judged by ear yet whether it sounds good.
@@ -110,8 +110,8 @@ diminished chords and blues notes get rounded to the nearest of those. One held 
 note tends to be taken as the chord's root: in C major, a lone E gives E minor (1.5)
 over C major (1.35).
 
-At Density 0 it is too busy, with about 6 bass notes a bar where real songs have 4.3, and
-6-7 melody notes where they have 4.4. Turn Density down for that, see below. Repetition
+At Density 0 it is too busy, with 5-6 bass notes a bar where real songs have 4.3, and
+6-8 melody notes where they have 4.4. Turn Density down for that, see below. Repetition
 Penalty does nothing with the rules.
 
 ## Density
@@ -122,10 +122,10 @@ figures are for the LSTM over the same 200 songs, across both modes and all thre
 
 | Density | Bass notes a bar | Melody notes a bar | Fit | Empty bars |
 |---|---|---|---|---|
-| -1 | 1.6-1.7 | 1.8-1.9 | 44-63% | 1-4% |
-| -0.5 | 4.2-4.7 | 4.8-5.3 | 42-61% | 4-8% |
-| 0 | 5.9-6.1 | 6.0-6.7 | 42-62% | 0-1% |
-| 0.5 | 6.1-6.6 | 6.8-7.9 | 43-61% | 0-1% |
+| -1 | 1.5-1.7 | 1.7-1.9 | 42-62% | 1-4% |
+| -0.5 | 3.4-3.6 | 3.4-3.8 | 42-61% | 3-7% |
+| 0 | 5.4-5.7 | 6.1-8.1 | 41-61% | 0-1% |
+| 0.5 | 6.3-7.0 | 7.2-11.0 | 43-61% | 0-1% |
 | Real songs | 4.3 | 4.4 | 99% | 4-7% |
 
 Above 0 there is less room to move, since the rules already hold every gap to two beats.
@@ -135,12 +135,14 @@ over 60 of the songs.
 
 | Density | Model | Bass notes a bar | Melody notes a bar | Fit | Empty bars |
 |---|---|---|---|---|---|
-| -0.2 | LSTM | 4.2-5.1 | 5.3-5.7 | 40-57% | 4-8% |
+| -0.2 | LSTM | 4.2-4.5 | 3.7-4.5 | 40-58% | 3-9% |
 | -0.2 | transformer | 4.0-4.7 | 4.6-5.5 | 40-57% | 6-13% |
-| -0.35 | LSTM | 4.0-4.9 | 4.5-5.3 | 43-57% | 2-5% |
+| -0.35 | LSTM | 3.5-4.0 | 3.9-4.3 | 41-58% | 2-8% |
 | -0.35 | transformer | 3.8-4.7 | 4.0-4.2 | 43-58% | 4-10% |
-| -0.5 | LSTM | 3.9-4.9 | 4.5-5.1 | 41-57% | 4-8% |
+| -0.5 | LSTM | 3.3-3.6 | 3.4-3.9 | 42-58% | 6-10% |
 | -0.5 | transformer | 3.5-4.6 | 3.8-4.3 | 40-58% | 13-19% |
 
-About -0.35 is a good place to start with either: close to real songs in notes a bar, and
-the notes fit as well as at 0.
+About -0.2 is a good place to start with the LSTM and -0.35 with the transformer: close to
+real songs in bass and melody notes a bar, and the notes fit about as well as at 0. The
+LSTM's chords get thin there, 6-7 notes a bar against 10.8, so if you only add chords
+leave it at 0 (9-12).

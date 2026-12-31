@@ -64,20 +64,21 @@ long lengths and rests and disfavouring `S`, but leaves `<EOS>` alone.
 
 `density_eval --sparser --no-infill --plugin-sampling --samples 32` (temperature
 0.9, penalty 1.08) on the plugin's models, notes per active bar and empty-bar
-share:
+share. The melodic LSTM is the context 128 one, in the plugin since 31 December:
 
 | setting | drum LSTM | drum transformer | melodic LSTM |
 |---|---|---|---|
-| off | 7.5, 0.02 | 13.4, 0.01 | 8.1, 0.08 |
-| floor -0.25 | 11.6, 0.01 | 11.0, 0.01 | 5.7, 0.05 |
-| floor -0.50 | 10.1, 0.02 | 10.2, 0.01 | 7.8, 0.08 |
-| floor -0.75 | 4.9, 0.01 | 4.5, 0.06 | 5.6, 0.03 |
-| floor -1.00 | 2.3, 0.01 | 2.9, 0.04 | 2.5, 0.12 |
-| tilt -0.25 | 6.9, 0.24 | 7.1, 0.42 | 2.3, 0.72 |
-| tilt -0.50 | 4.1, 0.66 | 1.9, 0.91 | 1.6, 0.89 |
-| tilt -1.00 | 1.3, 0.95 | 1.1, 0.98 | 1.3, 0.99 |
+| off | 7.5, 0.02 | 13.4, 0.01 | 5.9, 0.10 |
+| floor -0.25 | 11.6, 0.01 | 11.0, 0.01 | 4.7, 0.05 |
+| floor -0.50 | 10.1, 0.02 | 10.2, 0.01 | 5.3, 0.04 |
+| floor -0.75 | 4.9, 0.01 | 4.5, 0.06 | 4.6, 0.13 |
+| floor -1.00 | 2.3, 0.01 | 2.9, 0.04 | 2.6, 0.32 |
+| tilt -0.25 | 6.9, 0.24 | 7.1, 0.42 | 2.7, 0.63 |
+| tilt -0.50 | 4.1, 0.66 | 1.9, 0.91 | 1.9, 0.94 |
+| tilt -1.00 | 1.3, 0.95 | 1.1, 0.98 | 1.5, 0.98 |
 
-The floor thins the part out while it keeps playing: almost no bars go empty,
+The floor thins the part out while it keeps playing: almost no bars go empty
+except for the melodic LSTM near -1,
 and the 16th-grid share rises (0.95-1.00 for the drums), since only the longer,
 on-grid lengths are left. Most of the effect comes between -0.5 and -1, because
 durations are coarse buckets. Negative tilt mostly makes silence, with whole

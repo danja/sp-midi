@@ -85,21 +85,21 @@ melodic models play, limited to notes that fit. It needs no training of its own.
 |---|---|---|---|---|---|
 | | melody | the real parts | 0.99 | 1.00 | 4.0% |
 | | melody | another song's | 0.30 | 0.51 | 15.6% |
-| live | melody | rules, LSTM | 0.52 | 0.82 | 5.1% |
+| live | melody | rules, LSTM | 0.52 | 0.81 | 4.2% |
 | live | melody | rules, transformer | 0.52 | 0.84 | 5.3% |
-| live | bass | rules, LSTM | 0.57 | 0.88 | 5.2% |
+| live | bass | rules, LSTM | 0.56 | 0.85 | 4.5% |
 | live | bass | rules, transformer | 0.57 | 0.88 | 4.9% |
-| live | chords | rules, LSTM | 0.42 | 0.79 | 5.5% |
+| live | chords | rules, LSTM | 0.41 | 0.77 | 5.8% |
 | live | chords | rules, transformer | 0.42 | 0.77 | 6.2% |
-| loop | melody | rules, LSTM | 0.58 | 0.86 | 2.6% |
+| loop | melody | rules, LSTM | 0.57 | 0.85 | 2.6% |
 | loop | melody | rules, transformer | 0.57 | 0.86 | 2.6% |
-| loop | bass | rules, LSTM | 0.62 | 0.91 | 3.2% |
+| loop | bass | rules, LSTM | 0.61 | 0.89 | 3.5% |
 | loop | bass | rules, transformer | 0.62 | 0.91 | 3.0% |
-| loop | chords | rules, LSTM | 0.46 | 0.85 | 4.8% |
+| loop | chords | rules, LSTM | 0.46 | 0.84 | 4.4% |
 | loop | chords | rules, transformer | 0.47 | 0.85 | 4.7% |
 
 Knowing what comes next is worth 0.04-0.06 in fit. The rules play more than the real
-parts do: about 6 bass notes a bar against 4.3, and 6-7 melody notes against 4.4.
+parts do: 5-6 bass notes a bar against 4.3, and 6-8 melody notes against 4.4.
 
 At first a part could add notes to one chord without end. Time stood still for it, it
 fell behind and its notes were lost: with a melody or bass as input, 22-24% of bars in
@@ -128,7 +128,8 @@ Live, where it has to guess a beat and more ahead, the input is worth only 1-2% 
 loss. In a loop it is worth 6-13%. `sp-midi evaluate` can't show this: it draws
 different windows from the two sets, and the noise is larger than the gain.
 
-Playing, it loses to the rules everywhere, over the same 200 songs as above:
+Playing, it loses to the rules everywhere, over the same 200 songs as above. The rules here
+used the melodic LSTM that was in the plugin until 31 December, which did about the same:
 
 | mode | input | fit, trained | fit, rules (LSTM) | clash, trained | clash, rules | empty bars, trained | empty, rules |
 |---|---|---|---|---|---|---|---|
@@ -156,8 +157,8 @@ labels.
 Accompany is Off, Live or Loop, with Loop Bars for the length of the loop. Input Is says
 which part you play, and Add Bass, Add Chords and Add Melody pick the others. Bass goes
 out on Output Channel, chords on the next and melody on the one after. Model picks the
-melodic model that plays, and Density thins the parts out or fills them in: about -0.35 is
-closest to real songs ([accompany-rules.md](accompany-rules.md)).
+melodic model that plays, and Density thins the parts out or fills them in: about -0.2 to
+-0.35 is closest to real songs ([accompany-rules.md](accompany-rules.md)).
 
 A DAW that loops moves its position back at the end of the loop. The band plays straight
 through a jump of a whole number of loops (or bars, live), because a restart would make

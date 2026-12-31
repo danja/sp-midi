@@ -78,7 +78,7 @@
   <p>There are six networks: a transformer and an LSTM each for drums, melodic parts and
   piano. The LSTMs have about 210,000 parameters (570,000 for piano) and the transformers about 1.2
   million. Each was trained to predict the next token from the ones before it: 64 tokens,
-  about a bar of drums, for the melodic ones and the drum LSTM, 128 for the piano LSTM, and
+  about a bar of drums, for the melodic transformer and the drum LSTM, 128 for the melodic and piano LSTMs, and
   256, several bars of drums, for the drum and piano transformers. Some of the transformers' attention heads see where each note falls in the
   bar and the phrase, which helps them keep time.</p>
 

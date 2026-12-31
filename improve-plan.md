@@ -446,3 +446,6 @@ suit periodic data. The candle core makes each a contained change in
 - 2026-12-31: `sp-midi train` and `train-dev.sh` make a candle transformer by
   default. Existing femtoGPT checkpoints resume as before. `--keep-checkpoints` keeps
   numbered copies for the candle cores, so `train-dev.sh` can still pick the best one.
+- 2026-12-31 (later): the plugin's melodic LSTM is now the context 128 one, same size
+  and speed: polyphony 2.33 to 1.99 (data 1.34), and Accompany's live chords 14.6-15.4 to
+  10.9-11.7 notes a bar (real 10.8) with fit within 0.01.
