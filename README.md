@@ -51,7 +51,8 @@ plays when the DAW plays and follows its tempo and bar position. It also works
 when rendering offline.
 
 Part chooses between drums, melodic parts and piano, and Model between a transformer
-and an LSTM, so there are six networks. The two drum models were trained on all
+and an LSTM, so there are six networks, described in [docs/model.md](docs/model.md).
+They are trained on MIDI only, from random weights. The two drum models were trained on all
 110,000 drum parts in the Lakh MIDI Dataset, and the melodic ones on parts from
 20,000 songs. The transformers have about 1.2 million parameters and the LSTMs
 about 210,000, or 570,000 for piano. The drum transformer looks back over 256 tokens, several bars,

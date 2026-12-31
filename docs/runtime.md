@@ -88,8 +88,8 @@ plugin/sp-midi-vst3/assets/model.bin` (and matching `.json`).
   (0-1, default 0.92; 1 = off), `Repetition Penalty` (1-1.5, default 1.08),
   generated-note velocity (0-1), `Density` (0-1, default 0), chunk size
   (16-128 tokens), lookahead (0.05-1 s), incoming velocity gate (0-127)
-  and RNG seed (0-9999). The plugin calls a local femtoGPT
-  `infer_with_sampler` fork, so sampling sees raw logits: PAD and grammar-invalid
+  and RNG seed (0-9999). The plugin samples from the
+  model's raw logits (`src/runtime.rs`): PAD and grammar-invalid
   tokens are masked, repetition penalty is applied before temperature, then
   the sorted candidates are filtered by top-k and nucleus mass. The CLI uses
   the same sampler. `Density = 0` plays the model's own density. Higher values

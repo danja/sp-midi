@@ -4,8 +4,9 @@
 
 Drive femtoGPT over the tokenized dev corpus, produce checkpoints, and give
 enough observability to tell whether the model is learning before scaling to
-the full Lakh dataset. See [model.md](model.md) for the wrapper and
-[data-prep.md](data-prep.md) / [tokenizer.md](tokenizer.md) for the input.
+the full Lakh dataset. This was written for femtoGPT, the first core. The models in
+the plugin were trained with the candle cores, and [model.md](model.md) describes
+both. See [data-prep.md](data-prep.md) / [tokenizer.md](tokenizer.md) for the input.
 
 ## Interface
 

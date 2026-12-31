@@ -1,6 +1,58 @@
 # Model
 
-## Purpose
+sp-midi's models are small networks that predict the next MIDI token from the
+ones before it. They are trained on MIDI only, from random weights. There is no
+pre-trained text or audio model underneath.
+
+## The models in the plugin
+
+The plugin has six, picked with Part and Model. The browser page uses the same
+ones.
+
+| part | model | layers | width | context in training | parameters |
+|---|---|---|---|---|---|
+| Drums | transformer | 6, 8 heads | 128 | 256 tokens | 1.20M |
+| Drums | LSTM | 2 | 112 | 64 | 0.21M |
+| Melodic | transformer | 6, 8 heads | 128 | 64 | 1.20M |
+| Melodic | LSTM | 2 | 112 | 64 | 0.21M |
+| Piano | transformer | 6, 8 heads | 128 | 256 | 1.22M |
+| Piano | LSTM | 2 | 192 | 128 | 0.57M |
+
+Width is the embedding size for the transformers and the units per layer for the
+LSTMs, which have 64-dimensional embeddings.
+
+The transformers (`src/nn/candle.rs`) are decoder-only, like GPT-2. Each layer
+normalises its input, then does causal self-attention, then does the same with a
+feed-forward block (128 to 512 and back, GELU), with a residual connection
+around each. The same embedding table is used for input and output. Positions are rotary.
+Four of the eight heads measure distance in tokens and the other four in song
+time, so that "one bar ago" looks the same to them however many notes came between
+(`src/nn/time_rope.rs`).
+
+The LSTMs (`src/nn/lstm.rs`) are a token embedding, two LSTM layers and a linear
+layer to the vocabulary. They carry a fixed-size state instead of looking back over
+a window.
+
+The drum and melodic models read the event format: 167 symbols for notes,
+velocities, durations and rests ([tokenizer.md](tokenizer.md)). The piano models read the
+performance format, which has 285 symbols and free timing
+([codecs.md](codecs.md), [piano.md](piano.md)). In both, the sampler rules out any token
+that the grammar doesn't allow next.
+
+The drum and melodic models were trained on the Lakh MIDI Dataset: all of its drum
+parts (109,484 streams) for drums, and the other parts of 20,000 files for melodic.
+The piano models were trained on MAESTRO, starting from random weights too. A short
+run that continued the melodic transformer on MAESTRO is written up in
+[piano.md](piano.md), but it isn't in the plugin.
+
+Training runs on candle, on the CPU or an NVIDIA card. The plugin runs the
+weights with plain Rust code (`src/nn/transformer_cpu.rs` and `src/nn/lstm_cpu.rs`).
+[model-core.md](model-core.md) has the measurements behind these choices.
+
+The rest of this page is about femtoGPT, the first core. It's still the default for
+`sp-midi train` (`--core femto`), but the plugin no longer uses it.
+
+## Why femtoGPT was wrapped
 
 Wrap the local [femtoGPT](https://github.com/keyvank/femtoGPT) implementation
 (at `~/github/femtoGPT`) in an API suited to this project: a stream of tokens
@@ -23,6 +75,10 @@ femtoGPT v0.2.0 is a pure-Rust minimal GPT with CPU and OpenCL GPU backends
   `get_training_state` / `set_training_state` handle checkpoints, including
   optional optimizer state.
 
+It is a transformer with 64-dimensional embeddings, fixed sinusoidal positions and
+GELU feed-forward blocks (64 to 256 and back), about 220,000 parameters at the
+shape below.
+
 Upstream's own hyperparameters are a useful smoke-test baseline: context 64,
 embedding degree 64, 4 layers, 4 heads, head size 16 (`num_heads * head_size`
 must equal `embedding_degree`), batch 32, dropout 0, AdamW optimizer.
@@ -41,7 +97,8 @@ must equal `embedding_degree`), batch 32, dropout 0, AdamW optimizer.
   and tokenizer/vocabulary version needed to reconstruct the same `GPT`.
 * `VOCAB_VERSION` is bumped when the token grammar/vocabulary changes. V2 uses
   166 symbols with `N V D` note triples and `R D` rest pairs; v1 checkpoints and
-  token streams are incompatible and must be regenerated/retrained.
+  token streams are incompatible and must be regenerated/retrained. V3, the
+  current one, has 167.
 * Initial hyperparameters follow upstream for the first end-to-end test.
   Increase context length only after profiling: attention cost grows
   quadratically with `num_tokens`. Musical phrases plausibly need more than 64
@@ -99,15 +156,14 @@ held-out evaluation can pick the best one and copy it to `best.bin`/`best.json`.
 
 Training uses `CpuGraph` with `batch_size: None`, as upstream recommends for
 CPU. CLI generation and in-training samples use the vendored fork's
-`infer_with_sampler` with grammar-aware top-k/top-p sampling; the live plugin
-uses the same sampler in its background worker. No further femtoGPT changes are
-needed: long runs call `train_cpu` once per shard/segment, resuming from
+`infer_with_sampler` with grammar-aware top-k/top-p sampling. No further
+femtoGPT changes are needed: long runs call `train_cpu` once per shard/segment, resuming from
 `model.bin` each time. `scripts/train-dev.sh` exposes this as
 `SHARD_INDEX`/`SHARD_COUNT`.
 
-## Open questions
+## Questions since settled
 
-* CPU vs GPU for the dev runs (GPU requires OpenCL; CPU is simpler and matches
-  the upstream default).
-* Whether to train from scratch or warm-start from any existing upstream model
-  (unlikely to be useful given the different vocabulary).
+* CPU or GPU: femtoGPT stayed on the CPU. The candle cores train on either
+  ([training.md](training.md)).
+* Training from scratch or starting from an existing model: from scratch. The
+  vocabulary is our own, so the token embeddings of another model wouldn't fit.
